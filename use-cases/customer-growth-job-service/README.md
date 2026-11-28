@@ -219,6 +219,18 @@ Self-hosted affected nodes need the corrected runtime AppArmor policy; the
 workloads retain their normal confinement. `AUTHGUARD_E2E_RUNNER` still selects
 an explicitly managed runner.
 
+Both CI backends persist the Docker BuildKit `authguard-growth-maven` cache
+mount at `/root/.m2`, including dependency JARs, POMs and Maven plugins. The cache
+key hashes every `pom.xml`, Maven settings, Java Dockerfiles, the image matrix
+and CI cache configuration. There is no fallback to a previous dependency key:
+changing a POM creates a cold cache and downloads the new dependencies from
+Maven Central; an unchanged key restores the repository for subsequent runs.
+SDK and business source files are still compiled from the current checkout.
+The main-branch `Maven dependency cache` workflow warms that same key when
+dependency definitions change, making it available to subsequent PRs as well as
+reruns of the current PR. It builds only the two Java builder stages and does
+not deploy or run E2E tests; it can also be triggered manually after eviction.
+
 PostgreSQL uses the same 18.6 upstream build in both image sources. Its Kubernetes
 startup probe checks the Pod's TCP listener rather than the temporary loopback
 server used during initialization. Rollout failures include Pod state, recent
@@ -428,3 +440,8 @@ setters, browser locale detection and saved preferences, isolation, dialogs, rem
 and 390–1920px layouts. Desktop evidence includes 1440×1000 and 1920×1080 light/dark captures.
 The language bar uses `EN / 中 / 繁 / 日語 / 한글 / DE / FR` in a compact single row inside the profile
 menu. Appearance uses adjacent Light/Dark buttons; neither control opens a nested menu.
+
+Policy regressions in scenario 32 cover nonempty Actions/Roles/Bindings lists in standalone and
+embedded modes. API responses are explicitly held and released to verify list clearing, out-of-order
+success/error handling, loading/error recovery, same-type refreshes, delayed save/delete completions and obsolete delete errors
+after tab changes or unmount, and credential removal/restoration without fixed-delay race assumptions.

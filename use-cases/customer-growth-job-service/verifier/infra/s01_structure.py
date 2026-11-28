@@ -311,6 +311,55 @@ class E2ES01StructureVerifier(BaseVerifier):
             errors.append(f"cannot read vendored AuthGuard Chart: {error}")
 
     @staticmethod
+    def authguard_verify_maven_cache(authguard_errors: list[str]) -> None:
+        """Connect CI cache invalidation and restoration to the actual Java builds."""
+        authguard_root = E2EOtherDefinitions.PROJECT_ROOT
+        authguard_action_path = ".github/actions/authguard-maven-cache/action.yml"
+        authguard_action = yaml.safe_load((authguard_root / authguard_action_path).read_text())
+        authguard_steps = authguard_action["runs"]["steps"]
+        authguard_cache = authguard_steps[0]["with"]
+        authguard_injection = authguard_steps[1]["with"]
+        for authguard_pattern in (
+            "**/pom.xml", authguard_action_path, ".github/workflows/ci.yml",
+            ".github/workflows/authguard-maven-cache.yml",
+            "use-cases/customer-growth-job-service/util/maven/settings.xml",
+            "use-cases/customer-growth-job-service/util/images.py",
+            "use-cases/customer-growth-job-service/deploy/mock-biz-springboot-*/Dockerfile",
+        ):
+            if f"'{authguard_pattern}'" not in authguard_cache["key"]:
+                authguard_errors.append(f"Maven cache must invalidate on {authguard_pattern}")
+        if authguard_cache.get("restore-keys"):
+            authguard_errors.append("Maven cache must not restore artifacts from an older POM key")
+        authguard_map = yaml.safe_load(authguard_injection["cache-map"])
+        if set(authguard_map) != {authguard_cache["path"]} or authguard_injection["builder"] != "default":
+            authguard_errors.append("CI must restore the cached repository into the default Docker builder")
+        authguard_mount = next(iter(authguard_map.values()))
+        for authguard_project in ("spring-jdbc", "spring-jpa"):
+            authguard_dockerfile = E2EOtherDefinitions.DEPLOY_DIR / E2EOtherDefinitions.WORKLOAD_DIRECTORIES[authguard_project] / "Dockerfile"
+            authguard_mounts = [
+                dict(authguard_option.split("=", 1) for authguard_option in authguard_line.split("--mount=")[1].split()[0].split(","))
+                for authguard_line in authguard_dockerfile.read_text().splitlines()
+                if "--mount=type=cache" in authguard_line
+            ]
+            if not authguard_mounts or any(
+                any(authguard_actual.get(authguard_field) != authguard_mount.get(authguard_field) for authguard_field in ("target", "id", "sharing"))
+                for authguard_actual in authguard_mounts
+            ):
+                authguard_errors.append(f"{authguard_project}: CI cache must match both Maven build mounts")
+        authguard_workflow = yaml.safe_load((authguard_root / ".github/workflows/ci.yml").read_text())
+        for authguard_job in ("e2e-kubernetes", "e2e-docker"):
+            authguard_uses = [authguard_step.get("uses", "") for authguard_step in authguard_workflow["jobs"][authguard_job]["steps"]]
+            if "./.github/actions/authguard-maven-cache" not in authguard_uses:
+                authguard_errors.append(f"{authguard_job}: Maven build cache is missing")
+        authguard_warmer = yaml.safe_load((authguard_root / ".github/workflows/authguard-maven-cache.yml").read_text())
+        authguard_push = authguard_warmer.get("on", authguard_warmer.get(True, {}))["push"]
+        if authguard_push["branches"] != ["main"] or "**/pom.xml" not in authguard_push["paths"]:
+            authguard_errors.append("Main must warm POM changes so later PRs can access the shared cache")
+        authguard_warm_steps = authguard_warmer["jobs"]["authguard_warm_maven"]["steps"]
+        if not any(authguard_step.get("uses") == "./.github/actions/authguard-maven-cache" for authguard_step in authguard_warm_steps):
+            authguard_errors.append("Main and PR jobs must use the same Maven cache definition")
+
+    @staticmethod
     def _verify(_context: VerificationContext) -> VerificationResult:
         started = time.monotonic()
         errors: list[str] = []
@@ -1158,6 +1207,7 @@ class E2ES01StructureVerifier(BaseVerifier):
                 )
         E2ES01StructureVerifier._verify_mock_chart_dependencies(errors)
         E2ES01StructureVerifier._verify_vendored_authguard_chart(errors)
+        E2ES01StructureVerifier.authguard_verify_maven_cache(errors)
         details = [
             "One use-case root",
             f"Five business projects plus UI, IdP, and local-chain support: {', '.join(sorted(expected_projects))}",
@@ -1169,6 +1219,7 @@ class E2ES01StructureVerifier(BaseVerifier):
             "Docker Compose uses the same reflected AuthGuard keys, real dependencies, and Envoy PEP order as Helm",
             "Hosted Login theming uses an immutable Web image plus a business service Helm Chart local directory mounted as a ConfigMap",
             "The vendored AuthGuard dependency is byte-for-byte aligned with the source Chart templates and values",
+            "Both CI backends restore the actual Java BuildKit cache mounts; all POMs and build definitions invalidate the cache without stale-key fallback",
         ]
         details.extend(errors)
         return VerificationResult(

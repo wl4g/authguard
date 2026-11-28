@@ -1,0 +1,43 @@
+name: Maven dependency cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '**/pom.xml'
+      - '.github/actions/authguard-maven-cache/action.yml'
+      - '.github/workflows/authguard-maven-cache.yml'
+      - '.github/workflows/ci.yml'
+      - 'use-cases/customer-growth-job-service/util/maven/settings.xml'
+      - 'use-cases/customer-growth-job-service/util/images.py'
+      - 'use-cases/customer-growth-job-service/deploy/mock-biz-springboot-*/Dockerfile'
+  workflow_dispatch:
+
+concurrency:
+  group: authguard-maven-cache-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  authguard_warm_maven:
+    name: Warm shared Maven dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      AUTHGUARD_E2E_IMAGE_SOURCE: global
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore Maven build repository
+        id: authguard_maven
+        uses: ./.github/actions/authguard-maven-cache
+
+      - name: Populate dependencies when definitions change
+        if: steps.authguard_maven.outputs.authguard_cache_hit != 'true'
+        run: |
+          for authguard_project in jdbc jpa; do
+            python3 use-cases/customer-growth-job-service/util/images.py docker build \
+              --network=host --pull=false --target builder \
+              -f "use-cases/customer-growth-job-service/deploy/mock-biz-springboot-${authguard_project}-service/Dockerfile" .
+          done
