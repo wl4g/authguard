@@ -1,0 +1,26 @@
+name: Authguard Maven build cache
+description: Persist the Maven repository used inside customer-growth Docker builds.
+runs:
+  using: composite
+  steps:
+    - name: Cache Maven artifacts by dependency and build definitions
+      id: authguard_maven_cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/authguard-maven
+        key: authguard-maven-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml', '.github/actions/authguard-maven-cache/action.yml', '.github/workflows/ci.yml', 'use-cases/customer-growth-job-service/util/maven/settings.xml', 'use-cases/customer-growth-job-service/util/images.py', 'use-cases/customer-growth-job-service/deploy/mock-biz-springboot-*/Dockerfile') }}
+
+    - name: Restore and export the Docker Maven cache mount
+      uses: reproducible-containers/buildkit-cache-dance@5422eac04292c961a382e0f584ea0f03ad9da723 # v3
+      with:
+        builder: default
+        cache-map: |
+          {
+            "${{ runner.temp }}/authguard-maven": {
+              "target": "/root/.m2",
+              "id": "authguard-growth-maven",
+              "sharing": "locked"
+            }
+          }
+        scratch-dir: ${{ runner.temp }}/authguard-maven-dance
+        skip-extraction: ${{ steps.authguard_maven_cache.outputs.cache-hit == 'true' }}

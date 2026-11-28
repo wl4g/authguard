@@ -219,6 +219,14 @@ Self-hosted affected nodes need the corrected runtime AppArmor policy; the
 workloads retain their normal confinement. `AUTHGUARD_E2E_RUNNER` still selects
 an explicitly managed runner.
 
+Both CI backends persist the Docker BuildKit `authguard-growth-maven` cache
+mount at `/root/.m2`, including dependency JARs, POMs and Maven plugins. The cache
+key hashes every `pom.xml`, Maven settings, Java Dockerfiles, the image matrix
+and CI cache configuration. There is no fallback to a previous dependency key:
+changing a POM creates a cold cache and downloads the new dependencies from
+Maven Central; an unchanged key restores the repository for subsequent runs.
+SDK and business source files are still compiled from the current checkout.
+
 PostgreSQL uses the same 18.6 upstream build in both image sources. Its Kubernetes
 startup probe checks the Pod's TCP listener rather than the temporary loopback
 server used during initialization. Rollout failures include Pod state, recent
