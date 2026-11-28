@@ -321,6 +321,7 @@ class E2ES01StructureVerifier(BaseVerifier):
         authguard_injection = authguard_steps[1]["with"]
         for authguard_pattern in (
             "**/pom.xml", authguard_action_path, ".github/workflows/ci.yml",
+            ".github/workflows/authguard-maven-cache.yml",
             "use-cases/customer-growth-job-service/util/maven/settings.xml",
             "use-cases/customer-growth-job-service/util/images.py",
             "use-cases/customer-growth-job-service/deploy/mock-biz-springboot-*/Dockerfile",
@@ -350,6 +351,13 @@ class E2ES01StructureVerifier(BaseVerifier):
             authguard_uses = [authguard_step.get("uses", "") for authguard_step in authguard_workflow["jobs"][authguard_job]["steps"]]
             if "./.github/actions/authguard-maven-cache" not in authguard_uses:
                 authguard_errors.append(f"{authguard_job}: Maven build cache is missing")
+        authguard_warmer = yaml.safe_load((authguard_root / ".github/workflows/authguard-maven-cache.yml").read_text())
+        authguard_push = authguard_warmer.get("on", authguard_warmer.get(True, {}))["push"]
+        if authguard_push["branches"] != ["main"] or "**/pom.xml" not in authguard_push["paths"]:
+            authguard_errors.append("Main must warm POM changes so later PRs can access the shared cache")
+        authguard_warm_steps = authguard_warmer["jobs"]["authguard_warm_maven"]["steps"]
+        if not any(authguard_step.get("uses") == "./.github/actions/authguard-maven-cache" for authguard_step in authguard_warm_steps):
+            authguard_errors.append("Main and PR jobs must use the same Maven cache definition")
 
     @staticmethod
     def _verify(_context: VerificationContext) -> VerificationResult:

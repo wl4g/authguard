@@ -226,6 +226,10 @@ and CI cache configuration. There is no fallback to a previous dependency key:
 changing a POM creates a cold cache and downloads the new dependencies from
 Maven Central; an unchanged key restores the repository for subsequent runs.
 SDK and business source files are still compiled from the current checkout.
+The main-branch `Maven dependency cache` workflow warms that same key when
+dependency definitions change, making it available to subsequent PRs as well as
+reruns of the current PR. It builds only the two Java builder stages and does
+not deploy or run E2E tests; it can also be triggered manually after eviction.
 
 PostgreSQL uses the same 18.6 upstream build in both image sources. Its Kubernetes
 startup probe checks the Pod's TCP listener rather than the temporary loopback
