@@ -91,6 +91,10 @@
 .authguard-root .authguard-profile-dropdown>button,.authguard-root .authguard-api-settings button { border:1px solid var(--authguard-line);border-radius:8px;background:var(--authguard-panel-2);padding:9px;display:flex;align-items:center;gap:8px; }
 .authguard-root .authguard-api-settings label { margin-bottom:8px; }
 :host(.authguard-remote-host) { display:block;min-width:0;width:100%;isolation:isolate; }
+:host(.authguard-menu-host) .authguard-root { background:transparent; }
+.authguard-root .authguard-menu-item { display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;border:0;border-radius:8px;background:transparent;text-align:start;font-size:12px; }
+.authguard-root .authguard-menu-item:hover { background:var(--authguard-panel-2); }
+.authguard-root .authguard-menu-item:focus-visible { outline:2px solid var(--authguard-accent);outline-offset:2px; }
 .authguard-root .authguard-management { display:grid;grid-template-columns:220px minmax(0,1fr);min-height:calc(100dvh - 64px);container-type:inline-size; }
 .authguard-root .authguard-management-sidebar { display:flex;flex-direction:column;gap:24px;padding:24px 16px;border-right:1px solid var(--authguard-line);background:var(--authguard-panel); position:sticky;top:0;align-self:start;height:calc(100dvh - 64px);overflow:auto;overflow-wrap:anywhere; }
 .authguard-root .authguard-management-sidebar nav { display:grid;gap:6px; }

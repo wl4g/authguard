@@ -445,3 +445,12 @@ Policy regressions in scenario 32 cover nonempty Actions/Roles/Bindings lists in
 embedded modes. API responses are explicitly held and released to verify list clearing, out-of-order
 success/error handling, loading/error recovery, same-type refreshes, delayed save/delete completions and obsolete delete errors
 after tab changes or unmount, and credential removal/restoration without fixed-delay race assumptions.
+
+Scenario 32 also verifies independently exposed profile menu items. The production host fixture
+accepts `?menu_items=language,theme,accessManagement` (or `all` / an individual item); omitting it
+keeps the host-owned controls to retain coverage for both integration choices. Cases cover all
+six individual imports, requested/empty selections and unselected-chunk laziness, zero session/API
+calls for presentation-only items, two-way settings and public setters, management/history/return
+round trips, seven-language compact layouts at 390–1920px, shadow style/focus isolation, live
+credential changes with delayed responses, pending/failed/retried sign-out, individual chunk failure
+and session recovery. Standalone Dashboard/account menus exercise the same implementations.

@@ -23,12 +23,29 @@ const authguard_pages = {
   accountSecurity: authguard_react.lazy(() => import('authguard/AccountSecurity')),
 }
 
+const authguard_menus = {
+  language: authguard_react.lazy(() => import('authguard/LanguageMenuItem')),
+  theme: authguard_react.lazy(() => import('authguard/ThemeMenuItem')),
+  accessManagement: authguard_react.lazy(() => import('authguard/AccessManagementMenuItem')),
+  returnToWorkspace: authguard_react.lazy(() => import('authguard/ReturnToWorkspaceMenuItem')),
+  apiToken: authguard_react.lazy(() => import('authguard/ApiTokenMenuItem')),
+  signOut: authguard_react.lazy(() => import('authguard/SignOutMenuItem')),
+}
+
+class authguard_menu_error_boundary extends authguard_react.Component<{ children: authguard_react.ReactNode; authguard_message: string }, { authguard_error: boolean }> {
+  state = { authguard_error: false }
+  static getDerivedStateFromError() { return { authguard_error: true } }
+  render() { return this.state.authguard_error ? <div role="alert" data-testid="authguard-menu-error">{this.props.authguard_message}</div> : this.props.children }
+}
+
 function authguard_host() {
   const [authguard_path, authguard_set_path] = authguard_react.useState(location.pathname)
   const [authguard_locale, authguard_set_locale] = authguard_react.useState<authguard_locale>('en_US')
   const [authguard_theme, authguard_set_theme] = authguard_react.useState<'light' | 'dark' | 'system'>('light')
   const [authguard_draft, authguard_set_draft] = authguard_react.useState('Retained workspace')
   const [authguard_open, authguard_set_open] = authguard_react.useState(false)
+  const [authguard_api_token, authguard_set_api_token] = authguard_react.useState(() => new URLSearchParams(location.search).has('policy_fixture') ? 'authguard-browser-fixture-token' : '')
+  const [authguard_sign_outs, authguard_set_sign_outs] = authguard_react.useState(0)
   const authguard_dropdown = authguard_react.useRef<HTMLDivElement>(null)
   const [authguard_system_dark, authguard_set_system_dark] = authguard_react.useState(() => matchMedia('(prefers-color-scheme: dark)').matches)
   authguard_react.useEffect(() => {
@@ -49,9 +66,11 @@ function authguard_host() {
   const authguard_active = authguard_path.startsWith('/access-management')
   const authguard_t = (authguard_key: keyof typeof authguard_messages.en_US) => authguard_messages[authguard_locale][authguard_key]
   const authguard_functions = new URLSearchParams(location.search).get('settings') === 'functions'
+  const authguard_menu_selection = new URLSearchParams(location.search).get('menu_items')
+  const authguard_selected_menus = [...new Set((authguard_menu_selection === 'all' ? Object.keys(authguard_menus) : (authguard_menu_selection ?? '').split(',')).filter((authguard_item): authguard_item is keyof typeof authguard_menus => Object.hasOwn(authguard_menus, authguard_item)))]
   const authguard_settings = authguard_react.useRef<typeof import('authguard/settings') | null>(null)
   authguard_react.useEffect(() => {
-    if (!authguard_functions || (!authguard_active && !authguard_settings.current)) return
+    if (!authguard_functions || (!authguard_active && !(authguard_open && authguard_menu_selection !== null) && !authguard_settings.current)) return
     let authguard_cancelled = false
     function authguard_apply(authguard_api: typeof import('authguard/settings')) {
       if (authguard_cancelled) return
@@ -62,7 +81,7 @@ function authguard_host() {
     if (authguard_settings.current) authguard_apply(authguard_settings.current)
     else void import('authguard/settings').then(authguard_apply)
     return () => { authguard_cancelled = true }
-  }, [authguard_active, authguard_functions, authguard_locale, authguard_theme])
+  }, [authguard_active, authguard_functions, authguard_locale, authguard_theme, authguard_open, authguard_menu_selection])
   authguard_react.useEffect(() => {
     const authguard_pop = () => authguard_set_path(location.pathname)
     addEventListener('popstate', authguard_pop)
@@ -70,11 +89,11 @@ function authguard_host() {
   }, [])
   function authguard_navigate(authguard_next: string) {
     if (!authguard_active) authguard_previous.current = location.pathname
-    history.pushState(null, '', authguard_next + (authguard_functions ? '?settings=functions' : ''))
+    history.pushState(null, '', authguard_next + location.search)
     authguard_set_path(authguard_next); authguard_set_open(false)
   }
   const authguard_props: authguard_remote_props = {
-    authguard_api_token: new URLSearchParams(location.search).has('policy_fixture') ? 'authguard-browser-fixture-token' : undefined,
+    authguard_api_token,
     authguard_locale: authguard_functions ? undefined : authguard_locale,
     authguard_theme: authguard_functions ? undefined : authguard_theme,
     authguard_on_return: () => authguard_navigate(authguard_previous.current),
@@ -82,7 +101,7 @@ function authguard_host() {
   const authguard_selection = new URLSearchParams(location.search).get('modules')
   const authguard_only = new URLSearchParams(location.search).get('page') as keyof typeof authguard_pages | null
   const authguard_remote = { page: authguard_only ? authguard_pages[authguard_only] : null }
-  return <div className="authguard-business-shell" data-authguard-host-theme={authguard_theme === 'system' ? (authguard_system_dark ? 'dark' : 'light') : authguard_theme}>
+  return <div className="authguard-business-shell" data-authguard-sign-outs={authguard_sign_outs} data-authguard-host-locale={authguard_locale} data-authguard-host-theme={authguard_theme === 'system' ? (authguard_system_dark ? 'dark' : 'light') : authguard_theme}>
     <header className="authguard-business-header" data-testid="authguard-host-header">
       <div className="authguard-business-brand"><span className="authguard-business-mark"><authguard_components.icon authguard_name="growth"/></span><b>Customer Growth</b></div>
       <span className="authguard-business-breadcrumb">{authguard_active ? (authguard_t('authguard_access_management')) : (authguard_t('authguard_workspace'))}</span>
@@ -97,7 +116,24 @@ function authguard_host() {
         </button>
         {authguard_open && <div className="authguard-business-menu" id="authguard-business-menu" role="region" aria-label={authguard_t('authguard_workspace_settings')}>
           <div className="authguard-business-menu-heading"><b>{authguard_t('authguard_your_workspace')}</b><small>Customer Growth</small></div>
-          <div className="authguard-business-menu-navigation">
+          {authguard_menu_selection !== null ? <div className="authguard-business-remote-menu" data-testid="authguard-host-remote-menus">
+            {authguard_selected_menus.map(authguard_item => {
+              const authguard_component = { item: authguard_menus[authguard_item] }
+              return <authguard_components.menu_boundary key={authguard_item} authguard_message={authguard_t('apiError')}>
+                <authguard_react.Suspense fallback={<div role="status">{authguard_t('connecting')}</div>}>
+                  <authguard_component.item {...authguard_props} authguard_on_locale_change={authguard_set_locale} authguard_on_theme_change={authguard_set_theme}
+                    authguard_disabled={new URLSearchParams(location.search).has('access_disabled')}
+                    authguard_on_access_management={() => authguard_navigate('/access-management')} authguard_on_api_token_change={authguard_set_api_token}
+                    authguard_on_sign_out={async () => {
+                      const authguard_response = await fetch('/auth/logout', { method: 'POST' })
+                      if (!authguard_response.ok) throw new Error('Sign out failed')
+                      authguard_set_api_token('')
+                      authguard_set_sign_outs(authguard_value => authguard_value + 1); authguard_navigate(authguard_previous.current)
+                    }}/>
+                </authguard_react.Suspense>
+              </authguard_components.menu_boundary>
+            })}
+          </div> : <><div className="authguard-business-menu-navigation">
             <button data-testid="authguard-host-access" onClick={() => authguard_navigate('/access-management')}><authguard_components.icon authguard_name="access"/>{authguard_t('authguard_access_management')}</button>
             <button data-testid="authguard-workspace" onClick={() => authguard_navigate(authguard_previous.current)}><authguard_components.icon authguard_name="workspace"/>{authguard_t('authguard_back')}</button>
           </div>
@@ -114,6 +150,7 @@ function authguard_host() {
               </div>
             </div>
           </div>
+          </>}
         </div>}
       </div>
     </header>
@@ -123,5 +160,5 @@ function authguard_host() {
       </div>}
   </div>
 }
-const authguard_components = { host: authguard_host, icon: authguard_icon }
+const authguard_components = { host: authguard_host, icon: authguard_icon, menu_boundary: authguard_menu_error_boundary }
 authguard_create_root(document.getElementById('authguard-host-root')!).render(<authguard_react.StrictMode><authguard_components.host/></authguard_react.StrictMode>)
