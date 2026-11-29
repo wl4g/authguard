@@ -5,6 +5,8 @@ package manager, React version, build tool, router, header dropdown, sidebar and
 Do not stop at snippets: install dependencies, edit the real host configuration and mount the remote.
 Use the pinned release's federation contract; a release without the remote entry must be upgraded
 or reported as blocked, never silently replaced with an iframe.
+Verify that the deployed release exposes each requested menu module as well; an older remote
+entry with page exports alone cannot satisfy the menu contract. Upgrade or report the missing export.
 
 ## Remote and routing contract
 
@@ -46,7 +48,9 @@ the host's TypeScript include path. Retain the host's routing and authentication
 ## Mount and navigation
 
 - Add a left first-level `Access Management` / `访问管理` entry and a matching item in the existing
-  top-right dropdown. Inside that dropdown, use compact `EN / 中 / 繁 / 日語 / 한글 / DE / FR` language buttons and adjacent `Light / Dark`
+  top-right dropdown. Default to independently importing `LanguageMenuItem`, `ThemeMenuItem`
+  and `AccessManagementMenuItem` into the host's existing dropdown; honor a requested subset and
+  retain host-owned authentication, avatar, trigger and container. Inside that dropdown, use compact `EN / 中 / 繁 / 日語 / 한글 / DE / FR` language buttons and adjacent `Light / Dark`
   buttons with `aria-pressed` for direct selection; do not nest preference selects or submenus.
   Both navigation entries activate the **same** host route/state. Default to `/access-management/*`
   if the host has no convention. Remember the previous business route and preserve browser history.
@@ -69,6 +73,53 @@ the host's TypeScript include path. Retain the host's routing and authentication
   [host slot](../assets/authguard-access.tsx) is a starting point; adapt it to host styling and
   its error recovery convention. Preserve business state and header while loading or failing.
 
+## Independently importable profile items
+
+Each item is a separate default React export and contains its own Shadow DOM styles and
+language/theme providers. Render only chosen imports inside the existing business dropdown;
+never import AuthGuard's standalone profile trigger or nest another dropdown around an item.
+`AccessManagementMenuItem` is a navigation button; `AccessManagement` is the sidebar/page UI.
+
+| Remote | Additional props |
+| --- | --- |
+| `authguard/LanguageMenuItem` | `authguard_on_locale_change` for host synchronization |
+| `authguard/ThemeMenuItem` | `authguard_on_theme_change` for host synchronization |
+| `authguard/AccessManagementMenuItem` | Required `authguard_on_access_management`; optional `authguard_disabled` |
+| `authguard/ReturnToWorkspaceMenuItem` | Required `authguard_on_return` |
+| `authguard/ApiTokenMenuItem` | Optional `authguard_api_token`; required `authguard_on_api_token_change` |
+| `authguard/SignOutMenuItem` | Required `authguard_on_sign_out`; optional `authguard_after_sign_out` |
+
+All accept `authguard_locale` and `authguard_theme`. Supply reactive host values **and** change
+callbacks for two-way synchronization. Callbacks update the host's own locale/theme state and
+therefore any controlled management pages. With no controlled values, menu changes synchronize
+other mounted/future AuthGuard remotes and persist the existing AuthGuard preference keys;
+the public `settings` setters also update uncontrolled items. Controlled props take precedence.
+Language/theme items require no authentication provider, session fetch, host router or API token.
+The host owns navigation and logout/session cleanup, including clearing its in-memory management
+credential after successful sign-out; the credential item sends its value only to
+the supplied callback and keeps no browser-storage copy. Do not add credential/sign-out items
+unless the business UI needs them. Sign-out handles pending/error states and permits retry.
+
+```tsx
+const authguard_menu = {
+  language: authguard_react.lazy(() => import('authguard/LanguageMenuItem')),
+  theme: authguard_react.lazy(() => import('authguard/ThemeMenuItem')),
+  access: authguard_react.lazy(() => import('authguard/AccessManagementMenuItem')),
+}
+// Inside the host dropdown's existing Suspense/error boundary:
+<authguard_menu.language authguard_locale={authguard_locale} authguard_theme={authguard_theme}
+  authguard_on_locale_change={authguard_set_locale}/>
+<authguard_menu.theme authguard_locale={authguard_locale} authguard_theme={authguard_theme}
+  authguard_on_theme_change={authguard_set_theme}/>
+<authguard_menu.access authguard_locale={authguard_locale} authguard_theme={authguard_theme}
+  authguard_on_access_management={() => authguard_navigate('/access-management')}/>
+```
+
+Create lazy imports outside render and mount them only when the host dropdown opens. Isolate
+item load errors so the host and its remaining items stay usable. Reuse existing host styling
+and recovery conventions. AuthGuard standalone access continues to compose the same item
+implementations with its local router, API context and authenticated session.
+
 ## Isolation and acceptance
 
 All AuthGuard CSS classes, variables, animations and new internal identifiers use `authguard-`
@@ -82,7 +133,11 @@ points, every selected remote page, return from each page, repeated switches, ba
 refresh/deep link, locale/theme changes while mounted and unmounted, dark/system, narrow layouts,
 remote load failure, session expiry and recovery. Assert exactly one sidebar and one host header,
 no document-level preference/style changes, no host computed-style changes, no horizontal overflow,
-no duplicate React errors and no remote entry requests before first activation. Report measured
+no duplicate React errors and no remote entry requests before the first menu/page activation.
+Verify each menu alone, the requested subset, empty/omitted selections, unselected-chunk laziness,
+two-way settings changes, pending/failed sign-out and credential updates. Language/theme-only
+menus must not fetch the session or management APIs. Test dropdown outside-click/Escape and
+focus return across shadow boundaries, plus independent standalone settings. Report measured
 switch latency and test evidence; never claim full backend E2E from mocked browser fixtures.
 
 Use the repository standard runner (`runner.py --scenario 32`) for local production-bundle browser

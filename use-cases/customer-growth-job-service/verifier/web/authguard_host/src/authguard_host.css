@@ -78,3 +78,4 @@
 .authguard-business-language-row { display:grid;grid-template-columns:minmax(0,1fr);gap:8px; }
 .authguard-business-language-switch { display:grid;width:100%;grid-template-columns:repeat(7,minmax(0,1fr));gap:1px; }
 .authguard-business-language-switch button { min-width:0;padding:5px 1px;font-size:11px; }
+.authguard-business-remote-menu { display:grid;gap:14px;padding:12px; }

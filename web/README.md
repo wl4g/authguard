@@ -66,8 +66,8 @@ the relying application.
 
 The remote is named `authguard`; configure an ESM remote pointing to
 `/auth/assets/authguard-remoteEntry.js` on the same Gateway origin. React, React DOM and the JSX
-runtime must be compatible singletons. Set `shareStrategy: 'loaded-first'` in the host to keep the
-remote unloaded until the user enters Access Management. Exposes: `AccessManagement`, `Overview`, `Policy`,
+runtime must be compatible singletons. Set `shareStrategy: 'loaded-first'` and lazy-load remotes
+when a selected menu opens or the user enters Access Management. Page exposes: `AccessManagement`, `Overview`, `Policy`,
 `Principals`, `AccountSecurity`, and `settings`. Only `AccessManagement` supplies the management
 sidebar; none supplies the standalone profile menu/header. Individual pages load independently.
 
@@ -94,6 +94,21 @@ Settings never modify host document attributes. Remotes isolate CSS in Shadow DO
 MemoryRouter. All CSS classes/tokens/animations use `authguard-`, and new internal identifiers
 use `authguard_`. Theme Packs now target `.authguard-root[data-application-theme='…']` and
 `data-authguard-theme`, using `--authguard-*` tokens.
+
+The existing host dropdown can independently import `LanguageMenuItem`, `ThemeMenuItem`,
+`AccessManagementMenuItem`, `ReturnToWorkspaceMenuItem`, `ApiTokenMenuItem` and `SignOutMenuItem`.
+Default to the first three, or import any requested subset; each is a separate default export.
+Keep the host avatar/trigger/container and lazy-load selected items when the dropdown opens.
+These are isolated items, without a second dropdown or the standalone header.
+
+Pass reactive `authguard_locale` / `authguard_theme` and `authguard_on_locale_change` /
+`authguard_on_theme_change` to synchronize the host in both directions. Uncontrolled items share
+AuthGuard preferences with mounted/future remotes. Language/theme items require no AuthGuard
+session/API fetches or host providers. The navigation items require their host callbacks
+`authguard_on_access_management` / `authguard_on_return`; the former activates the existing
+`AccessManagement` page slot. Optional credential and sign-out items require
+`authguard_on_api_token_change` / `authguard_on_sign_out`; credentials stay in host memory and
+the host owns session cleanup. The standalone UI composes these same underlying implementations.
 
 The complete host integration workflow and typed starter are maintained in
 [the integrator skill](../.agents/skills/authguard-chart-integrator/references/federation.md).

@@ -641,3 +641,257 @@ class E2ES32ModuleFederationVerifier(BaseVerifier):
                 self.authguard_page.unroute(authguard_pattern)
         self.authguard_policy_no_errors()
         self.details.append('A delayed Action save cannot close a new Role editor or issue an obsolete reload after switching types or leaving Policy in either mode.')
+
+    def authguard_check_16_independent_menu_imports(self):
+        authguard_items = {
+            'language': ('authguard-menu-language', 'language'),
+            'theme': ('authguard-menu-theme', 'theme'),
+            'accessManagement': ('authguard-menu-access-management', 'access_management'),
+            'returnToWorkspace': ('authguard-menu-return-to-workspace', 'return_to_workspace'),
+            'apiToken': ('authguard-menu-api-token', 'api_token'),
+            'signOut': ('sign-out', 'sign_out'),
+        }
+        for authguard_selection in (*authguard_items, 'language,theme,accessManagement', '', 'unknown,language,language', 'all'):
+            authguard_offset = len(self.authguard_requests)
+            self.authguard_page.goto(self.authguard_origin + '/jobs?menu_items=' + authguard_selection)
+            expect(self.authguard_page.get_by_test_id('authguard-host-sentinel')).to_be_visible()
+            assert not any('authguard-remoteEntry' in authguard_url for authguard_url in self.authguard_requests[authguard_offset:])
+            self.authguard_preferences()
+            authguard_selected = set(authguard_items) if authguard_selection == 'all' else set(authguard_selection.split(',')) & set(authguard_items)
+            for authguard_key, (authguard_test_id, authguard_file) in authguard_items.items():
+                authguard_item = self.authguard_page.get_by_test_id(authguard_test_id)
+                if authguard_key in authguard_selected:
+                    expect(authguard_item).to_be_visible()
+                else:
+                    expect(authguard_item).to_have_count(0)
+                assert any(f'/authguard_{authguard_file}_menu_item-' in authguard_url for authguard_url in self.authguard_requests[authguard_offset:]) == (authguard_key in authguard_selected), authguard_key
+            expect(self.authguard_page.locator('.authguard-menu-host')).to_have_count(len(authguard_selected))
+            assert not any('/auth/session' in authguard_url or '/auth/management/api/' in authguard_url for authguard_url in self.authguard_requests[authguard_offset:]), 'Menu presentation must not initialize the management session or API'
+            assert not any('/authguard_access_management-' in authguard_url for authguard_url in self.authguard_requests[authguard_offset:]), 'The navigation item must not load the management page'
+            self.authguard_page.keyboard.press('Escape')
+            expect(self.authguard_page.get_by_test_id('authguard-host-profile')).to_be_focused()
+        self.authguard_policy_no_errors()
+        self.details.append('Each of six menu exports, the three-item subset, empty/all selections and duplicate/unknown selection boundaries load only chosen menu entries, without management pages or session/API calls.')
+
+    def authguard_check_17_remote_menu_navigation_and_settings(self):
+        for authguard_functions in (False, True):
+            self.authguard_page.goto(self.authguard_origin + '/jobs?menu_items=language,theme,accessManagement' + ('&settings=functions' if authguard_functions else ''))
+            self.authguard_page.get_by_test_id('authguard-business-draft').fill('Remote menu retained draft')
+            self.authguard_preferences()
+            for authguard_locale in ('en_US', 'zh_CN', 'zh_TW', 'ja_JP', 'ko_KR', 'de_DE', 'fr_FR'):
+                self.authguard_page.get_by_test_id('locale-' + authguard_locale).click()
+                expect(self.authguard_page.locator('.authguard-business-shell')).to_have_attribute('data-authguard-host-locale', authguard_locale)
+                expect(self.authguard_page.locator(f'.authguard-menu-host .authguard-root[lang="{authguard_locale.replace("_", "-")}"]')).to_have_count(3)
+                expect(self.authguard_page.get_by_test_id('locale-' + authguard_locale)).to_have_attribute('aria-pressed', 'true')
+                expect(self.authguard_page.get_by_test_id('authguard-host-profile')).to_have_attribute('aria-expanded', 'true')
+            self.authguard_page.get_by_test_id('locale-en_US').click()
+            self.authguard_page.get_by_test_id('theme-dark').click()
+            expect(self.authguard_page.locator('.authguard-business-shell')).to_have_attribute('data-authguard-host-theme', 'dark')
+            self.authguard_page.get_by_test_id('authguard-menu-access-management').click()
+            expect(self.authguard_page.get_by_test_id('authguard-management')).to_be_visible()
+            expect(self.authguard_page.locator('.authguard-root')).to_have_attribute('data-authguard-theme', 'dark')
+            expect(self.authguard_page.get_by_test_id('authguard-business-sidebar')).to_have_count(0)
+            expect(self.authguard_page.get_by_test_id('authguard-host-header')).to_have_count(1)
+            self.authguard_preferences()
+            self.authguard_page.get_by_test_id('locale-zh_CN').click()
+            self.authguard_page.get_by_test_id('theme-light').click()
+            expect(self.authguard_page.get_by_test_id('authguard-nav-policy')).to_have_text('策略管理')
+            expect(self.authguard_page.locator('.authguard-root[data-authguard-theme="light"]')).to_have_count(4)
+            self.authguard_page.keyboard.press('Escape')
+            self.authguard_page.get_by_test_id('authguard-return').click()
+            expect(self.authguard_page.get_by_test_id('authguard-business-draft')).to_have_value('Remote menu retained draft')
+            self.authguard_page.go_back()
+            expect(self.authguard_page.get_by_test_id('authguard-management')).to_be_visible()
+            self.authguard_page.go_forward()
+            expect(self.authguard_page.get_by_test_id('authguard-business-sidebar')).to_be_visible()
+            authguard_latencies = []
+            for authguard_module in ('overview', 'policy', 'principals', 'accountSecurity'):
+                self.authguard_preferences()
+                authguard_start = time.monotonic()
+                self.authguard_page.get_by_test_id('authguard-menu-access-management').click()
+                expect(self.authguard_page.get_by_test_id('authguard-management')).to_be_visible()
+                authguard_latencies.append(round((time.monotonic() - authguard_start) * 1000))
+                self.authguard_page.get_by_test_id('authguard-nav-' + authguard_module).click()
+                self.authguard_page.get_by_test_id('authguard-return').click()
+                expect(self.authguard_page.get_by_test_id('authguard-business-draft')).to_have_value('Remote menu retained draft')
+            assert max(authguard_latencies) < 1500, authguard_latencies
+            self.details.append(f'MF menu page/return round trips via {"setters" if authguard_functions else "props"}, ms: {authguard_latencies}')
+        self.authguard_policy_no_errors()
+
+    def authguard_check_18_remote_menu_layout_and_isolation(self):
+        for authguard_width, authguard_height in ((1440, 1000), (1920, 1080), (900, 1000), (390, 900)):
+            self.authguard_page.set_viewport_size({'width': authguard_width, 'height': authguard_height})
+            self.authguard_page.goto(self.authguard_origin + '/jobs?menu_items=all')
+            expect(self.authguard_page.get_by_test_id('authguard-host-sentinel')).to_be_visible()
+            authguard_document = self.authguard_page.evaluate('({html:document.documentElement.outerHTML.split(">",1)[0],body:document.body.getAttribute("style"),sheets:document.styleSheets.length})')
+            authguard_style = self.authguard_page.get_by_test_id('authguard-host-sentinel').evaluate('authguard_element => ({font:getComputedStyle(authguard_element).font,color:getComputedStyle(authguard_element).backgroundColor})')
+            self.authguard_preferences()
+            expect(self.authguard_page.get_by_test_id('authguard-menu-api-token')).to_be_visible()
+            expect(self.authguard_page.locator('.authguard-menu-host')).to_have_count(6)
+            assert authguard_style == self.authguard_page.get_by_test_id('authguard-host-sentinel').evaluate('authguard_element => ({font:getComputedStyle(authguard_element).font,color:getComputedStyle(authguard_element).backgroundColor})')
+            for authguard_locale in ('en_US', 'zh_CN', 'zh_TW', 'ja_JP', 'ko_KR', 'de_DE', 'fr_FR'):
+                self.authguard_page.get_by_test_id('locale-' + authguard_locale).click()
+                authguard_box = self.authguard_page.locator('#authguard-business-menu').bounding_box()
+                assert 0 <= authguard_box['x'] and authguard_box['x'] + authguard_box['width'] <= authguard_width and authguard_box['width'] <= 300
+                assert authguard_box['y'] >= 64 and authguard_box['y'] + authguard_box['height'] <= authguard_height
+                assert self.authguard_page.locator('#authguard-business-menu').evaluate('authguard_element => authguard_element.scrollWidth <= authguard_element.clientWidth')
+                assert all(self.authguard_page.locator('.authguard-menu-host .authguard-root').evaluate_all('authguard_elements => authguard_elements.map(authguard_element => authguard_element.scrollWidth <= authguard_element.clientWidth)'))
+                authguard_buttons = self.authguard_page.get_by_test_id('locale-switch').get_by_role('button').evaluate_all('authguard_elements => authguard_elements.map(authguard_element => ({y:authguard_element.getBoundingClientRect().y,width:authguard_element.getBoundingClientRect().width,fits:authguard_element.scrollWidth<=authguard_element.clientWidth}))')
+                assert len({authguard_button['y'] for authguard_button in authguard_buttons}) == 1 and all(authguard_button['fits'] for authguard_button in authguard_buttons)
+                assert max(authguard_button['width'] for authguard_button in authguard_buttons) - min(authguard_button['width'] for authguard_button in authguard_buttons) < 1
+            self.authguard_page.get_by_test_id('theme-dark').click()
+            self.authguard_screenshot(f'remote-menu-{authguard_width}-dark')
+            self.authguard_page.get_by_test_id('theme-light').click()
+            self.authguard_screenshot(f'remote-menu-{authguard_width}-light')
+            assert not any(self.authguard_page.locator('.authguard-menu-host').evaluate_all("authguard_hosts => authguard_hosts.flatMap(authguard_host => [...authguard_host.shadowRoot.querySelectorAll('[class]')].flatMap(authguard_element => [...authguard_element.classList])).filter(authguard_name => !/^authguard[-_]/.test(authguard_name))"))
+            assert authguard_document == self.authguard_page.evaluate('({html:document.documentElement.outerHTML.split(">",1)[0],body:document.body.getAttribute("style"),sheets:document.styleSheets.length})')
+            self.authguard_page.get_by_test_id('api-token').focus()
+            self.authguard_page.keyboard.press('Escape')
+            expect(self.authguard_page.get_by_test_id('authguard-host-profile')).to_be_focused()
+            self.authguard_preferences()
+            self.authguard_page.locator('.authguard-business-brand').click()
+            expect(self.authguard_page.locator('#authguard-business-menu')).to_have_count(0)
+        self.authguard_policy_no_errors()
+        self.details.append('All six items fit compact single-level dropdowns at 390/900/1440/1920px in seven languages and both themes; shadow focus/dismissal, namespaces, host styles and document isolation pass.')
+
+    def authguard_check_19_remote_menu_credentials_and_logout(self):
+        self.authguard_page.goto(self.authguard_origin + '/access-management?menu_items=all&policy_fixture=1')
+        expect(self.authguard_page.get_by_test_id('authguard-management')).to_be_visible()
+        self.authguard_page.get_by_test_id('authguard-nav-policy').click()
+        self.authguard_policy_rows(['fixture.read', 'fixture.write'])
+        authguard_actions, authguard_pattern = self.authguard_policy_hold('actions')
+        authguard_refresh = self.authguard_page.locator('.authguard-page-heading .authguard-icon-button')
+        authguard_refresh.click()
+        expect(authguard_refresh.locator('.authguard-spin')).to_be_visible()
+        self.authguard_preferences()
+        self.authguard_page.get_by_test_id('api-token').fill('')
+        self.authguard_page.get_by_test_id('api-token-submit').click()
+        self.authguard_policy_rows([])
+        expect(self.authguard_page.get_by_test_id('policy-create')).to_be_disabled()
+        expect(authguard_refresh.locator('.authguard-spin')).to_have_count(0)
+        assert len(authguard_actions) == 1
+        self.authguard_policy_release(authguard_actions[0])
+        self.authguard_policy_rows([])
+        self.authguard_page.get_by_test_id('api-token').fill('authguard-browser-fixture-token')
+        self.authguard_page.get_by_test_id('api-token-submit').click()
+        expect(authguard_refresh.locator('.authguard-spin')).to_be_visible()
+        assert len(authguard_actions) == 2
+        self.authguard_policy_release(authguard_actions[-1])
+        self.authguard_policy_rows(['fixture.read', 'fixture.write'])
+        expect(self.authguard_page.get_by_test_id('policy-create')).to_be_enabled()
+        assert not self.authguard_page.evaluate('JSON.stringify({...localStorage,...sessionStorage}).includes("authguard-browser-fixture-token")')
+        self.authguard_page.unroute(authguard_pattern)
+        self.authguard_page.keyboard.press('Escape')
+        self.authguard_preferences()
+        expect(self.authguard_page.get_by_test_id('api-token')).to_have_value('authguard-browser-fixture-token')
+        authguard_logouts = []
+        self.authguard_page.route('**/auth/logout', lambda authguard_route: authguard_logouts.append(authguard_route))
+        self.authguard_page.get_by_test_id('sign-out').click()
+        expect(self.authguard_page.get_by_test_id('sign-out')).to_be_disabled()
+        self.authguard_page.get_by_test_id('sign-out').evaluate('authguard_button => authguard_button.click()')
+        assert len(authguard_logouts) == 1
+        authguard_logouts[0].fulfill(status=500, json={'message': 'Fixture sign out rejected'})
+        expect(self.authguard_page.get_by_role('alert')).to_have_text('Sign out failed')
+        expect(self.authguard_page.get_by_test_id('sign-out')).to_be_enabled()
+        expect(self.authguard_page.locator('.authguard-business-shell')).to_have_attribute('data-authguard-sign-outs', '0')
+        self.authguard_page.get_by_test_id('sign-out').click()
+        expect(self.authguard_page.get_by_test_id('sign-out')).to_be_disabled()
+        assert len(authguard_logouts) == 2
+        authguard_logouts[-1].fulfill(status=204)
+        expect(self.authguard_page.get_by_test_id('authguard-business-sidebar')).to_be_visible()
+        expect(self.authguard_page.locator('.authguard-business-shell')).to_have_attribute('data-authguard-sign-outs', '1')
+        self.authguard_preferences()
+        expect(self.authguard_page.get_by_test_id('api-token')).to_have_value('')
+        self.authguard_page.get_by_test_id('authguard-menu-access-management').click()
+        expect(self.authguard_page.get_by_test_id('authguard-management')).to_be_visible()
+        self.authguard_preferences()
+        self.authguard_page.get_by_test_id('authguard-menu-return-to-workspace').click()
+        expect(self.authguard_page.get_by_test_id('authguard-business-sidebar')).to_be_visible()
+        self.authguard_policy_no_errors()
+        self.details.append('Optional credential callbacks update the live host/page without storage, reject late token loads and recover; sign-out blocks duplicates, exposes failures, retries once, and delegates workspace return to the host.')
+
+    def authguard_check_20_remote_menu_failures_and_session(self):
+        authguard_pattern = '**/auth/assets/authguard_language_menu_item-*.js'
+        self.authguard_page.route(authguard_pattern, lambda authguard_route: authguard_route.abort())
+        self.authguard_page.goto(self.authguard_origin + '/jobs?menu_items=language,theme,accessManagement')
+        self.authguard_preferences()
+        expect(self.authguard_page.get_by_test_id('authguard-menu-error')).to_have_count(1)
+        expect(self.authguard_page.get_by_test_id('authguard-menu-theme')).to_be_visible()
+        expect(self.authguard_page.get_by_test_id('authguard-menu-access-management')).to_be_visible()
+        expect(self.authguard_page.get_by_test_id('authguard-host-sentinel')).to_be_visible()
+        self.authguard_page.keyboard.press('Escape')
+        expect(self.authguard_page.get_by_test_id('authguard-host-profile')).to_be_focused()
+        self.authguard_page.unroute(authguard_pattern)
+        self.authguard_page.reload()
+        self.authguard_preferences()
+        expect(self.authguard_page.get_by_test_id('authguard-menu-language')).to_be_visible()
+        self.authguard_page.route('**/auth/session', lambda authguard_route: authguard_route.fulfill(status=401, json={'message': 'Expired session'}))
+        self.authguard_page.get_by_test_id('locale-zh_CN').click()
+        self.authguard_page.get_by_test_id('locale-en_US').click()
+        self.authguard_page.get_by_test_id('authguard-menu-access-management').click()
+        expect(self.authguard_page.get_by_role('link', name='Sign in to manage access')).to_be_visible()
+        self.authguard_preferences()
+        expect(self.authguard_page.get_by_test_id('authguard-menu-language')).to_be_visible()
+        self.authguard_page.keyboard.press('Escape')
+        self.authguard_page.get_by_test_id('authguard-return').click()
+        expect(self.authguard_page.get_by_test_id('authguard-business-sidebar')).to_be_visible()
+        self.authguard_page.unroute('**/auth/session')
+        self.authguard_page.goto(self.authguard_origin + '/jobs?menu_items=accessManagement&access_disabled=1')
+        self.authguard_preferences()
+        expect(self.authguard_page.get_by_test_id('authguard-menu-access-management')).to_be_disabled()
+        self.authguard_page.get_by_test_id('authguard-menu-access-management').evaluate('authguard_button => authguard_button.click()')
+        expect(self.authguard_page.get_by_test_id('authguard-business-sidebar')).to_be_visible()
+        self.details.append('One failed menu chunk leaves other items and the business UI usable, recovery works after reload, expired sessions preserve settings and gate management, and host-disabled access stays inactive.')
+
+    def authguard_check_21_standalone_menu_parity(self):
+        for authguard_width in (1440, 390):
+            self.authguard_page.set_viewport_size({'width': authguard_width, 'height': 1000})
+            self.authguard_policy_open(False)
+            self.authguard_page.get_by_test_id('authguard-profile-trigger').click()
+            for authguard_id in ('authguard-menu-access-management', 'authguard-menu-language', 'authguard-menu-theme', 'authguard-menu-api-token', 'sign-out'):
+                expect(self.authguard_page.get_by_test_id(authguard_id)).to_be_visible()
+            for authguard_locale in ('en_US', 'zh_CN', 'zh_TW', 'ja_JP', 'ko_KR', 'de_DE', 'fr_FR'):
+                self.authguard_page.get_by_test_id('locale-' + authguard_locale).click()
+                expect(self.authguard_page.locator('.authguard-root')).to_have_attribute('lang', authguard_locale.replace('_', '-'))
+            self.authguard_page.get_by_test_id('locale-en_US').click()
+            self.authguard_page.get_by_test_id('theme-dark').click()
+            self.authguard_screenshot(f'standalone-menu-{authguard_width}')
+            self.authguard_page.get_by_test_id('authguard-menu-access-management').click()
+            expect(self.authguard_page.get_by_role('heading', name='Control plane ready', exact=True)).to_be_visible()
+            expect(self.authguard_page.get_by_test_id('authguard-menu-language')).to_have_count(0)
+            expect(self.authguard_page.locator('.authguard-remote-host')).to_have_count(0)
+            self.authguard_page.reload()
+            expect(self.authguard_page.locator('.authguard-root')).to_have_attribute('data-authguard-theme', 'dark')
+        self.authguard_page.route('**/auth/logout', lambda authguard_route: authguard_route.fulfill(status=204))
+        for authguard_path, authguard_sign_out in (('/', 'sign-out'), ('/auth/account/security', 'account-sign-out')):
+            self.authguard_page.goto(self.authguard_standalone_origin + authguard_path)
+            self.authguard_page.get_by_test_id('authguard-profile-trigger').click()
+            self.authguard_page.get_by_test_id(authguard_sign_out).click()
+            expect(self.authguard_page.get_by_test_id('authguard-profile-trigger')).to_have_count(0)
+            expect(self.authguard_page.get_by_test_id('locale-switch')).to_be_visible()
+            assert urlparse(self.authguard_page.url).path in ('/login', '/auth/login')
+        self.authguard_policy_no_errors()
+        self.details.append('Standalone Dashboard/account menus reuse all applicable items: seven locales, dark persistence, direct management navigation, credential controls and both logout redirects pass at desktop/mobile widths.')
+
+    def authguard_check_22_menu_controlled_and_global_settings(self):
+        for authguard_functions in (False, True):
+            self.authguard_page.goto(self.authguard_origin + '/jobs?menu_items=language,theme,accessManagement' + ('&settings=functions' if authguard_functions else ''))
+            self.authguard_preferences()
+            expect(self.authguard_page.get_by_test_id('authguard-menu-theme')).to_be_visible()
+            self.authguard_page.emulate_media(color_scheme='dark')
+            self.authguard_page.evaluate("async () => { const authguard_remote = await import('/auth/assets/authguard-remoteEntry.js'); const authguard_settings = (await authguard_remote.get('./settings'))(); authguard_settings.authguard_set_locale('de_DE'); authguard_settings.authguard_set_theme('system'); }")
+            expect(self.authguard_page.get_by_test_id('locale-' + ('de_DE' if authguard_functions else 'en_US'))).to_have_attribute('aria-pressed', 'true')
+            expect(self.authguard_page.locator('.authguard-menu-host .authguard-root[data-authguard-theme="' + ('dark' if authguard_functions else 'light') + '"]')).to_have_count(3)
+            self.authguard_page.emulate_media(color_scheme='light')
+            expect(self.authguard_page.locator('.authguard-menu-host .authguard-root[data-authguard-theme="light"]')).to_have_count(3)
+            self.authguard_page.get_by_test_id('locale-fr_FR').click()
+            self.authguard_page.get_by_test_id('theme-dark').click()
+            expect(self.authguard_page.locator('.authguard-business-shell')).to_have_attribute('data-authguard-host-locale', 'fr_FR')
+            expect(self.authguard_page.locator('.authguard-business-shell')).to_have_attribute('data-authguard-host-theme', 'dark')
+            expect(self.authguard_page.get_by_test_id('locale-fr_FR')).to_have_attribute('aria-pressed', 'true')
+            self.authguard_page.get_by_test_id('authguard-menu-access-management').click()
+            expect(self.authguard_page.get_by_test_id('authguard-nav-policy')).to_have_text('Politiques')
+            expect(self.authguard_page.locator('.authguard-root')).to_have_attribute('data-authguard-theme', 'dark')
+            assert self.authguard_page.locator('html').get_attribute('lang') == 'en'
+        self.authguard_policy_no_errors()
+        self.details.append('Controlled props override global setters; uncontrolled items follow setters/system media, and subsequent item choices synchronize host and future management mounts without a stale global preference.')
