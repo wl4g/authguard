@@ -148,7 +148,7 @@ AUTHGUARD_REQUIRED_PATHS = (
     "src/authz/src/principal/scim/scim.rs",
     "src/authz/tests/principal/scim/mod.rs",
     "use-cases/customer-growth-job-service/deploy/mock-gateway-service/helm/Chart.lock",
-    "use-cases/customer-growth-job-service/deploy/mock-gateway-service/helm/charts/authguard-0.1.0.tgz",
+    "use-cases/customer-growth-job-service/deploy/mock-gateway-service/helm/charts/authguard-charts-0.1.0.tgz",
     "use-cases/customer-growth-job-service/deploy/mock-gateway-service/helm/templates/authguard-theme.yaml",
     "use-cases/customer-growth-job-service/deploy/mock-gateway-service/helm/files/authguard-theme/customer-growth.svg",
     "use-cases/customer-growth-job-service/deploy/mock-gateway-service/helm/files/authguard-theme/customer-growth.css",
@@ -344,7 +344,7 @@ class E2ES01StructureVerifier(BaseVerifier):
         source_chart = E2EOtherDefinitions.PROJECT_ROOT / "deploy/helm/authguard"
         archive = (
             E2EOtherDefinitions.USE_CASE_DIR
-            / "deploy/mock-gateway-service/helm/charts/authguard-0.1.0.tgz"
+            / "deploy/mock-gateway-service/helm/charts/authguard-charts-0.1.0.tgz"
         )
         source_files = (
             source_chart / "values.yaml",
@@ -354,7 +354,7 @@ class E2ES01StructureVerifier(BaseVerifier):
         try:
             with tarfile.open(archive, "r:gz") as chart:
                 for source in source_files:
-                    member_name = f"authguard/{source.relative_to(source_chart)}"
+                    member_name = f"authguard-charts/{source.relative_to(source_chart)}"
                     member = chart.extractfile(member_name)
                     if member is None:
                         errors.append(
@@ -1209,11 +1209,11 @@ class E2ES01StructureVerifier(BaseVerifier):
             )
         )
         skill_markers = (
-            "oci://ghcr.io/wl4g/charts",
+            "oci://ghcr.io/wl4g/authguard-charts",
             "helm pull",
             "helm dependency update",
             "authguard-middleware.enabled: false",
-            "exactly one top-level `authguard:` map",
+            "exactly one top-level `authguard-middleware:` map",
             "--application-host",
             "--deploy-release",
             "--deploy-namespace",

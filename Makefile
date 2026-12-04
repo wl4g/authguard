@@ -17,7 +17,7 @@ AUTHGUARD_CARGO_FEATURES ?= web3
 VITE_AUTHN_BASE_URL ?=
 VITE_AUTHZ_BASE_URL ?=
 VITE_REOWN_PROJECT_ID ?=
-HELM_OCI_REGISTRY ?= oci://ghcr.io/wl4g/charts
+HELM_OCI_REGISTRY ?= oci://ghcr.io/wl4g
 RELEASE_DIR ?= dist
 USE_CASE_DIR := use-cases/customer-growth-job-service
 E2E_DIR := $(USE_CASE_DIR)
@@ -284,7 +284,7 @@ release-push:
 	$(CONTAINER_CLI) push $(GHCR_IMAGE):latest
 	$(CONTAINER_CLI) push $(GHCR_WEB_IMAGE):$(VERSION)
 	$(CONTAINER_CLI) push $(GHCR_WEB_IMAGE):latest
-	helm push $(RELEASE_DIR)/authguard-$(VERSION).tgz $(HELM_OCI_REGISTRY)
+	helm push $(RELEASE_DIR)/authguard-charts-$(VERSION).tgz $(HELM_OCI_REGISTRY)
 
 release-verify:
 	$(CONTAINER_CLI) pull $(GHCR_IMAGE):$(VERSION) >/dev/null
@@ -293,10 +293,10 @@ release-verify:
 	$(CONTAINER_CLI) image inspect $(GHCR_WEB_IMAGE):$(VERSION) >/dev/null
 	@pull_dir=$$(mktemp -d); \
 	  trap 'rm -rf "$$pull_dir"' EXIT; \
-	  helm pull $(HELM_OCI_REGISTRY)/authguard --version $(VERSION) --destination "$$pull_dir"; \
-	  test -s "$$pull_dir/authguard-$(VERSION).tgz"; \
-	  helm show chart "$$pull_dir/authguard-$(VERSION).tgz" >/dev/null; \
-	  echo "verified OCI Helm chart: $(HELM_OCI_REGISTRY)/authguard:$(VERSION)"
+	  helm pull $(HELM_OCI_REGISTRY)/authguard-charts --version $(VERSION) --destination "$$pull_dir"; \
+	  test -s "$$pull_dir/authguard-charts-$(VERSION).tgz"; \
+	  helm show chart "$$pull_dir/authguard-charts-$(VERSION).tgz" >/dev/null; \
+	  echo "verified OCI Helm chart: $(HELM_OCI_REGISTRY)/authguard-charts:$(VERSION)"
 
 clean:
 	find . -type d \( -name target -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache \) -prune -exec sh -c 'find "$$1" -depth -delete' sh {} \;

@@ -6,7 +6,7 @@ type: application
 version: 0.1.0
 appVersion: 0.1.0
 dependencies:
-- name: authguard
+- name: authguard-charts
   alias: authguard-middleware
   version: 0.1.0
   repository: file://../../../../../deploy/helm/authguard

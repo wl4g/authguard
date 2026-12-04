@@ -42,6 +42,10 @@ class E2EOtherDefinitions:
             "Shared SQL and authorization scenario data consistency",
             "verifier.infra.s02_scenario_data_consistency",
         ),
+        "03": (
+            "Release provenance, chart promotion and dirty artifact cleanup (API fixtures)",
+            "verifier.infra.s03_release_lifecycle",
+        ),
         "00": (
             "Infrastructure: deployment and middleware initialization",
             "verifier.infra.s00_infrastructure",
@@ -91,6 +95,7 @@ class E2EOtherDefinitions:
     DEFAULT_SCENARIOS = (
         "01",
         "02",
+        "03",
         "32",
         "33",
         "00",

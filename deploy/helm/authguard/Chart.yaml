@@ -1,9 +1,11 @@
 apiVersion: v2
-name: authguard
+name: authguard-charts
 description: Envoy Gateway integrated authentication and authorization platform
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
+annotations:
+  org.opencontainers.image.source: https://github.com/wl4g/authguard
 dependencies:
   - name: gateway-helm
     alias: envoy_gateway

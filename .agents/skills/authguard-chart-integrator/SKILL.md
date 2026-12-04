@@ -33,13 +33,13 @@ use Authorization Code + S256 PKCE for users, and configure the existing four-la
    allowed return paths, and workload gate in the request or repository. If any domain is unknown,
    stop and ask the developer for it; never substitute a reserved documentation domain, another
    invented domain, or a localhost value intended only for tests.
-4. Query `oci://ghcr.io/wl4g/charts/authguard` for its latest stable version, fetch that version
+4. Query `oci://ghcr.io/wl4g/authguard-charts` for its latest stable version, fetch that version
    into the discovered Chart's `charts/` directory with `helm pull` (Helm 3's replacement for
    legacy `helm fetch`), then pin the resolved version in `Chart.yaml`. Alias the dependency as
    `authguard-middleware`, gate it with `authguard-middleware.enabled`, and run
    `helm dependency update` to generate `Chart.lock`; never hand-edit the lock or leave a floating
    dependency.
-5. Use exactly one top-level `authguard:` map in business `values.yaml`. Put
+5. Use exactly one top-level `authguard-middleware:` map in business `values.yaml`. Put
    `enabled: false`, the AuthGuard Chart values unchanged, and business integration fields under
    that map; never add a parallel AuthGuard root. Configure only required components and runtime
    dependencies, reuse the service's secret mechanism, and never commit secret values. Prefix
@@ -78,8 +78,8 @@ use Authorization Code + S256 PKCE for users, and configure the existing four-la
 Fetch the latest stable release before editing the dependency:
 
 ```bash
-helm show chart oci://ghcr.io/wl4g/charts/authguard
-helm pull oci://ghcr.io/wl4g/charts/authguard \
+helm show chart oci://ghcr.io/wl4g/authguard-charts
+helm pull oci://ghcr.io/wl4g/authguard-charts \
   --version <version-reported-by-helm-show> \
   --destination <path-to-business-service-helm-chart>/charts
 # On Helm installations retaining the legacy alias, `helm fetch` accepts the same arguments.

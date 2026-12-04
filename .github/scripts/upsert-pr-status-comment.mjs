@@ -17,7 +17,7 @@ const releaseResult = process.env.AUTHGUARD_RELEASE_RESULT;
 const prepareResult = process.env.AUTHGUARD_PREPARE_RESULT;
 const releaseVersion = process.env.AUTHGUARD_RELEASE_VERSION;
 const releaseTag = process.env.AUTHGUARD_RELEASE_TAG;
-const shouldRelease = process.env.AUTHGUARD_SHOULD_RELEASE;
+const cleanupResult = process.env.AUTHGUARD_CLEANUP_RESULT;
 
 if (!repository || !pullRequest || !token || !kind || !phase || !runUrl) {
   throw new Error("Missing AuthGuard PR status comment context.");
@@ -74,7 +74,7 @@ const renderCi = () => {
   if (buildResult === "success" && dirtyTag) {
     details.push("", "### PR artifacts", "", `- Runtime: \`ghcr.io/wl4g/authguard:${dirtyTag}\``, `- Web: \`ghcr.io/wl4g/authguard-web:${dirtyTag}\``);
     if (dirtyChartVersion) {
-      details.push(`- Helm chart: [\`authguard-${dirtyChartVersion}.tgz\`](${artifactUrl})`);
+      details.push(`- Helm chart: \`oci://ghcr.io/wl4g/authguard-charts --version ${dirtyChartVersion}\` ([tgz](${artifactUrl}))`);
     }
   }
 
@@ -128,11 +128,6 @@ const renderRelease = () => {
     return details.join("\n");
   }
 
-  if (shouldRelease !== "true") {
-    details.push("- Status: ⏭️ No release. Only merged PR titles beginning with `refactor:`, `feat:`, `fix:`, or `ci:` publish artifacts.");
-    return details.join("\n");
-  }
-
   details.push(`- Version: \`${releaseVersion}\` (${releaseTag})`);
   if (releaseResult === "success") {
     details.push(
@@ -141,10 +136,14 @@ const renderRelease = () => {
       "",
       `- Runtime: \`ghcr.io/wl4g/authguard:${releaseVersion}\``,
       `- Web: \`ghcr.io/wl4g/authguard-web:${releaseVersion}\``,
-      `- Helm chart: \`oci://ghcr.io/wl4g/charts/authguard --version ${releaseVersion}\``,
+      `- Helm chart: \`oci://ghcr.io/wl4g/authguard-charts --version ${releaseVersion}\``,
       `- Release: [${releaseTag}](https://github.com/${repository}/releases/tag/${releaseTag})`,
       "",
-      "**Release completed successfully.**",
+      `- Dirty artifact cleanup: ${resultIcon(cleanupResult)} ${displayResult(cleanupResult)}`,
+      "",
+      cleanupResult === "success"
+        ? "**Release completed successfully.**"
+        : `**Artifacts published; dirty artifact cleanup failed.** Review the [Actions log](${runUrl}).`,
     );
   } else {
     details.push("", `**Release failed.** Review the [Actions log](${runUrl}).`);

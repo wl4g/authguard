@@ -39,6 +39,7 @@ authguard:
           - https://customer-growth-default.local/**
 authguard-middleware:
   enabled: false
+  nameOverride: authguard-middleware
   theme:
     files: files/authguard-theme/*
 databaseBootstrap:
