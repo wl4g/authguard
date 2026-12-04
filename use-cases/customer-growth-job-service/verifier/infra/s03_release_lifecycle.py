@@ -427,19 +427,6 @@ print(json.dumps([value] if "--slurp" in args else value))
 
     def _cleanup(self) -> None:
         data = self._cleanup_data()
-        data["/repos/wl4g/authguard/pulls"] = [
-            {"number": 17, "merged_at": "2026-12-04T00:00:00Z"},
-            {"number": 16, "merged_at": "2026-12-03T00:00:00Z"},
-            {"number": 18, "merged_at": "2026-12-05T00:00:00Z"},
-            {"number": 19, "merged_at": None},
-        ]
-        for suffix in ("", "/commits", "/timeline"):
-            endpoint = "/repos/wl4g/authguard/" + (
-                "issues" if suffix == "/timeline" else "pulls"
-            )
-            data[f"{endpoint}/16{suffix}"] = data[f"{endpoint}/17{suffix}"]
-        data["/repos/wl4g/authguard/pulls/16/commits"] = [{"sha": "f" * 40}]
-        data["/repos/wl4g/authguard/issues/16/timeline"] = []
         for package in ("authguard", "authguard-web", "authguard-charts"):
             tag = (
                 "0.1.0-dirty.ffffffff"
@@ -454,10 +441,8 @@ print(json.dumps([value] if "--slurp" in args else value))
         result = self._run(
             ["bash", "-eo", "pipefail", "-c", command],
             cwd=self.root,
-            env={"MERGED_AT": "2026-12-04T00:00:00Z"},
         )
         assert "12 version(s) deleted, 0 failure(s)" in result
-        assert "3 version(s) deleted, 0 failure(s)" in result
         remaining = json.loads(self.fixture.read_text())
         for package in ("authguard", "authguard-web", "authguard-charts"):
             assert [
@@ -465,9 +450,9 @@ print(json.dumps([value] if "--slurp" in args else value))
                 for version in remaining[
                     f"/users/wl4g/packages/container/{package}/versions"
                 ]
-            ] == [5, 6, 7]
+            ] == [5, 6, 7, 8]
         self.details.append(
-            "Actual release cleanup removed 15 versions from this and an earlier merged PR; stable tags, later/unmerged PRs and untagged platform manifests survived."
+            "Actual release cleanup removed all 12 versions belonging to this PR; stable tags, other PR versions (including earlier PRs) and untagged platform manifests survived."
         )
 
     def _cleanup_failures(self) -> None:

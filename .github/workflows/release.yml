@@ -200,20 +200,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
-      - name: Delete merged PR dirty images and charts
+      - name: Delete this PR's dirty images and charts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MERGED_AT: ${{ github.event.pull_request.merged_at }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          # Include leftovers from earlier releases; each invocation verifies PR ownership.
-          gh api --method GET --paginate "repos/${GITHUB_REPOSITORY}/pulls" \
-            -f state=closed -f base=main -f per_page=100 \
-            --jq ".[] | select(.merged_at != null and .merged_at <= \"${MERGED_AT}\") | .number" > /tmp/merged-prs
-          while read -r pull_request; do
-            .github/scripts/cleanup-ghcr-dirty-images.sh \
-              "${GITHUB_REPOSITORY}" "${pull_request}" "${GITHUB_REPOSITORY_OWNER}" \
-              authguard authguard-web authguard-charts
-          done < /tmp/merged-prs
+          .github/scripts/cleanup-ghcr-dirty-images.sh \
+            "${GITHUB_REPOSITORY}" "${PR_NUMBER}" "${GITHUB_REPOSITORY_OWNER}" \
+            authguard authguard-web authguard-charts
 
   comment-final:
     name: Report release result
