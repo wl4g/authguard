@@ -17,19 +17,26 @@ the SDKs separately, just as it invokes Go, Python and Java builds/tests.
 
 ```text
 src/sdk/
-  golang/pkg/sdk/                 SDK packages
+  golang/pkg/sdk/{authn,authz}/    SDK packages
   golang/tests/               Go unit tests
-  python/sdk/
+  python/sdk/{authn,authz}/
   python/tests/               Python unit tests
-  rust/src/sdk/
+  rust/src/sdk/{authn,authz}/
   rust/tests/                 Rust integration tests
-  java/src/main/java/
+  java/src/main/java/com/wl4g/authguard/sdk/{authn,authz}/
   java/src/test/java/          standard Maven test layout
 ```
 
-Go imports use `authguard/sdk/golang/pkg/sdk/<package>`, Java uses
-`com.wl4g.authguard.sdk` (Maven `com.wl4g:authguard-sdk-java`), Python imports `sdk.<module>`, and Rust imports
-`authguard_sdk_rust::sdk::<module>`.
+Authentication clients live in `authn`; access contexts, SQL filters and models live in `authz`:
+
+| Language | Workload client | Authorization packages |
+| --- | --- | --- |
+| Go | `authguard/sdk/golang/pkg/sdk/authn` | `authguard/sdk/golang/pkg/sdk/authz/{access,filter,model,util}` |
+| Java | `com.wl4g.authguard.sdk.authn.AuthguardWorkloadSAClient` | `com.wl4g.authguard.sdk.authz.{access,filter,model,util}` |
+| Python | `sdk.authn.AuthguardWorkloadSAClient` | `sdk.authz.{access,filter,model,util}` |
+| Rust | `authguard_sdk_rust::sdk::authn::AuthguardWorkloadSAClient` | `authguard_sdk_rust::sdk::authz` |
+
+Java's Maven artifact remains `com.wl4g:authguard-sdk-java`.
 `make test-go`, `make test-python`, `make test-java`, and `make test-sdk-rust` run
 SDK/product unit tests. Use-case verifiers only call deployed APIs and databases.
 
@@ -61,10 +68,10 @@ include credentials or assertions. Explicit constructors allow loopback HTTP onl
 
 | Language | Construct once | Acquire | Invalidate after a 401 for token `used` |
 | --- | --- | --- | --- |
-| Rust | `AuthguardAuthnClient::from_env()?` | `client.get_access_token().await?` | `client.invalidate_access_token(Some(&used)).await` |
-| Go | `sdk.NewAuthguardAuthnClientFromEnv()` | `client.AccessToken(ctx)` | `client.InvalidateAccessToken(used)` |
-| Java (JDBC/JPA) | `AuthguardAuthnClient.fromEnvironment()` | `client.getAccessToken()` | `client.invalidateAccessToken(used)` |
-| Python | `AuthguardAuthnClient.from_env()` | `client.get_access_token()` / `await client.async_get_access_token()` | `client.invalidate_access_token(used)` |
+| Rust | `AuthguardWorkloadSAClient::from_env()?` | `client.get_access_token().await?` | `client.invalidate_access_token(Some(&used)).await` |
+| Go | `authn.NewAuthguardWorkloadSAClientFromEnv()` | `client.AccessToken(ctx)` | `client.InvalidateAccessToken(used)` |
+| Java (JDBC/JPA) | `AuthguardWorkloadSAClient.fromEnvironment()` | `client.getAccessToken()` | `client.invalidateAccessToken(used)` |
+| Python | `AuthguardWorkloadSAClient.from_env()` | `client.get_access_token()` / `await client.async_get_access_token()` | `client.invalidate_access_token(used)` |
 
 The cache is private to the immutable endpoint/client/scope identity; it never enters
 the authorization access-context cache. It caps `expires_in` at the configurable 600s
@@ -74,9 +81,17 @@ Private key files are reread at refresh. When the registered key ID changes, rec
 Conditional invalidation cannot let a delayed 401 erase a newer token. A 403 does not
 trigger reauthentication. Acquisition does not automatically retry or replay business requests.
 
-See each language's `examples/authguard_workload_token*` for executable cache/invalidation
-examples. Standard runner scenario 33 exercises all four SDKs and the five example stacks
-through real Envoy TLS, JWT validation, gRPC ext_authz, the current AuthN/AuthZ processes and a protected business HTTP service.
+Executable examples are ordinary SDK test functions: Go
+`tests/authn/authn_test.go::TestAuthguardAuthnClientExample`, Java
+`src/test/java/com/wl4g/authguard/sdk/authn/AuthnClientTest.java::testAuthguardAuthnClientExample`,
+Python `tests/test_authn_client.py::test_authguard_authn_client_example`, and Rust
+`tests/authn/authn_client.rs::test_authguard_authn_client_example`. Normal unit runs skip
+these live-server examples. The unified runner's scenario 04 invokes them explicitly,
+checks single-flight/cache/invalidation against the real token endpoint, and verifies
+SQLite/PostgreSQL persistence through TLS Envoy. Scenario 23 runs all five growth service
+profiles through their own SDK client into the protected notification API. Workload access
+token `sub` is the canonical WORKLOAD Principal UUID; assertion `sub` is the registered
+`client_id`. API invocation policy and user URN/SQL row policy remain separate decisions.
 
 ## Observability
 
@@ -86,9 +101,9 @@ through the host application's telemetry stack:
 
 - Rust uses `tracing`; the application's `tracing-opentelemetry` layer exports
   the events and their current trace context.
-- Go uses `slog` plus `util.ConfigureTelemetryObserver`.
-- Python uses `logging` plus `configure_telemetry_observer`.
-- Java uses `IAuthguardLogger` plus `configureTelemetryObserver`.
+- Go authentication uses `slog`; authorization additionally exposes `util.ConfigureTelemetryObserver`.
+- Python authentication uses `logging`; authorization additionally exposes `configure_telemetry_observer`.
+- Java authentication uses `System.Logger`; authorization uses `IAuthguardLogger` and `configureTelemetryObserver`.
 
 The observer callbacks receive event name, outcome/duration, resolver mode,
 allow/deny expression counts, and SQL parameter count. Applications should map

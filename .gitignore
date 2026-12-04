@@ -25,3 +25,7 @@ dist/
 
 use-cases/*/reports/
 .authguard-oidc-e2e-*/
+
+# Python package build artifacts
+**/*.egg-info/
+src/sdk/python/build/

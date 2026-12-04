@@ -26,7 +26,7 @@ impl ProviderTransport for StubTransport {
 
 #[tokio::test]
 async fn uses_user_api_instead_of_treating_oauth_as_oidc() {
-    let adapter = GithubOauth2Provider::new(
+    let adapter = OAuth2LikeGithubProvider::new(
         OAuthProviderProperties {
             issuer: "https://github.com".to_string(),
             client_id: String::new(),
@@ -53,7 +53,7 @@ async fn uses_user_api_instead_of_treating_oauth_as_oidc() {
     )
     .expect("GitHub adapter");
     let identity = adapter
-        .authenticate(OAuthLikeCallback {
+        .authenticate(OAuth2LikeCallback {
             authorization_code: "code".to_string(),
             redirect_uri: "https://app.example/callback".to_string(),
             client_id: "client".to_string(),

@@ -1,0 +1,9 @@
+support:
+  enabled: true
+notification:
+  host: e2e-authguard-notification.customer-growth.local
+  image: ''
+  pullPolicy: IfNotPresent
+  resources:
+    requests: { cpu: 20m, memory: 48Mi }
+    limits: { cpu: 500m, memory: 192Mi }

@@ -31,8 +31,8 @@ impl ProviderTransport for StubTransport {
 
 fn provider(
     exchange: Arc<Mutex<Option<TokenExchangeRequest>>>,
-) -> WechatOauth2Provider<StubTransport> {
-    WechatOauth2Provider::new(
+) -> OAuth2LikeWechatProvider<StubTransport> {
+    OAuth2LikeWechatProvider::new(
         OAuthProviderProperties {
             issuer: "https://open.weixin.qq.com".to_string(),
             client_id: String::new(),
@@ -73,7 +73,7 @@ async fn overrides_wechat_client_parameter_names() {
     assert_eq!(url.fragment(), Some("wechat_redirect"));
 
     let identity = adapter
-        .authenticate(OAuthLikeCallback {
+        .authenticate(OAuth2LikeCallback {
             authorization_code: "code".to_string(),
             redirect_uri: "https://app.example/callback".to_string(),
             client_id: "wx-app-id".to_string(),

@@ -1,5 +1,5 @@
 use crate::provider::oauth2::{
-    IProviderAdapter, OAuthLikeCallback, OAuthLikeProvider, ProviderTransport,
+    IProviderAdapter, OAuth2LikeCallback, OAuth2LikeProvider, ProviderTransport,
 };
 use crate::provider::ProviderError;
 use crate::{config::OAuthProviderProperties, model::ExternalIdentity};
@@ -7,21 +7,21 @@ use async_trait::async_trait;
 
 const QQ_ACCESS_TOKEN: &str = "access_token";
 
-pub struct QqOauth2Provider<T>(OAuthLikeProvider<T>);
+pub struct OAuth2LikeQqProvider<T>(OAuth2LikeProvider<T>);
 
-impl<T> QqOauth2Provider<T> {
+impl<T> OAuth2LikeQqProvider<T> {
     /// Creates the QQ adapter.
     ///
     /// # Errors
     ///
     /// Returns an error when the provider configuration is invalid.
     pub fn new(config: OAuthProviderProperties, transport: T) -> Result<Self, ProviderError> {
-        OAuthLikeProvider::new("qq", config, transport).map(Self)
+        OAuth2LikeProvider::new("qq", config, transport).map(Self)
     }
 }
 
 #[async_trait]
-impl<T: ProviderTransport> IProviderAdapter for QqOauth2Provider<T> {
+impl<T: ProviderTransport> IProviderAdapter for OAuth2LikeQqProvider<T> {
     fn provider_id(&self) -> &str {
         self.0.provider_id()
     }
@@ -37,7 +37,7 @@ impl<T: ProviderTransport> IProviderAdapter for QqOauth2Provider<T> {
 
     async fn authenticate(
         &self,
-        callback: OAuthLikeCallback,
+        callback: OAuth2LikeCallback,
     ) -> Result<ExternalIdentity, ProviderError> {
         self.0
             .authenticate_with_parameters(

@@ -251,7 +251,7 @@ providers:
     userinfo: true
     tokenIntrospection:
       endpoint: https://sso.example.com/realms/corporate/protocol/openid-connect/token/introspect
-      acceptedAudiences: [customer-growth-job-service]
+      acceptedAudiences: [customer-growth-analysis-platform]
     identity:
       subject: $.sub
       username: $.preferred_username
@@ -284,7 +284,7 @@ accountLinking:
     };
     assert_eq!(
         oidc.token_introspection.as_ref().expect("introspection").accepted_audiences,
-        ["customer-growth-job-service"]
+        ["customer-growth-analysis-platform"]
     );
     assert!(matches!(config.providers["github"], ProviderProperties::OAuth2(_)));
     assert_eq!(config.account_linking.strategy, LinkingStrategy::Explicit);

@@ -75,4 +75,17 @@ spec:
       allowedRoutes:
         namespaces:
           from: All
+    {{- if $gateway.tls.enabled }}
+    - name: https
+      protocol: HTTPS
+      port: {{ $gateway.tls.port }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: {{ required "gateway.tls.certificateSecretName is required for HTTPS" $gateway.tls.certificateSecretName }}
+      allowedRoutes:
+        namespaces:
+          from: All
+    {{- end }}
 {{- end }}

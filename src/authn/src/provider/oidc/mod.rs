@@ -13,7 +13,7 @@ use tracing::Instrument as _;
 use crate::config::OidcProviderProperties;
 use crate::model::ExternalIdentity;
 use crate::provider::normalization::IdentityNormalizer;
-use crate::provider::oauth2::{IProviderAdapter, OAuthLikeCallback};
+use crate::provider::oauth2::{IProviderAdapter, OAuth2LikeCallback};
 use crate::provider::ProviderError;
 use authguard_common::PrincipalKind;
 
@@ -206,7 +206,7 @@ impl IProviderAdapter for OidcProvider {
 
     async fn authenticate(
         &self,
-        callback: OAuthLikeCallback,
+        callback: OAuth2LikeCallback,
     ) -> Result<ExternalIdentity, ProviderError> {
         let started = std::time::Instant::now();
         tracing::info!(

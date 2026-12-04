@@ -37,3 +37,16 @@ fn accepts_the_gateway_validated_browser_cookie_transport() {
     .expect("cookie identity");
     assert_eq!(context.principal_id, "P123");
 }
+
+#[test]
+fn retains_canonical_oauth_scope_without_exposing_identity_protocol_fields() {
+    let payload = URL_SAFE_NO_PAD.encode(
+        br#"{"principal_id":"P123","principal_kind":"WORKLOAD","scope":"api","client_id":"growth-service"}"#,
+    );
+    let context = AuthenticatedPrincipalContext::from_verified_jwt(&format!("x.{payload}.x"))
+        .expect("canonical workload");
+    assert_eq!(context.kind, PrincipalKind::Workload);
+    assert_eq!(context.trusted_claims.get("scope").map(String::as_str), Some("api"));
+    assert!(!context.trusted_claims.contains_key("principal_kind"));
+    assert!(!context.trusted_claims.contains_key("client_id"));
+}

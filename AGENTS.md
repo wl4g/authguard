@@ -11,12 +11,12 @@ All further development must follow this file and the existing architecture and 
 - `src/common/src/config/config.rs` and `etc/authguard.yaml`: configuration models and defaults; keep changes synchronized.
 - `src/authn/src/{server.rs,router,handler,provider}`: router -> handler -> provider; providers group by protocol (`ldap/oauth2/oidc/password/saml/webauthn/wallet`), native OIDC issuance/state belong in `handler/standalone/oidc/`.
 - `src/authz/src/{server.rs,router,handler,principal}`: authorization decisions, policies, scopes, principal discovery, and SCIM.
-- `src/sdk/{rust,golang,java,python}`: independent SDK manifests/dependencies/tests; Rust owns Cargo.toml/Cargo.lock and must not inherit service workspace settings. Preserve workload OIDC and scope protocol parity.
+- `src/sdk/{rust,golang,java,python}`: independent SDK manifests/dependencies/tests with separate authn/authz packages; Rust owns Cargo.toml/Cargo.lock and must not inherit service workspace settings. Preserve workload OIDC and scope protocol parity.
 - `web/src/{main.tsx,App.tsx,core}`: React entry points, routing, authentication, and API contexts.
 - `web/src/{login,account,dashboard}`: login, credential management, and administration pages; `shared/` owns themes, localization, and isolated styles.
 - `web/src/federation/` and `web/vite.config.ts`: standalone/embedded modes, page-level remotes, React singletons, and federation builds.
 - `deploy/helm/authguard` and `deploy/docker`: production deployment definitions; business use cases must reuse them without duplicating implementations.
-- `use-cases/customer-growth-job-service/{deploy,verifier,util}`: business topology, vertical scenarios, and shared execution/reporting mechanisms.
+- `use-cases/customer-growth-analysis-platform/{deploy,verifier,util}`: business topology, vertical scenarios, and shared execution/reporting mechanisms.
 - `docs/architecture/`: architecture and protocol specifications; `.agents/skills/authguard-chart-integrator/`: Chart and React integration contracts.
 
 ## Implementation Requirements
@@ -29,11 +29,11 @@ All further development must follow this file and the existing architecture and 
 - Synchronize feature changes with configuration, documentation, translations, deployment templates, and affected integration skills; vendored Chart archives must match their source.
 
 ## Mandatory Vertical Scenarios and Unified E2E Entry Point
-- Every new or changed feature must have sufficient vertical scenario cases in `use-cases/customer-growth-job-service/verifier/*/sNN_xx.py`.
+- Every new or changed feature must have sufficient vertical scenario cases in `use-cases/customer-growth-analysis-platform/verifier/*/sNN_xx.py`.
 - Organize cases around complete business flows. Cover all applicable success, failure, boundary, permission, state-transition, persistence, cleanup, and regression branches without omissions.
 - UI cases must also cover real interactions, standalone/embedded modes, navigation round trips, language/theme synchronization, responsive layouts, and style isolation.
 - Scenarios must implement the `E2ESNNXxVerifier` lifecycle (`deploy/init/verifier`) and register in `util/constant.py`.
-- **Every end-to-end test, including browser, federated UI, fixture-based, and focused diagnostic tests, must run through `use-cases/customer-growth-job-service/runner.py`.**
+- **Every end-to-end test, including browser, federated UI, fixture-based, and focused diagnostic tests, must run through `use-cases/customer-growth-analysis-platform/runner.py`.**
 - Never execute `sNN_xx.py` directly, use standalone Playwright/pytest scripts, or add alternative entry points to bypass the runner; Make entry points must ultimately invoke it.
 - Use `runner.py --scenario <ids>` for focused verification; let the runner schedule the complete matrix. Never report a partial pass as a complete E2E pass.
 - Use `BaseVerifier.step/execute/evidence_path/record_evidence`; the shared reporter owns archival, report generation, and evidence links.

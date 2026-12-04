@@ -11,7 +11,7 @@ import { beginAuthorization } from './oidc'
 
 const providerMark: Record<string, React.ReactNode> = {
   github: <Github/>, google: <span className="authguard-provider-letter">G</span>,
-  wechat: <MessageCircle/>, qq: <span className="authguard-provider-letter">QQ</span>,
+  wechat: <MessageCircle/>, wecom: <MessageCircle/>, qq: <span className="authguard-provider-letter">QQ</span>,
 }
 
 export function LoginPage() {

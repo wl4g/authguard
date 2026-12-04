@@ -12,7 +12,6 @@ metadata:
 spec:
   parentRefs:
     - name: {{ $ext.gateway.name }}
-      sectionName: http
   {{- $hostnames := default $ext.authnRoute.hostnames $web.route.hostnames }}
   {{- with $hostnames }}
   hostnames:
@@ -52,7 +51,6 @@ metadata:
 spec:
   parentRefs:
     - name: {{ $ext.gateway.name }}
-      sectionName: http
   {{- with (default $ext.authnRoute.hostnames $web.route.hostnames) }}
   hostnames:
     {{- toYaml . | nindent 4 }}
