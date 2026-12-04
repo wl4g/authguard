@@ -1,3 +1,6 @@
+# Keep Kubernetes resource names independent of the OCI chart artifact name.
+nameOverride: authguard
+
 # Helm propagates global values through immutable umbrella-chart dependencies.
 # A business Chart can therefore attach its local-files ConfigMap without
 # unpacking or rebuilding the AuthGuard tgz.

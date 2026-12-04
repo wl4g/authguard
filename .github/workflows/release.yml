@@ -7,6 +7,7 @@ on:
 
 concurrency:
   group: authguard-release
+  queue: max
   cancel-in-progress: false
 
 jobs:
@@ -15,13 +16,16 @@ jobs:
     if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
       issues: write
       pull-requests: write
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
-      should_release: ${{ steps.version.outputs.should_release }}
+      published: ${{ steps.version.outputs.published }}
+      dirty_tag: ${{ steps.source.outputs.dirty_tag }}
+      dirty_chart_version: ${{ steps.source.outputs.dirty_chart_version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,216 +43,55 @@ jobs:
           node .github/scripts/upsert-pr-status-comment.mjs || \
             echo "::warning title=AuthGuard Release comment::Could not publish the release status comment."
 
+      - name: Verify the merged tree and successful PR CI
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch origin "refs/pull/${PR_NUMBER}/head"
+          test "$(git rev-parse FETCH_HEAD)" = "${HEAD_SHA}"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse 'FETCH_HEAD^{tree}')"
+          run_id=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
+            -f event=pull_request -f head_sha="${HEAD_SHA}" -f per_page=100 \
+            --jq '.workflow_runs | max_by(.run_number) | select(.status == "completed" and .conclusion == "success") | .id')
+          test -n "${run_id}"
+          echo "Promoting artifacts tested in CI run ${run_id}."
+          short_sha="${HEAD_SHA:0:8}"
+          base_chart_version=$(awk '/^version:/ { print $2; exit }' deploy/helm/authguard/Chart.yaml)
+          echo "dirty_tag=dirty-${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "dirty_chart_version=${base_chart_version}-dirty.${short_sha}" >> "$GITHUB_OUTPUT"
+
       - name: Determine release version
         id: version
-        shell: bash
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
-          if grep -qiE '^refactor:' <<< "${PR_TITLE}"; then
-            bump=major
-          elif grep -qiE '^feat:' <<< "${PR_TITLE}"; then
-            bump=minor
-          elif grep -qiE '^fix:|^ci(\([^)]+\))?:' <<< "${PR_TITLE}"; then
-            bump=patch
-          else
-            echo "PR title does not trigger a release (only refactor:, feat:, fix:, ci:)."
-            echo "should_release=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
           head_tag=$(git tag --points-at HEAD -l 'v[0-9]*' --sort=-v:refname | head -1)
           if [[ -n "${head_tag}" ]]; then
             echo "version=${head_tag#v}" >> "$GITHUB_OUTPUT"
             echo "tag=${head_tag}" >> "$GITHUB_OUTPUT"
-            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "published=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-
           latest=$(git tag -l 'v[0-9]*' --sort=-v:refname | head -1)
           latest=${latest:-v0.0.0}
           IFS=. read -r major minor patch <<< "${latest#v}"
-          case "${bump}" in
-            major) major=$((major + 1)); minor=0; patch=0 ;;
-            minor) minor=$((minor + 1)); patch=0 ;;
-            patch) patch=$((patch + 1)) ;;
-          esac
+          if grep -qiE '^refactor(\([^)]+\))?:' <<< "${PR_TITLE}"; then
+            major=$((major + 1)); minor=0; patch=0
+          elif grep -qiE '^feat(\([^)]+\))?:' <<< "${PR_TITLE}"; then
+            minor=$((minor + 1)); patch=0
+          else
+            patch=$((patch + 1))
+          fi
           echo "version=${major}.${minor}.${patch}" >> "$GITHUB_OUTPUT"
           echo "tag=v${major}.${minor}.${patch}" >> "$GITHUB_OUTPUT"
-          echo "should_release=true" >> "$GITHUB_OUTPUT"
-
-  build-runtime:
-    name: Build runtime (${{ matrix.arch }})
-    needs: prepare
-    if: needs.prepare.outputs.should_release == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            platform: linux/amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            platform: linux/arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
-
-      - uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and publish runtime digest
-        id: build
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deploy/docker/Dockerfile
-          platforms: ${{ matrix.platform }}
-          build-args: |
-            AUTHGUARD_CARGO_FEATURES=web3
-            RUST_BUILDER_IMAGE=docker.io/library/rust:1.99.1-slim
-          labels: |
-            org.opencontainers.image.revision=${{ github.event.pull_request.merge_commit_sha }}
-            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
-          outputs: type=image,name=ghcr.io/wl4g/authguard,push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=authguard-runtime-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=authguard-runtime-${{ matrix.arch }},ignore-error=true
-
-      - name: Export runtime digest
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-        run: |
-          test -n "${DIGEST}"
-          mkdir -p /tmp/authguard-digests
-          touch "/tmp/authguard-digests/${DIGEST#sha256:}"
-
-      - name: Upload runtime digest
-        uses: actions/upload-artifact@v4
-        with:
-          name: authguard-runtime-digest-${{ matrix.arch }}
-          path: /tmp/authguard-digests/*
-          if-no-files-found: error
-          retention-days: 1
-
-  build-web:
-    name: Build web (${{ matrix.arch }})
-    needs: prepare
-    if: needs.prepare.outputs.should_release == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            platform: linux/amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            platform: linux/arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
-
-      - uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and publish web digest
-        id: build
-        uses: docker/build-push-action@v6
-        with:
-          context: web
-          file: web/Dockerfile
-          platforms: ${{ matrix.platform }}
-          build-args: |
-            NODE_IMAGE=docker.io/library/node:22-alpine
-            WEB_IMAGE=docker.io/nginxinc/nginx-unprivileged:1.27-alpine
-          labels: |
-            org.opencontainers.image.revision=${{ github.event.pull_request.merge_commit_sha }}
-            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
-          outputs: type=image,name=ghcr.io/wl4g/authguard-web,push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=authguard-web-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=authguard-web-${{ matrix.arch }},ignore-error=true
-
-      - name: Export web digest
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-        run: |
-          test -n "${DIGEST}"
-          mkdir -p /tmp/authguard-web-digests
-          touch "/tmp/authguard-web-digests/${DIGEST#sha256:}"
-
-      - name: Upload web digest
-        uses: actions/upload-artifact@v4
-        with:
-          name: authguard-web-digest-${{ matrix.arch }}
-          path: /tmp/authguard-web-digests/*
-          if-no-files-found: error
-          retention-days: 1
-
-  package-chart:
-    name: Package Helm chart
-    needs: prepare
-    if: needs.prepare.outputs.should_release == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
-
-      - name: Install Helm
-        uses: azure/setup-helm@v4
-        with:
-          version: v3.17.0
-
-      - name: Package and verify chart
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          mkdir -p dist
-          helm dependency list deploy/helm/authguard
-          helm lint deploy/helm/authguard
-          helm package deploy/helm/authguard --destination dist --version "${VERSION}" --app-version "${VERSION}"
-          helm show chart "dist/authguard-${VERSION}.tgz" >/dev/null
-
-      - name: Upload Helm chart
-        uses: actions/upload-artifact@v4
-        with:
-          name: authguard-chart-${{ needs.prepare.outputs.version }}
-          path: dist/authguard-${{ needs.prepare.outputs.version }}.tgz
-          if-no-files-found: error
-          retention-days: 1
+          echo "published=false" >> "$GITHUB_OUTPUT"
 
   publish:
-    name: Publish official artifacts
-    needs: [prepare, build-runtime, build-web, package-chart]
-    if: needs.prepare.outputs.should_release == 'true'
+    name: Promote tested artifacts
+    needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -259,68 +102,68 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0
-
       - uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
+      - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Download runtime digests
-        uses: actions/download-artifact@v4
-        with:
-          pattern: authguard-runtime-digest-*
-          path: /tmp/authguard-runtime-digests
-          merge-multiple: true
-
-      - name: Download web digests
-        uses: actions/download-artifact@v4
-        with:
-          pattern: authguard-web-digest-*
-          path: /tmp/authguard-web-digests
-          merge-multiple: true
-
-      - name: Download Helm chart
-        uses: actions/download-artifact@v4
-        with:
-          name: authguard-chart-${{ needs.prepare.outputs.version }}
-          path: dist
-
-      - name: Publish multi-architecture image indexes
+      - name: Promote and verify both image indexes
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          DIRTY_TAG: ${{ needs.prepare.outputs.dirty_tag }}
+          PUBLISHED: ${{ needs.prepare.outputs.published }}
+          RELEASE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
         run: |
-          mapfile -t runtime_digests < <(find /tmp/authguard-runtime-digests -maxdepth 1 -type f -printf 'ghcr.io/wl4g/authguard@sha256:%f\n' | sort)
-          mapfile -t web_digests < <(find /tmp/authguard-web-digests -maxdepth 1 -type f -printf 'ghcr.io/wl4g/authguard-web@sha256:%f\n' | sort)
-          test "${#runtime_digests[@]}" -eq 2
-          test "${#web_digests[@]}" -eq 2
-          docker buildx imagetools create \
-            --tag "ghcr.io/wl4g/authguard:${VERSION}" \
-            --tag ghcr.io/wl4g/authguard:latest \
-            "${runtime_digests[@]}"
-          docker buildx imagetools create \
-            --tag "ghcr.io/wl4g/authguard-web:${VERSION}" \
-            --tag ghcr.io/wl4g/authguard-web:latest \
-            "${web_digests[@]}"
+          for image in authguard authguard-web; do
+            repository="ghcr.io/wl4g/${image}"
+            if [[ "${PUBLISHED}" != true ]]; then
+              docker buildx imagetools inspect "${repository}:${DIRTY_TAG}" --raw > /tmp/source.json
+              # Give the release a distinct index so deleting its dirty GHCR version
+              # cannot delete formal tags. All tested platform manifests are reused.
+              docker buildx imagetools create \
+                --annotation "index:org.opencontainers.image.version=${VERSION}" \
+                --annotation "index:org.opencontainers.image.revision=${RELEASE_SHA}" \
+                --tag "${repository}:${VERSION}" --tag "${repository}:latest" \
+                "${repository}:${DIRTY_TAG}"
+            fi
+            docker buildx imagetools inspect "${repository}:${VERSION}" --raw > /tmp/release.json
+            jq -e --arg revision "${RELEASE_SHA}" --arg version "${VERSION}" \
+              '.annotations["org.opencontainers.image.revision"] == $revision and
+               .annotations["org.opencontainers.image.version"] == $version and
+               ([.manifests[].platform | select(.os == "linux") | .architecture] | contains(["amd64", "arm64"]))' \
+              /tmp/release.json
+            if [[ "${PUBLISHED}" != true ]]; then
+              diff <(jq -S '.manifests | sort_by(.digest)' /tmp/source.json) \
+                   <(jq -S '.manifests | sort_by(.digest)' /tmp/release.json)
+              ! cmp -s /tmp/source.json /tmp/release.json
+            fi
+          done
 
-      - name: Install Helm
-        uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@v4
         with:
           version: v3.17.0
 
-      - name: Publish and pull-verify chart
+      - name: Promote and pull-verify the tested chart
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          DIRTY_CHART_VERSION: ${{ needs.prepare.outputs.dirty_chart_version }}
+          PUBLISHED: ${{ needs.prepare.outputs.published }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "${GH_TOKEN}" | helm registry login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
-          mkdir -p verify
-          helm push "dist/authguard-${VERSION}.tgz" oci://ghcr.io/wl4g/charts
-          helm pull oci://ghcr.io/wl4g/charts/authguard --version "${VERSION}" --destination verify
-          helm show chart "verify/authguard-${VERSION}.tgz" >/dev/null
+          mkdir -p dist verify
+          if [[ "${PUBLISHED}" != true ]]; then
+            helm pull oci://ghcr.io/wl4g/authguard-charts --version "${DIRTY_CHART_VERSION}" --untar --untardir /tmp/tested-chart
+            helm package /tmp/tested-chart/authguard-charts --destination dist --version "${VERSION}" --app-version "${VERSION}"
+            helm push "dist/authguard-charts-${VERSION}.tgz" oci://ghcr.io/wl4g
+          else
+            helm pull oci://ghcr.io/wl4g/authguard-charts --version "${VERSION}" --destination dist
+          fi
+          helm pull oci://ghcr.io/wl4g/authguard-charts --version "${VERSION}" --destination verify
+          cmp "dist/authguard-charts-${VERSION}.tgz" "verify/authguard-charts-${VERSION}.tgz"
+          test "$(helm show chart "verify/authguard-charts-${VERSION}.tgz" | awk '/^appVersion:/ { gsub(/"/, "", $2); print $2 }')" = "${VERSION}"
 
       - name: Tag release commit
         env:
@@ -329,7 +172,6 @@ jobs:
         run: |
           if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
             test "$(git rev-parse "${TAG}^{commit}")" = "${RELEASE_SHA}"
-            echo "Release tag ${TAG} already points to ${RELEASE_SHA}."
             exit 0
           fi
           git config user.name "github-actions[bot]"
@@ -342,16 +184,15 @@ jobs:
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           generate_release_notes: true
-          files: dist/authguard-${{ needs.prepare.outputs.version }}.tgz
+          files: dist/authguard-charts-${{ needs.prepare.outputs.version }}.tgz
 
   cleanup-dirty-images:
-    name: Clean merged PR dirty images
+    name: Clean merged PR dirty artifacts
     needs: publish
-    if: ${{ always() && needs.publish.result == 'success' }}
-    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
+      actions: read
       contents: read
       pull-requests: read
       packages: write
@@ -359,21 +200,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
-
-      - name: Delete all dirty images produced by this PR
-        continue-on-error: true
+      - name: Delete merged PR dirty images and charts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MERGED_AT: ${{ github.event.pull_request.merged_at }}
         run: |
-          .github/scripts/cleanup-ghcr-dirty-images.sh \
-            "${GITHUB_REPOSITORY}" \
-            "${{ github.event.pull_request.number }}" \
-            "${GITHUB_REPOSITORY_OWNER}" \
-            authguard authguard-web
+          # Include leftovers from earlier releases; each invocation verifies PR ownership.
+          gh api --method GET --paginate "repos/${GITHUB_REPOSITORY}/pulls" \
+            -f state=closed -f base=main -f per_page=100 \
+            --jq ".[] | select(.merged_at != null and .merged_at <= \"${MERGED_AT}\") | .number" > /tmp/merged-prs
+          while read -r pull_request; do
+            .github/scripts/cleanup-ghcr-dirty-images.sh \
+              "${GITHUB_REPOSITORY}" "${pull_request}" "${GITHUB_REPOSITORY_OWNER}" \
+              authguard authguard-web authguard-charts
+          done < /tmp/merged-prs
 
   comment-final:
     name: Report release result
-    needs: [prepare, build-runtime, build-web, package-chart, publish, cleanup-dirty-images]
+    needs: [prepare, publish, cleanup-dirty-images]
     if: always() && github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     permissions:
@@ -383,7 +227,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: .github/scripts
-
       - name: Update release comment
         env:
           GH_TOKEN: ${{ github.token }}
@@ -393,7 +236,7 @@ jobs:
           AUTHGUARD_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           AUTHGUARD_PREPARE_RESULT: ${{ needs.prepare.result }}
           AUTHGUARD_RELEASE_RESULT: ${{ needs.publish.result }}
-          AUTHGUARD_SHOULD_RELEASE: ${{ needs.prepare.outputs.should_release }}
+          AUTHGUARD_CLEANUP_RESULT: ${{ needs.cleanup-dirty-images.result }}
           AUTHGUARD_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           AUTHGUARD_RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |

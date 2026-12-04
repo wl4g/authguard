@@ -5,15 +5,15 @@
 ```yaml
 # Chart.yaml
 dependencies:
-  - name: authguard
+  - name: authguard-charts
     alias: authguard-middleware
     version: "<version-reported-by-helm-show>"
-    repository: oci://ghcr.io/wl4g/charts
+    repository: oci://ghcr.io/wl4g
     condition: authguard-middleware.enabled
 ```
 
 The resolved latest stable version must be exact. The Chart must contain one matching
-`charts/authguard-<version>.tgz` plus Helm-generated `Chart.lock`; forbid floating versions,
+`charts/authguard-charts-<version>.tgz` plus Helm-generated `Chart.lock`; forbid floating versions,
 multiple AuthGuard archives, and hand-edited lock data.
 
 ## 2. Required values
@@ -22,7 +22,8 @@ Replace every placeholder with developer-provided values.
 
 ```yaml
 # values.yaml
-authguard:
+authguard-middleware:
+  nameOverride: authguard-middleware
   enabled: false
   envoy_gateway:
     # Keep false when the cluster already owns a compatible controller.

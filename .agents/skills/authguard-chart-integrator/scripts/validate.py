@@ -13,7 +13,7 @@ import sys
 
 ALLOWED_SUFFIXES = {".css", ".svg", ".png", ".webp", ".woff", ".woff2"}
 MAX_CONFIG_MAP_BYTES = 900 * 1024
-AUTHGUARD_OCI_REFERENCE = "oci://ghcr.io/wl4g/charts/authguard"
+AUTHGUARD_OCI_REFERENCE = "oci://ghcr.io/wl4g/authguard-charts"
 INTEGRATION_ROOT = "authguard-middleware"
 
 
@@ -249,21 +249,21 @@ def main() -> int:
     chart_source = require_tokens(
         chart / "Chart.yaml",
         (
-            "name: authguard",
+            "name: authguard-charts",
             "alias: authguard-middleware",
             "condition: authguard-middleware.enabled",
         ),
     )
     authguard_dependency = re.search(
-        r"(?ms)^\s*-\s*name:\s*authguard\s*$.*?(?=^\s*-\s*name:|\Z)",
+        r"(?ms)^\s*-\s*name:\s*authguard-charts\s*$.*?(?=^\s*-\s*name:|\Z)",
         chart_source,
     )
     if authguard_dependency is None:
         raise ValidationError("Chart.yaml lacks the AuthGuard dependency")
-    ghcr_repository = "repository: oci://ghcr.io/wl4g/charts"
+    ghcr_repository = "repository: oci://ghcr.io/wl4g"
     if ghcr_repository not in chart_source and not args.allow_local_repository:
         raise ValidationError(
-            "AuthGuard dependency must use oci://ghcr.io/wl4g/charts; "
+            "AuthGuard dependency must use oci://ghcr.io/wl4g; "
             "use --allow-local-repository only for repository-local Chart development"
         )
     values_source = require_tokens(
@@ -303,7 +303,7 @@ def main() -> int:
 
     dependency_output = command(["helm", "dependency", "list", str(chart)])
     dependency = re.search(
-        r"(?mi)^authguard\s+(\S+)\s+(\S+)\s+ok\s*$", dependency_output
+        r"(?mi)^authguard-charts\s+(\S+)\s+(\S+)\s+ok\s*$", dependency_output
     )
     if dependency is None:
         raise ValidationError("the vendored AuthGuard dependency is missing or out of date")
@@ -313,7 +313,7 @@ def main() -> int:
         version,
     ):
         raise ValidationError("AuthGuard dependency must use one exact release version")
-    if not repository.startswith("oci://ghcr.io/wl4g/charts") and not args.allow_local_repository:
+    if repository != "oci://ghcr.io/wl4g" and not args.allow_local_repository:
         raise ValidationError("resolved AuthGuard dependency did not come from GHCR")
     if not args.allow_local_repository:
         latest_version = latest_stable_version()
@@ -321,10 +321,10 @@ def main() -> int:
             raise ValidationError(
                 f"AuthGuard {version} is pinned, but GHCR latest stable is {latest_version}"
             )
-    lock_source = require_tokens(chart / "Chart.lock", ("name: authguard", "digest:"))
+    lock_source = require_tokens(chart / "Chart.lock", ("name: authguard-charts", "digest:"))
     del lock_source
-    archives = list((chart / "charts").glob("authguard-*.tgz"))
-    expected_archive = chart / "charts" / f"authguard-{version}.tgz"
+    archives = list((chart / "charts").glob("authguard-charts-*.tgz"))
+    expected_archive = chart / "charts" / f"authguard-charts-{version}.tgz"
     if len(archives) != 1 or not expected_archive.is_file():
         raise ValidationError(
             f"charts/ must contain only the locked archive {expected_archive.name}"

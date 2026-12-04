@@ -4,7 +4,7 @@ ARG JAVA_IMAGE
 FROM ${MAVEN_IMAGE} AS builder
 ARG MAVEN_PROXY_HOST
 ARG MAVEN_PROXY_PORT
-ARG MAVEN_MIRROR_URL=https://repo.maven.apache.org/maven2
+ARG MAVEN_MIRROR_URL=https://maven-central.storage-download.googleapis.com/maven2
 WORKDIR /workspace
 COPY use-cases/customer-growth-job-service/util/maven/settings.xml /workspace/maven/settings.xml
 RUN set -eu; \

@@ -5,13 +5,16 @@ on:
     branches: [main]
     paths:
       - '**/pom.xml'
+      - '.github/maven-settings.xml'
       - '.github/actions/authguard-maven-cache/action.yml'
       - '.github/workflows/authguard-maven-cache.yml'
-      - '.github/workflows/ci.yml'
       - 'use-cases/customer-growth-job-service/util/maven/settings.xml'
       - 'use-cases/customer-growth-job-service/util/images.py'
       - 'use-cases/customer-growth-job-service/deploy/mock-biz-springboot-*/Dockerfile'
   workflow_dispatch:
+
+env:
+  MAVEN_ARGS: --settings ${{ github.workspace }}/.github/maven-settings.xml
 
 concurrency:
   group: authguard-maven-cache-${{ github.ref }}
@@ -28,6 +31,19 @@ jobs:
       AUTHGUARD_E2E_IMAGE_SOURCE: global
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install Java and restore SDK dependencies
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: |
+            **/pom.xml
+            .github/maven-settings.xml
+
+      - name: Populate and test the SDK Maven repository
+        run: make test-java
 
       - name: Restore Maven build repository
         id: authguard_maven

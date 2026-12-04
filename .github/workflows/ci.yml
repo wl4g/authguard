@@ -9,10 +9,13 @@ concurrency:
   group: authguard-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+env:
+  MAVEN_ARGS: --settings ${{ github.workspace }}/.github/maven-settings.xml
+
 jobs:
   build-and-test:
     name: Build and test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -22,6 +25,8 @@ jobs:
     outputs:
       dirty_tag: ${{ steps.dirty-tag.outputs.value }}
       dirty_chart_version: ${{ steps.dirty-tag.outputs.chart_version }}
+      runtime_digest: ${{ steps.runtime.outputs.digest }}
+      web_digest: ${{ steps.web.outputs.digest }}
     steps:
       - name: Reclaim ephemeral runner disk
         uses: jlumbroso/free-disk-space@v1.3.1
@@ -70,11 +75,11 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push dirty runtime image
+        id: runtime
         uses: docker/build-push-action@v6
         with:
           context: .
           file: deploy/docker/Dockerfile
-          push: true
           platforms: linux/amd64
           build-args: |
             AUTHGUARD_CARGO_FEATURES=web3
@@ -82,16 +87,16 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ github.event.pull_request.head.sha }}
             org.opencontainers.image.version=${{ steps.dirty-tag.outputs.value }}
-          tags: ghcr.io/wl4g/authguard:${{ steps.dirty-tag.outputs.value }}
+          outputs: type=image,name=ghcr.io/wl4g/authguard,push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true
           cache-from: type=gha,scope=authguard-runtime-amd64
           cache-to: type=gha,mode=max,scope=authguard-runtime-amd64,ignore-error=true
 
       - name: Build and push dirty web image
+        id: web
         uses: docker/build-push-action@v6
         with:
           context: web
           file: web/Dockerfile
-          push: true
           platforms: linux/amd64
           build-args: |
             NODE_IMAGE=docker.io/library/node:22-alpine
@@ -99,7 +104,7 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ github.event.pull_request.head.sha }}
             org.opencontainers.image.version=${{ steps.dirty-tag.outputs.value }}
-          tags: ghcr.io/wl4g/authguard-web:${{ steps.dirty-tag.outputs.value }}
+          outputs: type=image,name=ghcr.io/wl4g/authguard-web,push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true
           cache-from: type=gha,scope=authguard-web-amd64
           cache-to: type=gha,mode=max,scope=authguard-web-amd64,ignore-error=true
 
@@ -137,6 +142,9 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+          cache-dependency-path: |
+            **/pom.xml
+            .github/maven-settings.xml
 
       - name: Install Python
         uses: actions/setup-python@v5
@@ -155,6 +163,7 @@ jobs:
         env:
           CHART_VERSION: ${{ steps.dirty-tag.outputs.chart_version }}
           DIRTY_TAG: ${{ steps.dirty-tag.outputs.value }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p dist
           helm lint deploy/helm/authguard
@@ -162,20 +171,107 @@ jobs:
             --destination dist \
             --version "${CHART_VERSION}" \
             --app-version "${DIRTY_TAG}"
-          helm show chart "dist/authguard-${CHART_VERSION}.tgz" >/dev/null
+          helm show chart "dist/authguard-charts-${CHART_VERSION}.tgz" >/dev/null
+          helm lint "dist/authguard-charts-${CHART_VERSION}.tgz"
+          helm template authguard "dist/authguard-charts-${CHART_VERSION}.tgz" >/dev/null
+          echo "${GH_TOKEN}" | helm registry login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          helm push "dist/authguard-charts-${CHART_VERSION}.tgz" oci://ghcr.io/wl4g
 
       - name: Upload dirty Helm chart
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: authguard-chart-${{ steps.dirty-tag.outputs.value }}
-          path: dist/authguard-${{ steps.dirty-tag.outputs.chart_version }}.tgz
+          path: dist/authguard-charts-${{ steps.dirty-tag.outputs.chart_version }}.tgz
           if-no-files-found: error
           retention-days: 14
 
+  build-arm64:
+    name: Build arm64 images
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      runtime_digest: ${{ steps.runtime.outputs.digest }}
+      web_digest: ${{ steps.web.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push arm64 runtime digest
+        id: runtime
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/arm64
+          build-args: |
+            AUTHGUARD_CARGO_FEATURES=web3
+            RUST_BUILDER_IMAGE=docker.io/library/rust:1.99.1-slim
+          labels: |
+            org.opencontainers.image.revision=${{ github.event.pull_request.head.sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          outputs: type=image,name=ghcr.io/wl4g/authguard,push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true
+          cache-from: type=gha,scope=authguard-runtime-arm64
+          cache-to: type=gha,mode=max,scope=authguard-runtime-arm64,ignore-error=true
+      - name: Build and push arm64 web digest
+        id: web
+        uses: docker/build-push-action@v6
+        with:
+          context: web
+          file: web/Dockerfile
+          platforms: linux/arm64
+          build-args: |
+            NODE_IMAGE=docker.io/library/node:22-alpine
+            WEB_IMAGE=docker.io/nginxinc/nginx-unprivileged:1.27-alpine
+          labels: |
+            org.opencontainers.image.revision=${{ github.event.pull_request.head.sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          outputs: type=image,name=ghcr.io/wl4g/authguard-web,push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true
+          cache-from: type=gha,scope=authguard-web-arm64
+          cache-to: type=gha,mode=max,scope=authguard-web-arm64,ignore-error=true
+
+  publish-dirty:
+    name: Publish dirty artifacts
+    needs: [build-and-test, build-arm64]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      dirty_tag: ${{ needs.build-and-test.outputs.dirty_tag }}
+      dirty_chart_version: ${{ needs.build-and-test.outputs.dirty_chart_version }}
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish both multi-architecture dirty indexes
+        env:
+          DIRTY_TAG: ${{ needs.build-and-test.outputs.dirty_tag }}
+          RUNTIME_AMD64: ${{ needs.build-and-test.outputs.runtime_digest }}
+          RUNTIME_ARM64: ${{ needs.build-arm64.outputs.runtime_digest }}
+          WEB_AMD64: ${{ needs.build-and-test.outputs.web_digest }}
+          WEB_ARM64: ${{ needs.build-arm64.outputs.web_digest }}
+        run: |
+          docker buildx imagetools create --tag "ghcr.io/wl4g/authguard:${DIRTY_TAG}" \
+            "ghcr.io/wl4g/authguard@${RUNTIME_AMD64}" "ghcr.io/wl4g/authguard@${RUNTIME_ARM64}"
+          docker buildx imagetools create --tag "ghcr.io/wl4g/authguard-web:${DIRTY_TAG}" \
+            "ghcr.io/wl4g/authguard-web@${WEB_AMD64}" "ghcr.io/wl4g/authguard-web@${WEB_ARM64}"
+
   comment-build:
     name: Report build result
-    needs: build-and-test
+    needs: [build-and-test, publish-dirty]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -193,7 +289,7 @@ jobs:
           AUTHGUARD_COMMENT_KIND: ci
           AUTHGUARD_COMMENT_PHASE: build
           AUTHGUARD_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          AUTHGUARD_BUILD_RESULT: ${{ needs.build-and-test.result }}
+          AUTHGUARD_BUILD_RESULT: ${{ needs.build-and-test.result == 'success' && needs.publish-dirty.result == 'success' && 'success' || 'failure' }}
           AUTHGUARD_DIRTY_TAG: ${{ needs.build-and-test.outputs.dirty_tag }}
           AUTHGUARD_DIRTY_CHART_VERSION: ${{ needs.build-and-test.outputs.dirty_chart_version }}
         run: |
@@ -202,7 +298,7 @@ jobs:
 
   e2e-kubernetes:
     name: Full customer-growth Kubernetes E2E
-    needs: build-and-test
+    needs: publish-dirty
     # Set the repository/org variable AUTHGUARD_E2E_RUNNER for a larger or
     # self-hosted runner when the default GitHub-hosted capacity is insufficient.
     runs-on: ${{ vars.AUTHGUARD_E2E_RUNNER || 'ubuntu-24.04' }}
@@ -215,8 +311,8 @@ jobs:
     env:
       KUBECONFIG: /etc/rancher/k3s/k3s.yaml
       AUTHGUARD_E2E_USE_PREBUILT_IMAGES: "true"
-      AUTHGUARD_E2E_AUTHGUARD_IMAGE: ghcr.io/wl4g/authguard:${{ needs.build-and-test.outputs.dirty_tag }}
-      AUTHGUARD_E2E_WEB_IMAGE: ghcr.io/wl4g/authguard-web:${{ needs.build-and-test.outputs.dirty_tag }}
+      AUTHGUARD_E2E_AUTHGUARD_IMAGE: ghcr.io/wl4g/authguard:${{ needs.publish-dirty.outputs.dirty_tag }}
+      AUTHGUARD_E2E_WEB_IMAGE: ghcr.io/wl4g/authguard-web:${{ needs.publish-dirty.outputs.dirty_tag }}
     steps:
       - name: Reclaim ephemeral runner disk
         uses: jlumbroso/free-disk-space@v1.3.1
@@ -265,6 +361,9 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+          cache-dependency-path: |
+            **/pom.xml
+            .github/maven-settings.xml
 
       - name: Install Python
         uses: actions/setup-python@v5
@@ -322,14 +421,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: customer-growth-e2e-kubernetes-${{ needs.build-and-test.outputs.dirty_tag }}
+          name: customer-growth-e2e-kubernetes-${{ needs.publish-dirty.outputs.dirty_tag }}
           path: use-cases/customer-growth-job-service/reports/
           if-no-files-found: warn
           retention-days: 14
 
   e2e-docker:
     name: Full customer-growth Docker Compose E2E
-    needs: build-and-test
+    needs: publish-dirty
     # Keep the two backends on separate runner VMs; never serialize their
     # container, browser, database, Keycloak, and Solana resource peaks.
     runs-on: ${{ vars.AUTHGUARD_E2E_RUNNER || 'ubuntu-24.04' }}
@@ -341,8 +440,8 @@ jobs:
       summary_base64: ${{ steps.summary.outputs.base64 }}
     env:
       AUTHGUARD_E2E_USE_PREBUILT_IMAGES: "true"
-      AUTHGUARD_E2E_AUTHGUARD_IMAGE: ghcr.io/wl4g/authguard:${{ needs.build-and-test.outputs.dirty_tag }}
-      AUTHGUARD_E2E_WEB_IMAGE: ghcr.io/wl4g/authguard-web:${{ needs.build-and-test.outputs.dirty_tag }}
+      AUTHGUARD_E2E_AUTHGUARD_IMAGE: ghcr.io/wl4g/authguard:${{ needs.publish-dirty.outputs.dirty_tag }}
+      AUTHGUARD_E2E_WEB_IMAGE: ghcr.io/wl4g/authguard-web:${{ needs.publish-dirty.outputs.dirty_tag }}
     steps:
       - name: Reclaim ephemeral runner disk
         uses: jlumbroso/free-disk-space@v1.3.1
@@ -391,6 +490,9 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+          cache-dependency-path: |
+            **/pom.xml
+            .github/maven-settings.xml
 
       - name: Install Python
         uses: actions/setup-python@v5
@@ -429,14 +531,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: customer-growth-e2e-docker-${{ needs.build-and-test.outputs.dirty_tag }}
+          name: customer-growth-e2e-docker-${{ needs.publish-dirty.outputs.dirty_tag }}
           path: use-cases/customer-growth-job-service/reports/
           if-no-files-found: warn
           retention-days: 14
 
   comment-final:
     name: Report PR CI result
-    needs: [build-and-test, comment-build, e2e-kubernetes, e2e-docker]
+    needs: [build-and-test, build-arm64, publish-dirty, comment-build, e2e-kubernetes, e2e-docker]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -454,12 +556,12 @@ jobs:
           AUTHGUARD_COMMENT_KIND: ci
           AUTHGUARD_COMMENT_PHASE: final
           AUTHGUARD_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          AUTHGUARD_BUILD_RESULT: ${{ needs.build-and-test.result }}
+          AUTHGUARD_BUILD_RESULT: ${{ needs.build-and-test.result == 'success' && needs.publish-dirty.result == 'success' && 'success' || 'failure' }}
           AUTHGUARD_E2E_KUBERNETES_RESULT: ${{ needs.e2e-kubernetes.result }}
           AUTHGUARD_E2E_KUBERNETES_SUMMARY_BASE64: ${{ needs.e2e-kubernetes.outputs.summary_base64 }}
           AUTHGUARD_E2E_DOCKER_RESULT: ${{ needs.e2e-docker.result }}
           AUTHGUARD_E2E_DOCKER_SUMMARY_BASE64: ${{ needs.e2e-docker.outputs.summary_base64 }}
-          AUTHGUARD_DIRTY_TAG: ${{ needs.build-and-test.outputs.dirty_tag }}
+          AUTHGUARD_DIRTY_TAG: ${{ needs.publish-dirty.outputs.dirty_tag }}
           AUTHGUARD_DIRTY_CHART_VERSION: ${{ needs.build-and-test.outputs.dirty_chart_version }}
         run: |
           node .github/scripts/upsert-pr-status-comment.mjs || \

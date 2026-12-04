@@ -1,5 +1,5 @@
 dependencies:
-- name: authguard
+- name: authguard-charts
   repository: file://../../../../../deploy/helm/authguard
   version: 0.1.0
 - name: customer-growth-lib
@@ -35,5 +35,5 @@ dependencies:
 - name: mock-biz-springboot-jpa-service
   repository: file://../../mock-biz-springboot-jpa-service/helm
   version: 0.1.0
-digest: sha256:463cd95c4e558ba26c2b66c144f8d9cd6b5ef0f689a316fc2ebcb4fe001ca5a0
-generated: "2026-11-16T15:25:14.693997+08:00"
+digest: sha256:ec2c0579a34c37be49d65f147ffd21d8d0271f9d764983c143977dec84434e35
+generated: "2026-12-04T13:35:19.794319+08:00"

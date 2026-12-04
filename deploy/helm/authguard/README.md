@@ -77,8 +77,9 @@ or `setup-secret-aws.sh --write-kms-key-policy FILE`.
 ## 3. Install or upgrade
 
 ```bash
-helm upgrade --install authguard oci://ghcr.io/wl4g/charts/authguard \
-  --version 0.1.0 \
+AUTHGUARD_VERSION=$(helm show chart oci://ghcr.io/wl4g/authguard-charts | awk '/^version:/ { print $2; exit }')
+helm upgrade --install authguard oci://ghcr.io/wl4g/authguard-charts \
+  --version "$AUTHGUARD_VERSION" \
   --namespace authguard --create-namespace \
   --set secrets.kubernetes.existingSecret=authguard-secrets \
   --set authguard.authn.image.repository=ghcr.io/wl4g/authguard \
@@ -120,7 +121,7 @@ dependencies:
   - name: authguard
     alias: authguard-middleware
     version: 0.1.0
-    repository: oci://ghcr.io/wl4g/charts
+    repository: oci://ghcr.io/wl4g
     condition: authguard-middleware.enabled
 ```
 

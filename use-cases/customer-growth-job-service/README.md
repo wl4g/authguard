@@ -17,13 +17,19 @@ Every `sNN_description.py` exposes `E2ESNNDescriptionVerifier` with
 Scenario 00 owns the complete deployment; other scenarios reuse it unless they
 explicitly require redeployment or initialization. Scenario 10 still orchestrates
 its protocol sub-scenarios 11–16, including signed Keycloak SAML login through Envoy, with the same prerequisite ordering and assertions.
-The 13 runner groups cover deployment and the real request path. OTEL signals are metrics (40), tracing (41), and logs (42); persistent data is verified inside the AuthN, AuthZ, gateway, or browser scenario that produces it. There is no separate storage/cache scenario. All five business services are checked through HTTP and PostgreSQL; SDK unit tests are outside the E2E runner.
+The 14 runner groups cover deployment and the real request path. OTEL signals are metrics (40), tracing (41), and logs (42); persistent data is verified inside the AuthN, AuthZ, gateway, or browser scenario that produces it. There is no separate storage/cache scenario. All five business services are checked through HTTP and PostgreSQL; SDK unit tests are outside the E2E runner.
 The architecture boundaries in `docs/architecture/overview_ZH.md` and the two IAM
 whitepapers remain covered by authentication, Principal federation/provisioning,
 SDK scopes, gateway CRUD, browser login and runtime evidence. Planned capabilities
 listed as gaps in `docs/plans/iam-implementation-gaps_ZH.md` are not claimed as implemented tests.
 
 
+
+Scenario 03 executes the production release preparation and cleanup scripts against
+explicit GitHub/GHCR API fixtures, real Git trees, and real Helm archives. It verifies
+CI provenance, aligned versions, unchanged chart payloads, force-push cleanup,
+other-PR/stable preservation, reruns, and visible failure handling. The merged
+Release workflow separately verifies actual GHCR manifests and chart pulls.
 
 Scenario 33 additionally starts the real current AuthN/AuthZ processes with disposable SQLite and PostgreSQL, a
 generated TLS CA, real Envoy and Keycloak, and production Web assets; it exercises native user/workload OIDC,
@@ -71,7 +77,7 @@ customer-growth-job-service/
   verifier/                            vertical scenario ownership
     context.py                         VerificationContext and shared runtime/result contract
     scenarios.json                     shared verification inputs and expected outcomes
-    infra/s00..s02_*.py
+    infra/s00..s03_*.py
     authn/s10..s16_*.py, s33_oidc_workload.py
     authz/s20_*.py, s26_*.py
     web/s30..s32_*.py
@@ -139,9 +145,9 @@ python3 -m venv util/.venv
 util/.venv/bin/python -m pip install -r requirements.txt
 util/.venv/bin/python -m playwright install --only-shell chromium
 util/.venv/bin/python runner.py --rounds 3
-util/.venv/bin/python runner.py --scenario 01,02
+util/.venv/bin/python runner.py --scenario 01,02,03
 util/.venv/bin/python runner.py --list
-util/.venv/bin/python runner.py --scenario 01,02,00,20,10,26,30,31,32,40,41,42 --cleanup-after-run
+util/.venv/bin/python runner.py --cleanup-after-run
 ```
 
 By default, every round cleans the selected deployment, builds its service images,
@@ -227,14 +233,18 @@ an explicitly managed runner.
 Both CI backends persist the Docker BuildKit `authguard-growth-maven` cache
 mount at `/root/.m2`, including dependency JARs, POMs and Maven plugins. The cache
 key hashes every `pom.xml`, Maven settings, Java Dockerfiles, the image matrix
-and CI cache configuration. There is no fallback to a previous dependency key:
+and cache mount configuration; unrelated CI workflow edits keep the same key.
+There is no fallback to a previous dependency key:
 changing a POM creates a cold cache and downloads the new dependencies from
 Maven Central; an unchanged key restores the repository for subsequent runs.
 SDK and business source files are still compiled from the current checkout.
-The main-branch `Maven dependency cache` workflow warms that same key when
-dependency definitions change, making it available to subsequent PRs as well as
-reruns of the current PR. It builds only the two Java builder stages and does
-not deploy or run E2E tests; it can also be triggered manually after eviction.
+The main-branch `Maven dependency cache` workflow runs the Java SDK tests and
+both Java builder stages to warm the native `setup-java` repository and the
+Docker cache when their definitions change. These main-branch caches are
+available to subsequent PRs. The workflow can be triggered manually after
+eviction; it does not deploy or run E2E tests. Native CI and Docker builds use
+the Google-hosted Maven Central mirror to avoid shared-runner 429s. POM or
+repository-setting changes still require fresh dependency resolution.
 
 PostgreSQL uses the same 18.6 upstream build in both image sources. Its Kubernetes
 startup probe checks the Pod's TCP listener rather than the temporary loopback
@@ -248,7 +258,7 @@ release. The runner enables sources first, installs AuthGuard and Gateway API
 CRDs, then enables business subcharts through a platform release upgrade.
 The normal Customer Growth support/workload release uses the business Chart's
 default `authguard.enabled=false`. A separate one-time release of that same
-Chart enables its vendored `charts/authguard-0.1.0.tgz`; `.Files.Glob` packages
+Chart enables its vendored `charts/authguard-charts-0.1.0.tgz`; `.Files.Glob` packages
 `files/authguard-theme/` into an immutable ConfigMap. This models normal
 business upgrades without rebuilding a theme image or owning the AuthGuard
 middleware lifecycle.

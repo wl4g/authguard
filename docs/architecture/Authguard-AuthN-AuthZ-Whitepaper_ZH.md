@@ -4,7 +4,7 @@
 |---|---|
 | 状态 | Initial |
 | 版本 | 1.0 |
-| 更新日期 | 2026-11-15 |
+| 更新日期 | 2026-12-04 |
 | 类型 | Architecture / Interface Specification |
 | 范围 | AuthGuard AuthN、AuthZ、Envoy 集成与业务 SDK 边界 |
 | 对照版本 | [English](Authguard-AuthN-AuthZ-Whitepaper.md) |
@@ -260,7 +260,7 @@ issuer 必须是公开 HTTPS origin；Gateway 策略另行配置可信 JWKS 与�
 
 #### 5.2 LDAP/AD 用户认证
 
-`POST /auth/federation/ldap/verify` 只返回 USER 会话，接收 `login`、`password` 和可选 `totp`/`returnTo`，使用独立的 `LdapRoutes` / `LdapHandler`。流程为只读 SA 搜索唯一用户、以用户 DN/password bind，再统一校验该 Principal 已绑定的 TOTP（本地与 LDAP 关联身份共用），产生 `amr=["pwd"]` 或 `["pwd","otp"]` 的认证结果，复用 JIT/linking 和 JWT/cookie 输出。用户密码不写入本地凭据库，失败不回退到 standalone。
+`POST /auth/federation/ldap/verify` 只返回 USER 会话，接收 `login`、`password` 和可选 `totp`/`returnTo`，使用独立的 `LdapFederationRouter` / `LdapFederationHandler`。流程为只读 SA 搜索唯一用户、以用户 DN/password bind，再统一校验该 Principal 已绑定的 TOTP（本地与 LDAP 关联身份共用），产生 `amr=["pwd"]` 或 `["pwd","otp"]` 的认证结果，复用 JIT/linking 并建立 AS session；业务 access token 仍统一由 `/auth/oidc/token` 签发。用户密码不写入本地凭据库，失败不回退到 standalone。
 
 默认要求 LDAPS 或验证证书的 StartTLS；`allowInsecure` 只用于显式测试环境。空密码、未知/重复用户、缺少稳定 subject、bind 失败、超时及本地 disabled Principal 均拒绝。配置示例：
 
@@ -449,13 +449,13 @@ Hosted Login Web 路由为 `GET /auth/login`、`GET /auth/oidc/callback`、`GET 
 <a id="reference-implementation"></a>
 ## Reference Implementation（参考实现与差距审查）
 
-以下为 **2026-11-15 的源码核对与 LDAP 专项验证**。LDAP 已通过真实目录的密码校验、JIT、预授权绑定复用、disabled/type-mismatch Principal 和 LDAPS 用例。集团准入 gate、有效组成员撤销及多副本策略发布仍未完成。
+**2026-12-04 源码复核**涵盖原生 OIDC issuer、联邦 Provider、Principal 解析、策略持久化/发布、管理面认证、Gateway、SDK 及对应纵向场景。用户 Authorization Code + PKCE 与 workload `client_credentials` + `private_key_jwt` 共用 `/auth/oidc/token`；密码和联邦验证先建立 AS session。下列 R1–R4、R6 在当前源码中仍然存在，通用场景全绿不代表企业模式已符合全部设计要求。
 
 ### 已实现且方向一致的边界
 
 | 代码 | 已有能力 |
 |---|---|
-| [`src/authn`](../../src/authn/src/handler/standalone/oidc/issuer.rs) | route → handler → provider；统一 Principal 与 OIDC 签发；OIDC/OAuth2-like、opt-in standalone/WebAuthn/wallet |
+| [`src/authn`](../../src/authn/src/handler/standalone/oidc/issuer.rs) | route → handler → provider；统一 Principal 与 OIDC 签发；OIDC/OAuth2-like/SAML 联邦、opt-in standalone/WebAuthn/wallet |
 | [`migration`](../../migration/20260904195419/) | PostgreSQL/SQLite DDL 与 DML：canonical Principal/identity 唯一约束、独立 credential 与资源授权目录 |
 | [`Envoy SecurityPolicy`](../../deploy/helm/authguard/templates/gateway/security-policy.yaml) | 受保护业务路由 canonical JWT + `ext_authz`，`failOpen: false` |
 | [`AuthZ evaluator`](../../src/authz/src/handler/policy/mod.rs) | URL-to-URN、RoleBinding、显式 DENY 与默认拒绝 |
@@ -472,9 +472,25 @@ P1 表示会破坏本企业治理/撤权/一致性要求的优先事项；P2 表
 | R2 | P1 | [`project_authorization_context`](../../src/authn/src/handler/standalone/oidc/issuer.rs) 从 Provider claim 接收内部 group IDs；[`resolve_request`](../../src/authz/src/handler/principal.rs#L80) 只验证 JWT 所列 Group 的状态/类别。SCIM [`members`](../../src/authz/src/principal/scim/model.rs#L42) 经 [`resource_claims`](../../src/authz/src/principal/scim/scim.rs#L336) 保存在 identity JSON，未用于成员判定。移出组但 Group 仍 ACTIVE 时，旧 token 可继续携带该组；新 token 也不会仅因 SCIM members 变化自动获得正确成员列表。 | 统一稳定 ID crosswalk、可信成员/准入投影与撤销版本；PDP 消费该投影，或采用可证明有界的等效方案。 |
 | R3 | P1 | [`PolicyRuntime`](../../src/authz/src/handler/policy/mod.rs#L284) 是进程内快照；[`persist_and_publish`](../../src/authz/src/handler/policy/policy.rs#L627) 只发布本副本；[`PostgreSQL load/replace`](../../src/common/src/storage/authz/role_postgres.rs#L239) 固定读出 `revision: 1` 并全量替换，没有持久化 CAS。其他副本可能无限期保留旧策略，并发更新可能覆盖，重启也丢失 revision 连续性。 | 持久化 revision/CAS 与跨副本发布；UI 保存应返回已发布版本，不能把写库成功当成所有副本立即生效。 |
 | R4 | P1 | [`ApiAuthenticator`](../../src/authz/src/router/mod.rs#L50) 以单一静态 bearer 保护合并后的 policy、Principal 与 SCIM API；[`router`](../../src/authz/src/router/mod.rs#L111) 没有管理员/同步代理细分授权。Dashboard 同样使用管理 token。 | 分离管理者、provisioner 与域内权限范围，接入受信身份和审批约束，建立持久审计。DSP workload token 不是当前 API token 的即插即用替代品。 |
-| R5 | 已实现 | [`LdapFederationRouter`](../../src/authn/src/router/federation/ldap.rs) / [`LdapFederationHandler`](../../src/authn/src/handler/federation/ldap.rs) 已接入 search-and-user-bind、统一 JWT、metadata 和 Hosted Login。 | [`LDAP 专项测试`](../../src/authn/tests/handler/federation/ldap.rs) 覆盖真实目录与 JIT/预授权复用；AuthZ discovery 继续独立配置。 |
+| R5 | 已实现 | [`LdapFederationRouter`](../../src/authn/src/router/federation/ldap.rs) / [`LdapFederationHandler`](../../src/authn/src/handler/federation/ldap.rs) 已接入 search-and-user-bind、AS session、metadata 和 Hosted Login；业务 token 统一经 `/auth/oidc/token` 签发。 | [`LDAP 专项测试`](../../src/authn/tests/handler/federation/ldap.rs) 覆盖真实目录与 JIT/预授权复用；AuthZ discovery 继续独立配置。 |
 | R6 | P2 | [`ProviderRegistration::open`](../../src/authn/src/handler/federation/mod.rs) 遇到 `type: custom` 直接报错；trait 存在不等于已发布 DSP Adapter 注册机制。无直接 SPNEGO 实现。 | 对可配置 DSP 优先用现有 OAuth2-like；对专有协议补齐显式 Adapter 组装与真实契约测试。Kerberos 可由上游 SSO 终止，是否直接支持需单独实现。 |
 | R7 | 已实现；DSP 集成仍需按部署验证 | [`token_exchange`](../../src/authn/src/handler/federation/oauth2.rs) 要求已有受信身份绑定且 Principal kind 一致。原生 OIDC workload 注册绑定固定 active WORKLOAD，请求者不能通过 kind 创建或提升 Principal 类型。 | 验证外部 DSP 身份契约及预置绑定；原生 IAM/Terraform 履约归外部平台。 |
+
+### 可执行覆盖与边界
+
+全部 E2E（包括 API fixture 场景）均从 [`runner.py`](../../use-cases/customer-growth-job-service/runner.py) 执行，证据遵循 `reports/round-XX/evidence/NN/`。以下按已实现能力映射纵向场景，未完成的架构要求不得标记为已通过。
+
+| 边界 | 纵向场景证据 | 限制 |
+|---|---|---|
+| User/workload OIDC 签发 | `authn/s33_oidc_workload.py`：发现、code/PKCE、私钥断言、重放/非法参数、密钥轮换、禁用 Principal、SQLite/PostgreSQL 重启、真实 TLS Envoy/PDP 与四语言 SDK | 不提供 password grant、共享密码 workload 登录、implicit 或 refresh token |
+| 外部认证 | `authn/s10_authentication.py` 及 `s11`–`s16`、`s33`：真实 Keycloak OIDC/SAML、LDAP user bind、密码/TOTP、WebAuthn、钱包；各 OAuth2 Provider 使用明确的 mock IdP | 专有 DSP/custom SPI 注册和直接 SPNEGO 仍属 R6 |
+| 身份预授权 / SCIM | `authz/s20_principal_preauthorization.py`：精确身份收敛、幂等物化、禁用/恢复与授权持久化 | SCIM 存储不能证明组成员撤权或集团准入已生效（R1/R2） |
+| API/数据执行 | `authz/s26_gateway_authorization.py`：真实 Envoy JWT/ext_authz、USER/WORKLOAD 区分、五个栈、SQL scope、CRUD 拒绝、header/token 篡改与种子数据不变 | 未验收所有外部业务的批量/后台/对象存储路径 |
+| 管理与 UI | `web/s30_authguard_ui.py`、`s31_hosted_login.py`、`s32_module_federation.py`：revision 感知编辑、安全回跳、浏览器导航、独立/MF 页面隔离及菜单按需导入 | `s32` 明确使用管理 API fixture；单进程 revision 检查不等于 R3/R4 已完成 |
+| 运行证据 | `otel/s40_metrics.py`、`s41_tracing.py`、`s42_logs.py` | 证明所执行拓扑的可观测性，不证明多副本一致性 |
+| 产物生命周期 | `infra/s03_release_lifecycle.py`：真实 Git/Helm 配合明确的 GitHub/GHCR API fixture；Release 校验真实发布的 platform descriptor 和 Chart 拉取 | fixture 不代替真实合并后的 Release 执行 |
+
+集团 gate 绕过防护、旧 JWT 的当前组成员撤权、并发多 PDP 策略更新/重启、provisioner/admin 隔离，仍需先补实现，再增加验收场景，才能称企业模式完整。原生 Kafka/云 IAM/Terraform 和直接 Kerberos 的验收由对应部署环境承载。
 
 ### 原文档需要纠正的关键描述
 

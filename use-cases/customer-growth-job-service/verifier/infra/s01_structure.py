@@ -12,6 +12,7 @@ import json
 import hashlib
 import base64
 import re
+import xml.etree.ElementTree as ET
 from verifier.context import VerificationContext, VerificationResult, BaseVerifier
 
 REQUIRED_PATHS = {
@@ -148,7 +149,7 @@ AUTHGUARD_REQUIRED_PATHS = (
     "src/authz/src/principal/scim/scim.rs",
     "src/authz/tests/principal/scim/mod.rs",
     "use-cases/customer-growth-job-service/deploy/mock-gateway-service/helm/Chart.lock",
-    "use-cases/customer-growth-job-service/deploy/mock-gateway-service/helm/charts/authguard-0.1.0.tgz",
+    "use-cases/customer-growth-job-service/deploy/mock-gateway-service/helm/charts/authguard-charts-0.1.0.tgz",
     "use-cases/customer-growth-job-service/deploy/mock-gateway-service/helm/templates/authguard-theme.yaml",
     "use-cases/customer-growth-job-service/deploy/mock-gateway-service/helm/files/authguard-theme/customer-growth.svg",
     "use-cases/customer-growth-job-service/deploy/mock-gateway-service/helm/files/authguard-theme/customer-growth.css",
@@ -344,7 +345,7 @@ class E2ES01StructureVerifier(BaseVerifier):
         source_chart = E2EOtherDefinitions.PROJECT_ROOT / "deploy/helm/authguard"
         archive = (
             E2EOtherDefinitions.USE_CASE_DIR
-            / "deploy/mock-gateway-service/helm/charts/authguard-0.1.0.tgz"
+            / "deploy/mock-gateway-service/helm/charts/authguard-charts-0.1.0.tgz"
         )
         source_files = (
             source_chart / "values.yaml",
@@ -354,7 +355,7 @@ class E2ES01StructureVerifier(BaseVerifier):
         try:
             with tarfile.open(archive, "r:gz") as chart:
                 for source in source_files:
-                    member_name = f"authguard/{source.relative_to(source_chart)}"
+                    member_name = f"authguard-charts/{source.relative_to(source_chart)}"
                     member = chart.extractfile(member_name)
                     if member is None:
                         errors.append(
@@ -381,8 +382,6 @@ class E2ES01StructureVerifier(BaseVerifier):
         for authguard_pattern in (
             "**/pom.xml",
             authguard_action_path,
-            ".github/workflows/ci.yml",
-            ".github/workflows/authguard-maven-cache.yml",
             "use-cases/customer-growth-job-service/util/maven/settings.xml",
             "use-cases/customer-growth-job-service/util/images.py",
             "use-cases/customer-growth-job-service/deploy/mock-biz-springboot-*/Dockerfile",
@@ -391,6 +390,10 @@ class E2ES01StructureVerifier(BaseVerifier):
                 authguard_errors.append(
                     f"Maven cache must invalidate on {authguard_pattern}"
                 )
+        if "'.github/workflows/" in authguard_cache["key"]:
+            authguard_errors.append(
+                "CI orchestration changes must not invalidate Maven dependencies"
+            )
         if authguard_cache.get("restore-keys"):
             authguard_errors.append(
                 "Maven cache must not restore artifacts from an older POM key"
@@ -463,6 +466,45 @@ class E2ES01StructureVerifier(BaseVerifier):
         ):
             authguard_errors.append(
                 "Main and PR jobs must use the same Maven cache definition"
+            )
+        settings = ".github/maven-settings.xml"
+        for workflow, jobs in (
+            (authguard_workflow, ("build-and-test", "e2e-kubernetes", "e2e-docker")),
+            (authguard_warmer, ("authguard_warm_maven",)),
+        ):
+            if workflow.get("env", {}).get("MAVEN_ARGS") != (
+                "--settings ${{ github.workspace }}/" + settings
+            ):
+                authguard_errors.append(
+                    "Native Maven must share the CI Central settings"
+                )
+            for job in jobs:
+                java = next(
+                    step["with"]
+                    for step in workflow["jobs"][job]["steps"]
+                    if step.get("uses") == "actions/setup-java@v4"
+                )
+                if java.get("cache") != "maven" or set(
+                    java.get("cache-dependency-path", "").split()
+                ) != {"**/pom.xml", settings}:
+                    authguard_errors.append(
+                        f"{job}: SDK Maven cache must track POM and settings changes"
+                    )
+        if not any(
+            step.get("run") == "make test-java" for step in authguard_warm_steps
+        ):
+            authguard_errors.append(
+                "Main must populate the SDK's native Maven cache too"
+            )
+        ns = "{http://maven.apache.org/SETTINGS/1.2.0}"
+        mirrors = ET.parse(authguard_root / settings).findall(f"{ns}mirrors/{ns}mirror")
+        if (
+            len(mirrors) != 1
+            or mirrors[0].findtext(f"{ns}mirrorOf") != "central"
+            or not mirrors[0].findtext(f"{ns}url", "").startswith("https://")
+        ):
+            authguard_errors.append(
+                "CI must use one HTTPS mirror for Maven Central only"
             )
 
     @staticmethod
@@ -1209,11 +1251,11 @@ class E2ES01StructureVerifier(BaseVerifier):
             )
         )
         skill_markers = (
-            "oci://ghcr.io/wl4g/charts",
+            "oci://ghcr.io/wl4g/authguard-charts",
             "helm pull",
             "helm dependency update",
             "authguard-middleware.enabled: false",
-            "exactly one top-level `authguard:` map",
+            "exactly one top-level `authguard-middleware:` map",
             "--application-host",
             "--deploy-release",
             "--deploy-namespace",

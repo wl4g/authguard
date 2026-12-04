@@ -4,7 +4,7 @@
 |---|---|
 | Status | Initial |
 | Version | 1.0 |
-| Updated | 2026-11-15 |
+| Updated | 2026-12-04 |
 | Type | Architecture / Interface Specification |
 | Scope | AuthGuard AuthN, AuthZ, Envoy integration, and business SDK boundaries |
 | Companion | [中文](Authguard-AuthN-AuthZ-Whitepaper_ZH.md) |
@@ -262,7 +262,7 @@ The [four SDKs](../../src/sdk/README.md#workload-authentication) expose one toke
 
 #### 5.2 LDAP/AD user authentication
 
-`POST /auth/federation/ldap/verify` returns USER sessions only and accepts `login`, `password`, and optional `totp`/`returnTo`, through separate `LdapRoutes` / `LdapHandler` structs. A read-only SA searches for one user; a bind as that user verifies the password. The shared Principal-owned TOTP layer (shared by linked identities) produces an `amr=["pwd"]` or `["pwd","otp"]` proof, which reuses JIT/linking and JWT/cookie issuance. User passwords are not persisted, and failure does not fall back to standalone credentials.
+`POST /auth/federation/ldap/verify` returns USER sessions only and accepts `login`, `password`, and optional `totp`/`returnTo`, through separate `LdapFederationRouter` / `LdapFederationHandler` structs. A read-only SA searches for one user; a bind as that user verifies the password. The shared Principal-owned TOTP layer (shared by linked identities) produces an `amr=["pwd"]` or `["pwd","otp"]` proof, which reuses JIT/linking and AS-session issuance; business access tokens still come only from `/auth/oidc/token`. User passwords are not persisted, and failure does not fall back to standalone credentials.
 
 LDAPS or certificate-validated StartTLS is required by default; `allowInsecure` is an explicit test setting. Empty passwords, unknown/ambiguous users, missing stable subjects, failed binds, timeouts, and disabled local Principals fail closed. Example:
 
@@ -453,13 +453,13 @@ Direct LDAP login adds an opt-in path to the existing pipeline. Corporate ceilin
 <a id="reference-implementation"></a>
 ## Reference Implementation
 
-This **2026-11-15 source review includes targeted LDAP verification**. Real-directory tests cover password verification, JIT, pre-authorized binding reuse, disabled/type-mismatched Principals, and LDAPS. Corporate admission gates, effective group revocation, and replica publication remain incomplete.
+The **2026-12-04 source review** checked the native OIDC issuer, federation providers, Principal resolution, policy persistence/publication, management authentication, gateway configuration, SDKs, and their vertical scenarios. User Authorization Code + PKCE and workload `client_credentials` with `private_key_jwt` share `/auth/oidc/token`; passwords and federation establish AS sessions first. The enterprise gaps R1–R4 and R6 below remain present in source; passing the shipped general-purpose suite does not establish enterprise conformance.
 
 ### Implemented boundaries that match the design
 
 | Source | Existing behavior |
 |---|---|
-| [`src/authn`](../../src/authn/src/handler/standalone/oidc/issuer.rs) | Route → handler → provider; canonical linking and OIDC issuance; OIDC/OAuth2-like and opt-in standalone/WebAuthn/wallet |
+| [`src/authn`](../../src/authn/src/handler/standalone/oidc/issuer.rs) | Route → handler → provider; canonical linking and OIDC issuance; OIDC/OAuth2-like/SAML federation and opt-in standalone/WebAuthn/wallet |
 | [`migration`](../../migration/20260904195419/) | PostgreSQL/SQLite DDL and DML for canonical Principal/identity uniqueness, separate credentials and resource-policy catalog |
 | [`Envoy SecurityPolicy`](../../deploy/helm/authguard/templates/gateway/security-policy.yaml) | Canonical JWT + `ext_authz` on protected business routes; `failOpen: false` |
 | [`AuthZ evaluator`](../../src/authz/src/handler/policy/mod.rs) | URL-to-URN, RoleBindings, explicit DENY, and default denial |
@@ -479,6 +479,22 @@ P1 identifies work needed to uphold this scenario's governance, revocation, or c
 | R5 | Implemented | [`LdapFederationRouter`](../../src/authn/src/router/federation/ldap.rs) / [`LdapFederationHandler`](../../src/authn/src/handler/federation/ldap.rs) provide search-and-user-bind, canonical Principals, AS sessions, metadata, and Hosted Login. | [`LDAP tests`](../../src/authn/tests/handler/federation/ldap.rs) verify real directory and JIT/pre-authorization reuse; AuthZ discovery remains separately configured. |
 | R6 | P2 | [`ProviderRegistration::open`](../../src/authn/src/handler/federation/mod.rs) rejects `type: custom`. A trait is not a shipped DSP adapter registration mechanism. Direct SPNEGO is absent. | Use existing OAuth2-like configuration where adequate; otherwise implement explicit adapter composition and real contract tests. Upstream SSO can terminate Kerberos; direct termination is separate work. |
 | R7 | Implemented; DSP integration remains deployment-specific | [`token_exchange`](../../src/authn/src/handler/federation/oauth2.rs) requires an existing trusted identity binding and matching Principal kind. Native OIDC workload registrations bind a fixed active WORKLOAD; caller-supplied kind cannot create or promote a Principal. | Validate each external DSP identity contract and its pre-provisioned bindings. Native IAM/Terraform fulfillment belongs to the external platform. |
+
+### Executable coverage and limits
+
+All E2E verification, including API fixtures, runs through [`runner.py`](../../use-cases/customer-growth-job-service/runner.py); evidence follows `reports/round-XX/evidence/NN/`. The following maps implemented behavior to its owning scenarios, without treating open architecture requirements as passing tests.
+
+| Boundary | Vertical scenario evidence | Limit |
+|---|---|---|
+| User/workload OIDC issuance | `authn/s33_oidc_workload.py`: discovery, code/PKCE, private-key assertions, replay/rejection, credential rotation, disabled Principals, SQLite/PostgreSQL restart, real TLS Envoy/PDP and four SDKs | No password grant, shared-secret workload login, implicit flow or refresh tokens |
+| External authentication | `authn/s10_authentication.py` and `s11`–`s16`, plus `s33`: real Keycloak OIDC/SAML, LDAP user bind, password/TOTP, WebAuthn, wallets; provider-specific OAuth2 APIs use the explicit mock IdP | Proprietary DSP/custom SPI registration and direct SPNEGO remain R6 |
+| Identity pre-authorization / SCIM | `authz/s20_principal_preauthorization.py`: exact identity convergence, idempotent materialization, disable/reactivate and persisted grants | SCIM storage does not prove membership revocation or corporate admission (R1/R2) |
+| API/data enforcement | `authz/s26_gateway_authorization.py`: real Envoy JWT/ext_authz, separate USER/WORKLOAD access, all five stacks, SQL scopes, CRUD denial, header/token tampering and unchanged seed data | Does not certify every external application's batch/background/object-store paths |
+| Management and UI | `web/s30_authguard_ui.py`, `s31_hosted_login.py`, `s32_module_federation.py`: revision-aware edits, hosted return-target safety, browser navigation, isolated standalone/MF pages and optional menu imports | `s32` uses explicit management API fixtures; single-process revision checks do not establish R3/R4 |
+| Runtime evidence | `otel/s40_metrics.py`, `s41_tracing.py`, `s42_logs.py` | Telemetry is evidence of the exercised topology, not replica-consistency proof |
+| Artifact lifecycle | `infra/s03_release_lifecycle.py`: real Git/Helm with explicit GitHub/GHCR API fixtures; Release verifies actual promoted platform descriptors and pulled charts | Fixtures do not substitute for the real merged Release run |
+
+Corporate-gate bypass, current-membership revocation across old JWTs, concurrent multi-PDP policy updates/restarts, and provisioner/admin separation still require implementations plus acceptance scenarios before the enterprise profile can be called complete. Native Kafka/cloud IAM/Terraform and direct Kerberos belong to their deployment-specific acceptance environments.
 
 ### Corrections to the former architecture descriptions
 

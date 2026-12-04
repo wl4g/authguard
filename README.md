@@ -102,10 +102,15 @@ The reproducible application and verifier suite lives in
 |---|---|---|
 | Runtime | `ghcr.io/wl4g/authguard:<version>` | `authn`, `authz`, and `api` commands |
 | Web UI | `ghcr.io/wl4g/authguard-web:<version>` | Static React Dashboard and Hosted Login UI |
-| Helm chart | `oci://ghcr.io/wl4g/charts/authguard:<version>` | Envoy Gateway, AuthGuard, Redis Cluster, PostgreSQL, Jaeger, routes, and policies |
+| Helm chart | `oci://ghcr.io/wl4g/authguard-charts:<version>` | Envoy Gateway, AuthGuard, Redis Cluster, PostgreSQL, Jaeger, routes, and policies |
 
-`make release` builds and publishes exactly these two product images and the
-OCI chart, then pulls each artifact back for verification.
+Each PR commit publishes `dirty-<sha8>` multi-architecture images and a
+`<chart-version>-dirty.<sha8>` chart to these same three repositories. CI runs
+the full Kubernetes and Docker Compose matrices against those images. After
+merge, Release promotes that tested image content and chart to one aligned
+version, then deletes dirty versions from merged PRs, including force-pushed
+commits and leftovers from earlier releases. It does not rebuild product code. `make release` remains the manual
+build, publish, and pull-verification entry point.
 
 ### Install with Helm
 
@@ -125,8 +130,9 @@ deploy/helm/authguard/bootstrap/setup-secret-k8s.sh \
 Then install an immutable chart version:
 
 ```bash
-helm upgrade --install authguard oci://ghcr.io/wl4g/charts/authguard \
-  --version 0.1.0 \
+AUTHGUARD_VERSION=$(helm show chart oci://ghcr.io/wl4g/authguard-charts | awk '/^version:/ { print $2; exit }')
+helm upgrade --install authguard oci://ghcr.io/wl4g/authguard-charts \
+  --version "$AUTHGUARD_VERSION" \
   --namespace "$AUTHGUARD_NAMESPACE" \
   --set authguard.authn.image.repository=ghcr.io/wl4g/authguard \
   --set authguard.authz.image.repository=ghcr.io/wl4g/authguard \
@@ -141,8 +147,9 @@ For a single-host deployment without Kubernetes, use the
 Authentication-only deployment:
 
 ```bash
-helm upgrade --install authguard oci://ghcr.io/wl4g/charts/authguard \
-  --version latest --namespace authguard --create-namespace \
+AUTHGUARD_VERSION=$(helm show chart oci://ghcr.io/wl4g/authguard-charts | awk '/^version:/ { print $2; exit }')
+helm upgrade --install authguard oci://ghcr.io/wl4g/authguard-charts \
+  --version "$AUTHGUARD_VERSION" --namespace authguard --create-namespace \
   --set authguard.authz.enabled=false \
   --set envoy_gateway.ext_authz.enabled=false
 ```
