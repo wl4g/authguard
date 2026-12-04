@@ -9,10 +9,13 @@ concurrency:
   group: authguard-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+env:
+  MAVEN_ARGS: --settings ${{ github.workspace }}/.github/maven-settings.xml
+
 jobs:
   build-and-test:
     name: Build and test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -139,6 +142,9 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+          cache-dependency-path: |
+            **/pom.xml
+            .github/maven-settings.xml
 
       - name: Install Python
         uses: actions/setup-python@v5
@@ -355,6 +361,9 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+          cache-dependency-path: |
+            **/pom.xml
+            .github/maven-settings.xml
 
       - name: Install Python
         uses: actions/setup-python@v5
@@ -481,6 +490,9 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+          cache-dependency-path: |
+            **/pom.xml
+            .github/maven-settings.xml
 
       - name: Install Python
         uses: actions/setup-python@v5

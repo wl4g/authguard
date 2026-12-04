@@ -12,7 +12,7 @@ runs:
       uses: actions/cache@v4
       with:
         path: ${{ runner.temp }}/authguard-maven
-        key: authguard-maven-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml', '.github/actions/authguard-maven-cache/action.yml', '.github/workflows/authguard-maven-cache.yml', '.github/workflows/ci.yml', 'use-cases/customer-growth-job-service/util/maven/settings.xml', 'use-cases/customer-growth-job-service/util/images.py', 'use-cases/customer-growth-job-service/deploy/mock-biz-springboot-*/Dockerfile') }}
+        key: authguard-maven-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml', '.github/actions/authguard-maven-cache/action.yml', 'use-cases/customer-growth-job-service/util/maven/settings.xml', 'use-cases/customer-growth-job-service/util/images.py', 'use-cases/customer-growth-job-service/deploy/mock-biz-springboot-*/Dockerfile') }}
 
     - name: Restore and export the Docker Maven cache mount
       uses: reproducible-containers/buildkit-cache-dance@5422eac04292c961a382e0f584ea0f03ad9da723 # v3

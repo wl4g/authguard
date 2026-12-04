@@ -12,6 +12,7 @@ import json
 import hashlib
 import base64
 import re
+import xml.etree.ElementTree as ET
 from verifier.context import VerificationContext, VerificationResult, BaseVerifier
 
 REQUIRED_PATHS = {
@@ -381,8 +382,6 @@ class E2ES01StructureVerifier(BaseVerifier):
         for authguard_pattern in (
             "**/pom.xml",
             authguard_action_path,
-            ".github/workflows/ci.yml",
-            ".github/workflows/authguard-maven-cache.yml",
             "use-cases/customer-growth-job-service/util/maven/settings.xml",
             "use-cases/customer-growth-job-service/util/images.py",
             "use-cases/customer-growth-job-service/deploy/mock-biz-springboot-*/Dockerfile",
@@ -391,6 +390,10 @@ class E2ES01StructureVerifier(BaseVerifier):
                 authguard_errors.append(
                     f"Maven cache must invalidate on {authguard_pattern}"
                 )
+        if "'.github/workflows/" in authguard_cache["key"]:
+            authguard_errors.append(
+                "CI orchestration changes must not invalidate Maven dependencies"
+            )
         if authguard_cache.get("restore-keys"):
             authguard_errors.append(
                 "Maven cache must not restore artifacts from an older POM key"
@@ -463,6 +466,45 @@ class E2ES01StructureVerifier(BaseVerifier):
         ):
             authguard_errors.append(
                 "Main and PR jobs must use the same Maven cache definition"
+            )
+        settings = ".github/maven-settings.xml"
+        for workflow, jobs in (
+            (authguard_workflow, ("build-and-test", "e2e-kubernetes", "e2e-docker")),
+            (authguard_warmer, ("authguard_warm_maven",)),
+        ):
+            if workflow.get("env", {}).get("MAVEN_ARGS") != (
+                "--settings ${{ github.workspace }}/" + settings
+            ):
+                authguard_errors.append(
+                    "Native Maven must share the CI Central settings"
+                )
+            for job in jobs:
+                java = next(
+                    step["with"]
+                    for step in workflow["jobs"][job]["steps"]
+                    if step.get("uses") == "actions/setup-java@v4"
+                )
+                if java.get("cache") != "maven" or set(
+                    java.get("cache-dependency-path", "").split()
+                ) != {"**/pom.xml", settings}:
+                    authguard_errors.append(
+                        f"{job}: SDK Maven cache must track POM and settings changes"
+                    )
+        if not any(
+            step.get("run") == "make test-java" for step in authguard_warm_steps
+        ):
+            authguard_errors.append(
+                "Main must populate the SDK's native Maven cache too"
+            )
+        ns = "{http://maven.apache.org/SETTINGS/1.2.0}"
+        mirrors = ET.parse(authguard_root / settings).findall(f"{ns}mirrors/{ns}mirror")
+        if (
+            len(mirrors) != 1
+            or mirrors[0].findtext(f"{ns}mirrorOf") != "central"
+            or not mirrors[0].findtext(f"{ns}url", "").startswith("https://")
+        ):
+            authguard_errors.append(
+                "CI must use one HTTPS mirror for Maven Central only"
             )
 
     @staticmethod

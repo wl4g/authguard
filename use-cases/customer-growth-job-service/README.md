@@ -233,14 +233,18 @@ an explicitly managed runner.
 Both CI backends persist the Docker BuildKit `authguard-growth-maven` cache
 mount at `/root/.m2`, including dependency JARs, POMs and Maven plugins. The cache
 key hashes every `pom.xml`, Maven settings, Java Dockerfiles, the image matrix
-and CI cache configuration. There is no fallback to a previous dependency key:
+and cache mount configuration; unrelated CI workflow edits keep the same key.
+There is no fallback to a previous dependency key:
 changing a POM creates a cold cache and downloads the new dependencies from
 Maven Central; an unchanged key restores the repository for subsequent runs.
 SDK and business source files are still compiled from the current checkout.
-The main-branch `Maven dependency cache` workflow warms that same key when
-dependency definitions change, making it available to subsequent PRs as well as
-reruns of the current PR. It builds only the two Java builder stages and does
-not deploy or run E2E tests; it can also be triggered manually after eviction.
+The main-branch `Maven dependency cache` workflow runs the Java SDK tests and
+both Java builder stages to warm the native `setup-java` repository and the
+Docker cache when their definitions change. These main-branch caches are
+available to subsequent PRs. The workflow can be triggered manually after
+eviction; it does not deploy or run E2E tests. Native CI and Docker builds use
+the Google-hosted Maven Central mirror to avoid shared-runner 429s. POM or
+repository-setting changes still require fresh dependency resolution.
 
 PostgreSQL uses the same 18.6 upstream build in both image sources. Its Kubernetes
 startup probe checks the Pod's TCP listener rather than the temporary loopback
