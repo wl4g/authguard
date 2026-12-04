@@ -60,8 +60,8 @@ jobs:
           echo "Promoting artifacts tested in CI run ${run_id}."
           short_sha="${HEAD_SHA:0:8}"
           base_chart_version=$(awk '/^version:/ { print $2; exit }' deploy/helm/authguard/Chart.yaml)
-          echo "dirty_tag=dirty-${short_sha}" >> "$GITHUB_OUTPUT"
-          echo "dirty_chart_version=${base_chart_version}-dirty.${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "dirty_tag=dirty-pr${PR_NUMBER}-${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "dirty_chart_version=${base_chart_version}-dirty.pr${PR_NUMBER}.g${short_sha}" >> "$GITHUB_OUTPUT"
 
       - name: Determine release version
         id: version
@@ -192,7 +192,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      actions: read
       contents: read
       pull-requests: read
       packages: write

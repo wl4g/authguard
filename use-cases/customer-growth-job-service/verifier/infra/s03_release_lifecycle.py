@@ -229,8 +229,26 @@ print(json.dumps([value] if "--slurp" in args else value))
             cwd=self.repository,
         )
         outputs = Path(self.environment["GITHUB_OUTPUT"]).read_text()
-        assert f"dirty_tag=dirty-{self.head[:8]}" in outputs
-        assert f"dirty_chart_version=0.1.0-dirty.{self.head[:8]}" in outputs
+        assert f"dirty_tag=dirty-pr17-{self.head[:8]}" in outputs
+        assert f"dirty_chart_version=0.1.0-dirty.pr17.g{self.head[:8]}" in outputs
+        ci_tag = next(
+            step["run"]
+            for step in self.ci["build-and-test"]["steps"]
+            if step.get("id") == "dirty-tag"
+        )
+        self._run(["bash", "-eo", "pipefail", "-c", ci_tag], cwd=self.repository)
+        outputs = Path(self.environment["GITHUB_OUTPUT"]).read_text().splitlines()
+        assert f"value=dirty-pr17-{self.head[:8]}" in outputs
+        assert f"chart_version=0.1.0-dirty.pr17.g{self.head[:8]}" in outputs
+        self._run(
+            ["bash", "-eo", "pipefail", "-c", ci_tag],
+            cwd=self.repository,
+            env={"HEAD_SHA": "01234567" + "a" * 32},
+        )
+        assert (
+            "chart_version=0.1.0-dirty.pr17.g01234567"
+            in Path(self.environment["GITHUB_OUTPUT"]).read_text().splitlines()
+        )
         self.fixture.write_text(json.dumps({endpoint: {"workflow_runs": []}}))
         self._run(
             ["bash", "-eo", "pipefail", "-c", self._prepare_step("source")],
@@ -301,7 +319,7 @@ print(json.dumps([value] if "--slurp" in args else value))
 
     def _chart(self) -> None:
         source = self.root / "deploy/helm/authguard"
-        dirty = "0.1.0-dirty.aaaaaaaa"
+        dirty = "0.1.0-dirty.pr17.g01234567"
         self._run(
             [
                 "helm",
@@ -312,7 +330,7 @@ print(json.dumps([value] if "--slurp" in args else value))
                 "--version",
                 dirty,
                 "--app-version",
-                "dirty-aaaaaaaa",
+                "dirty-pr17-01234567",
             ]
         )
         with tarfile.open(self.directory / f"authguard-charts-{dirty}.tgz") as archive:
@@ -360,44 +378,21 @@ print(json.dumps([value] if "--slurp" in args else value))
             versions.append(
                 {
                     "id": number,
-                    "metadata": {"container": {"tags": [f"dirty-{letter * 8}"]}},
+                    "metadata": {"container": {"tags": [f"dirty-pr17-{letter * 8}"]}},
                 }
             )
         versions.extend(
             [
                 {"id": 5, "metadata": {"container": {"tags": ["2.3.4", "latest"]}}},
-                {"id": 6, "metadata": {"container": {"tags": ["dirty-eeeeeeee"]}}},
+                {
+                    "id": 6,
+                    "metadata": {"container": {"tags": ["dirty-pr170-eeeeeeee"]}},
+                },
                 {"id": 7, "metadata": {"container": {"tags": []}}},
             ]
         )
         data = {
-            "/repos/wl4g/authguard/pulls/17": {
-                "merged": True,
-                "head": {"ref": "fix/release"},
-                "created_at": "2026-12-01T00:00:00Z",
-                "merged_at": "2026-12-04T00:00:00Z",
-            },
-            "/repos/wl4g/authguard/pulls/17/commits": [{"sha": "a" * 40}],
-            "/repos/wl4g/authguard/issues/17/timeline": [
-                {
-                    "event": "head_ref_force_pushed",
-                    "before_commit": {"sha": "b" * 40},
-                    "after_commit": "c" * 40,
-                },
-                {"event": "referenced", "commit_id": "e" * 40},
-            ],
-            "/repos/wl4g/authguard/actions/workflows/ci.yml/runs": {
-                "workflow_runs": [
-                    {
-                        "head_repository": {"full_name": "wl4g/authguard"},
-                        "head_sha": "d" * 40,
-                    },
-                    {
-                        "head_repository": {"full_name": "another/repo"},
-                        "head_sha": "e" * 40,
-                    },
-                ]
-            },
+            "/repos/wl4g/authguard/pulls/17": {"merged": True},
             "/users/wl4g": {"type": "User"},
         }
         for package in ("authguard", "authguard-web", "authguard-charts"):
@@ -405,7 +400,7 @@ print(json.dumps([value] if "--slurp" in args else value))
             if package.endswith("charts"):
                 for item in own[:4]:
                     item["metadata"]["container"]["tags"] = [
-                        f"0.{item['id']}.0-dirty.{chr(96 + item['id']) * 8}"
+                        f"0.{item['id']}.0-dirty.pr17.g{chr(96 + item['id']) * 8}"
                     ]
             data[f"/users/wl4g/packages/container/{package}/versions"] = own
         return data
@@ -429,9 +424,9 @@ print(json.dumps([value] if "--slurp" in args else value))
         data = self._cleanup_data()
         for package in ("authguard", "authguard-web", "authguard-charts"):
             tag = (
-                "0.1.0-dirty.ffffffff"
+                "0.1.0-dirty.pr16.gffffffff"
                 if package.endswith("charts")
-                else "dirty-ffffffff"
+                else "dirty-pr16-ffffffff"
             )
             data[f"/users/wl4g/packages/container/{package}/versions"].append(
                 {"id": 8, "metadata": {"container": {"tags": [tag]}}}
@@ -452,7 +447,7 @@ print(json.dumps([value] if "--slurp" in args else value))
                 ]
             ] == [5, 6, 7, 8]
         self.details.append(
-            "Actual release cleanup removed all 12 versions belonging to this PR; stable tags, other PR versions (including earlier PRs) and untagged platform manifests survived."
+            "Without any commit/CI history APIs, actual release cleanup removed all 12 versions belonging to this PR; stable tags, other PR versions (including earlier PRs) and untagged platform manifests survived."
         )
 
     def _cleanup_failures(self) -> None:
