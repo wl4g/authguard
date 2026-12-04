@@ -279,8 +279,10 @@ jobs:
       # Ubuntu 26.04's stacked AppArmor labels can deny PostgreSQL's own
       # process signals with containerd's default profile (containerd#14485).
       - name: Install k3s
+        env:
+          INSTALL_K3S_VERSION: v1.35.0+k3s1
         run: |
-          curl -sfL https://get.k3s.io | sh -s - --write-kubeconfig-mode 644
+          curl -sfL https://get.k3s.io | sh -s - --write-kubeconfig-mode 644 --disable traefik
           kubectl wait --for=condition=Ready node --all --timeout=180s
 
       - name: Log in to GHCR
