@@ -104,12 +104,12 @@ The reproducible application and verifier suite lives in
 | Web UI | `ghcr.io/wl4g/authguard-web:<version>` | Static React Dashboard and Hosted Login UI |
 | Helm chart | `oci://ghcr.io/wl4g/authguard-charts:<version>` | Envoy Gateway, AuthGuard, Redis Cluster, PostgreSQL, Jaeger, routes, and policies |
 
-Each PR commit publishes `dirty-<sha8>` multi-architecture images and a
-`<chart-version>-dirty.<sha8>` chart to these same three repositories. CI runs
+Each PR commit publishes `dirty-pr<PR>-<sha8>` multi-architecture images and a
+`<chart-version>-dirty.pr<PR>.g<sha8>` chart to these same three repositories. CI runs
 the full Kubernetes and Docker Compose matrices against those images. After
 merge, Release promotes that tested image content and chart to one aligned
-version, then deletes dirty versions from merged PRs, including force-pushed
-commits and leftovers from earlier releases. It does not rebuild product code. `make release` remains the manual
+version, then deletes all dirty versions from that PR, including force-pushed
+commits. It does not rebuild product code. `make release` remains the manual
 build, publish, and pull-verification entry point.
 
 ### Install with Helm

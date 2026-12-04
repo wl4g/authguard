@@ -58,12 +58,13 @@ jobs:
         id: dirty-tag
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           short_sha="${HEAD_SHA:0:8}"
           base_chart_version=$(awk '/^version:/ { print $2; exit }' deploy/helm/authguard/Chart.yaml)
           test -n "${base_chart_version}"
-          echo "value=dirty-${short_sha}" >> "$GITHUB_OUTPUT"
-          echo "chart_version=${base_chart_version}-dirty.${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "value=dirty-pr${PR_NUMBER}-${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "chart_version=${base_chart_version}-dirty.pr${PR_NUMBER}.g${short_sha}" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v3
 
