@@ -241,6 +241,31 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install pinned Rust toolchain
+        run: cargo --version
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            src/sdk/rust -> target
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+          cache-dependency-path: |
+            src/sdk/golang/go.sum
+            use-cases/customer-growth-job-service/deploy/mock-biz-golang-sqlx-service/source/go.sum
+
+      - name: Install Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
       - name: Install Python
         uses: actions/setup-python@v5
         with:
@@ -339,6 +364,31 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+
+      - name: Install pinned Rust toolchain
+        run: cargo --version
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            src/sdk/rust -> target
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+          cache-dependency-path: |
+            src/sdk/golang/go.sum
+            use-cases/customer-growth-job-service/deploy/mock-biz-golang-sqlx-service/source/go.sum
+
+      - name: Install Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
 
       - name: Install Python
         uses: actions/setup-python@v5

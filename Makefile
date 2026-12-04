@@ -25,7 +25,7 @@ E2E_VENV_DIR ?= $(E2E_DIR)/util/.venv
 E2E_PYTHON := $(E2E_VENV_DIR)/bin/python
 PYTHON_TEST_VENV_DIR ?= target/python-test-venv
 PYTHON_TEST := $(PYTHON_TEST_VENV_DIR)/bin/python
-E2E_K8S_SCENARIOS ?= 01,02,00,20,10,26,30,31,32,33,40,41,42
+E2E_K8S_SCENARIOS ?=
 E2E_K8S_ARGS ?=
 E2E_DOCKER_SCENARIOS ?= $(E2E_K8S_SCENARIOS)
 E2E_DOCKER_ARGS ?=
@@ -264,10 +264,10 @@ e2e: e2e-prepare
 	$(E2E_PYTHON) $(E2E_DIR)/runner.py
 
 e2e-k8s: e2e-prepare
-	$(E2E_PYTHON) $(E2E_DIR)/runner.py --deployer kubernetes --scenario $(E2E_K8S_SCENARIOS) --timeout 1800 $(E2E_K8S_ARGS)
+	$(E2E_PYTHON) $(E2E_DIR)/runner.py --deployer kubernetes $(if $(strip $(E2E_K8S_SCENARIOS)),--scenario $(E2E_K8S_SCENARIOS)) --timeout 1800 $(E2E_K8S_ARGS)
 
 e2e-docker: e2e-prepare
-	$(E2E_PYTHON) $(E2E_DIR)/runner.py --deployer docker --scenario $(E2E_DOCKER_SCENARIOS) --timeout 1800 $(E2E_DOCKER_ARGS)
+	$(E2E_PYTHON) $(E2E_DIR)/runner.py --deployer docker $(if $(strip $(E2E_DOCKER_SCENARIOS)),--scenario $(E2E_DOCKER_SCENARIOS)) --timeout 1800 $(E2E_DOCKER_ARGS)
 
 e2e-cleanup: e2e-python
 	$(E2E_PYTHON) $(E2E_DIR)/runner.py --deployer $(E2E_DEPLOYER) --cleanup --timeout 1800
