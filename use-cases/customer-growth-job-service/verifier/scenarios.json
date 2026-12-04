@@ -803,7 +803,7 @@
       "users": [
         {
           "username": "direct-reader",
-          "principal_id": "principal-direct-reader",
+          "principal_id": "01a23497-772c-7114-aeb7-f240899f2874",
           "external_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
           "display_name": "Direct Reader",
           "email": "direct-reader@example-corp.example",
@@ -811,7 +811,7 @@
         },
       {
         "username": "token-editor",
-          "principal_id": "principal-token-editor",
+          "principal_id": "01a23497-772c-79e7-82d6-88ab824493bb",
           "external_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
           "display_name": "Token Editor",
           "email": "token-editor@example-corp.example",
@@ -819,7 +819,7 @@
       },
       {
         "username": "no-data-reader",
-        "principal_id": "principal-no-data-reader",
+        "principal_id": "01a23497-772c-7007-8c90-fc7bfb27e3b2",
         "external_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
         "display_name": "No Data Reader",
         "email": "no-data-reader@example-corp.example",
@@ -829,20 +829,20 @@
       "groups": [
         {
           "username": "direct-readers",
-          "principal_id": "principal-direct-readers",
+          "principal_id": "01a23497-772c-7d5b-b39d-8bd5c2cd38f5",
           "external_id": "group:11111111-1111-4111-8111-111111111111",
           "expected_kind": "GROUP"
         },
         {
           "username": "token-editors",
-          "principal_id": "principal-token-editors",
+          "principal_id": "01a23497-772c-7b84-8e99-c11ed7472e83",
           "external_id": "group:22222222-2222-4222-8222-222222222222",
           "expected_kind": "GROUP"
         }
       ],
       "workload": {
         "username": "service-account-e2e-authguard-growth-job-runner",
-        "principal_id": "principal-growth-job-runner",
+        "principal_id": "01a23497-772c-7dd0-a2a5-12f6db3daf22",
         "display_name": "Customer Growth Job Runner",
         "email": null,
         "expected_kind": "WORKLOAD"
@@ -858,7 +858,7 @@
       },
       "direct": {
         "provider_id": "e2e-authguard-direct-ldap",
-        "principal_id": "principal-federated-direct-ldap-user",
+        "principal_id": "01a23497-772c-76fb-8ce9-258e75125564",
         "issuer": "urn:authguard:e2e:ldap:example-corp"
       }
     },
@@ -866,7 +866,7 @@
       "provider_id": "e2e-authguard-scim",
       "user": {
         "operation": "upsert_user",
-        "principal_id": "principal-scim-growth-analyst",
+        "principal_id": "01a23497-772c-78a0-9acf-6d050894c84f",
         "resource": {
           "schemas": [
             "urn:ietf:params:scim:schemas:core:2.0:User",
@@ -889,7 +889,7 @@
       },
       "group": {
         "operation": "upsert_group",
-        "principal_id": "principal-scim-growth-reviewers",
+        "principal_id": "01a23497-772c-7c60-9455-33c2aa066afe",
         "resource": {
           "schemas": [
             "urn:ietf:params:scim:schemas:core:2.0:Group",

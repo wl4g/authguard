@@ -4,9 +4,9 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
 
-use crate::authentication::challenge::ChallengeError;
-use crate::authentication::TokenError;
-use crate::handler::AuthenticationPipelineError;
+use crate::handler::standalone::oidc::challenge::ChallengeError;
+use crate::handler::standalone::oidc::TokenError;
+use crate::provider::principal::AuthenticationError;
 
 #[derive(Debug)]
 pub(crate) struct ApiError {
@@ -55,30 +55,32 @@ impl ApiError {
         }
     }
 
-    pub(crate) fn pipeline(error: AuthenticationPipelineError) -> Self {
-        tracing::warn!(error = %error, "authentication convergence failed closed");
+    pub(crate) fn authentication(error: AuthenticationError) -> Self {
+        tracing::warn!(error = %error, "authentication failed closed");
         match error {
-            AuthenticationPipelineError::Linking(linking) => match linking {
-                crate::AccountLinkingError::AuthoritativeLoginRequired { .. }
-                | crate::AccountLinkingError::LinkNotAllowed { .. }
-                | crate::AccountLinkingError::PrincipalDisabled(_) => Self {
-                    status: StatusCode::FORBIDDEN,
-                    code: "account_linking_rejected",
-                    message: "account linking was rejected",
-                },
-                crate::AccountLinkingError::IdentityAlreadyBound => {
-                    Self::conflict("external identity is already linked")
-                }
-                _ => Self::unavailable("account linking is unavailable"),
+            AuthenticationError::AuthoritativeLoginRequired { .. }
+            | AuthenticationError::LinkNotAllowed { .. }
+            | AuthenticationError::PrincipalDisabled(_) => Self {
+                status: StatusCode::FORBIDDEN,
+                code: "account_linking_rejected",
+                message: "account linking was rejected",
             },
-            AuthenticationPipelineError::Token(_) => {
-                Self::internal("canonical token could not be issued")
+            AuthenticationError::InvalidRequest(message) => Self::bad_request(message),
+            AuthenticationError::InvalidCredentials(message) => Self::unauthorized(message),
+            AuthenticationError::Unavailable(message) => Self::unavailable(message),
+            AuthenticationError::Credential(error) => Self::credential(error),
+            AuthenticationError::IdentityAlreadyBound => {
+                Self::conflict("external identity is already linked")
             }
-            AuthenticationPipelineError::StepUpPrincipalMismatch => Self {
+            AuthenticationError::StepUpPrincipalMismatch => Self {
                 status: StatusCode::FORBIDDEN,
                 code: "step_up_rejected",
                 message: "step-up authentication does not match the current Principal",
             },
+            AuthenticationError::PrincipalKindMismatch => {
+                Self::unauthorized("invalid identity type")
+            }
+            _ => Self::unavailable("account linking is unavailable"),
         }
     }
 
@@ -121,5 +123,16 @@ impl ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         (self.status, Json(json!({"code": self.code, "message": self.message}))).into_response()
+    }
+}
+
+impl From<crate::ProviderError> for ApiError {
+    fn from(error: crate::ProviderError) -> Self {
+        tracing::warn!(error_category = error.category(), "external identity proof rejected");
+        match error {
+            crate::ProviderError::InvalidCredentials(message) => Self::unauthorized(message),
+            crate::ProviderError::Unavailable(message) => Self::unavailable(message),
+            _ => Self::unavailable("external identity provider authentication failed"),
+        }
     }
 }

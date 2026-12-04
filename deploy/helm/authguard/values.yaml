@@ -245,6 +245,7 @@ authguard:
   # full override stays one file.
   authguard-config: |
     server:
+      authn_port: 8082
       service_name: authguard-authz
       host: 0.0.0.0
       port: {{ .Values.authguard.authz.service.grpcPort }}
@@ -284,20 +285,25 @@ authguard:
         sample_rate: 1.0
     authn:
       challengeTtl: 5m
+      oidc:
+        enabled: false
+        authorizationCodeTtl: 60s
+        sessionTtl: 1h
+        clients: {}
+      totp:
+        enabled: false
+        credentialEncryptionKey: {{ if eq (include "authguard.secretsProvider" .) "kubernetes" }}""{{ else }}"${AUTHGUARD__AUTHN__TOTP__CREDENTIAL_ENCRYPTION_KEY}"{{ end }}
+        issuer: AuthGuard
+        digits: 6
+        stepSeconds: 30
+        skew: 1
       providers: {}
       applications: {}
       standalone:
         enabled: false
         issuer: authguard:standalone
-        credentialEncryptionKey: {{ if eq (include "authguard.secretsProvider" .) "kubernetes" }}""{{ else }}"${AUTHGUARD__AUTHN__STANDALONE__CREDENTIAL_ENCRYPTION_KEY}"{{ end }}
         password:
           minLength: 12
-        totp:
-          enabled: false
-          issuer: AuthGuard
-          digits: 6
-          stepSeconds: 30
-          skew: 1
         webauthn:
           enabled: false
           rpId: ""
@@ -581,7 +587,7 @@ postgresql:
 #   AUTHGUARD__STORAGE__POSTGRES__PASSWORD
 #   AUTHGUARD__CACHE__REDIS__PASSWORD
 #   AUTHGUARD__AUTHN__TOKEN__PRIVATE_KEY_B64
-#   AUTHGUARD__AUTHN__STANDALONE__CREDENTIAL_ENCRYPTION_KEY
+#   AUTHGUARD__AUTHN__TOTP__CREDENTIAL_ENCRYPTION_KEY
 #   AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY
 #   AUTHGUARD__AUTHZ__API__TOKEN
 #   AUTHGUARD__AUTHZ__RESIGN__PRIVATE_KEY_B64

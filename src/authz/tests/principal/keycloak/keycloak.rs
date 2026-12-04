@@ -107,7 +107,7 @@ async fn resolve(
         headers.get("authorization").and_then(|value| value.to_str().ok()),
         Some("Bearer admin-token")
     );
-    if id == "missing" {
+    if id == "01a2347d-6773-791e-b45a-82a641391a27" {
         return (AxumStatusCode::NOT_FOUND, Json(Value::Null));
     }
     (
@@ -275,7 +275,10 @@ async fn resolve_returns_principal_or_none() {
         issuer: provider.issuer.clone(),
         external_id: "user-42".to_string(),
     };
-    let missing = ExternalPrincipalRef { external_id: "missing".to_string(), ..existing.clone() };
+    let missing = ExternalPrincipalRef {
+        external_id: "01a2347d-6773-791e-b45a-82a641391a27".to_string(),
+        ..existing.clone()
+    };
 
     assert!(provider.resolve_principal(&existing).await.expect("resolve existing").is_some());
     assert!(provider.resolve_principal(&missing).await.expect("resolve missing").is_none());

@@ -1,4 +1,5 @@
 """Case topology, scenario data paths and execution definitions."""
+
 from __future__ import annotations
 from util.images import E2EImagesDefinitions
 import os
@@ -50,7 +51,7 @@ class E2EOtherDefinitions:
             "verifier.authz.s20_principal_preauthorization",
         ),
         "10": (
-            "AuthN: unified OAuth/OIDC, standalone, WebAuthn, and CAIP/SIWX",
+            "AuthN: unified OIDC/SAML federation, standalone, WebAuthn and CAIP/SIWX",
             "verifier.authn.s10_authentication",
         ),
         "26": (
@@ -69,6 +70,10 @@ class E2EOtherDefinitions:
             "Web: Module Federation, localization and UI isolation (API fixtures)",
             "verifier.web.s32_module_federation",
         ),
+        "33": (
+            "AuthN: native OIDC user/workload, four SDKs and real browser over TLS",
+            "verifier.authn.s33_oidc_workload",
+        ),
         "40": (
             "Observability: metrics and management diagnostics",
             "verifier.otel.s40_metrics",
@@ -82,7 +87,22 @@ class E2EOtherDefinitions:
             "verifier.otel.s42_logs",
         ),
     }
-    DEFAULT_SCENARIOS = tuple(SCENARIOS)
+    # Run independent fixtures before the full topology to bound middleware memory.
+    DEFAULT_SCENARIOS = (
+        "01",
+        "02",
+        "32",
+        "33",
+        "00",
+        "20",
+        "10",
+        "26",
+        "30",
+        "31",
+        "40",
+        "41",
+        "42",
+    )
     COMPONENTS = {
         "authguard": "mock-gateway-service",
         "keycloak": "keycloak",
@@ -152,7 +172,11 @@ class E2EOtherDefinitions:
         if component == "authguard" and values.get("support", {}).get("enabled", False):
             selected["keycloak"] = {
                 key: values["keycloak"][key]
-                for key in ("realmSigningPrivateKey", "resignJwtPrivateKey")
+                for key in (
+                    "realmSigningPrivateKey",
+                    "realmSigningCertificate",
+                    "resignJwtPrivateKey",
+                )
             }
             selected["ldap"] = {"bindPassword": values["ldap"]["bindPassword"]}
             selected["databaseBootstrap"] = values["postgresql"]
@@ -234,8 +258,8 @@ class E2EOtherDefinitions:
         "token-editors": "group:22222222-2222-4222-8222-222222222222",
     }
     GROUP_PRINCIPAL_IDS = {
-        "direct-readers": "principal-direct-readers",
-        "token-editors": "principal-token-editors",
+        "direct-readers": "01a23497-772c-7d5b-b39d-8bd5c2cd38f5",
+        "token-editors": "01a23497-772c-7b84-8e99-c11ed7472e83",
     }
 
     @classmethod

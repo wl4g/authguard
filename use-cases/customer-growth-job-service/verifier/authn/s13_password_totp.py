@@ -8,6 +8,7 @@ import os
 import time
 import pyotp
 from urllib import parse
+from uuid import UUID
 from verifier.authn.authn_protocol import AuthenticatedLogin, AuthnProtocolVerifier
 
 
@@ -78,7 +79,7 @@ class E2ES13PasswordTotpVerifier(AuthnProtocolVerifier):
                 lambda: self._register_and_inspect(port, login, password),
             )
             self.scenario.step(
-                "Password ST-04..07: repeat login, aliases, policy, and indistinguishable failures",
+                "Password ST-04..07: repeat login, policy, and indistinguishable failures",
                 lambda: self._password_contract(
                     port, login, password, registered.principal_id
                 ),
@@ -132,18 +133,18 @@ class E2ES13PasswordTotpVerifier(AuthnProtocolVerifier):
     ) -> AuthenticatedLogin:
         status, payload = self.post(
             port,
-            "/auth/standalone/register",
+            "/auth/password/register",
             {"login": login, "password": password, "displayName": "Standalone E2E"},
         )
         registered = self.canonical_login(status, payload, expected_amr=["pwd"])
         row = self.postgres_scalar(
-            f"SELECT i.provider || '|' || i.issuer || '|' || i.subject || '|' || c.kind || '|' || c.credential_key || '|' || c.secret_data FROM iam_standalone_credential c JOIN iam_principal_identity i ON (i.provider, i.issuer, i.subject) = (c.identity_provider, c.identity_issuer, c.identity_subject) WHERE c.kind='password' AND c.credential_key='{self._sql(login)}';"
+            f"SELECT i.provider || '|' || i.issuer || '|' || i.subject || '|' || c.kind || '|' || c.credential_key || '|' || c.secret_data FROM iam_credential c JOIN iam_principal_identity i ON (i.provider, i.issuer, i.subject) = (c.identity_provider, c.identity_issuer, c.identity_subject) WHERE c.kind='password' AND c.credential_key='{self._sql(login)}';"
         )
         provider, issuer, subject, kind, key, password_hash = row.split("|", 5)
         if (
             provider != "standalone"
             or issuer != "urn:authguard:e2e:standalone"
-            or (not subject.startswith("local_"))
+            or UUID(subject).version != 7
             or (subject == login)
             or (kind != "password")
             or (key != login)
@@ -159,7 +160,7 @@ class E2ES13PasswordTotpVerifier(AuthnProtocolVerifier):
         self, port: int, login: str, password: str, principal_id: str
     ) -> None:
         status, payload = self.post(
-            port, "/auth/login", {"login": f"  {login.upper()}  ", "password": password}
+            port, "/auth/password/verify", {"login": f"  {login.upper()}  ", "password": password}
         )
         self.canonical_login(
             status, payload, expected_amr=["pwd"], expected_principal_id=principal_id
@@ -171,7 +172,7 @@ class E2ES13PasswordTotpVerifier(AuthnProtocolVerifier):
         ):
             status, payload = self.post(
                 port,
-                "/auth/standalone/login",
+                "/auth/password/verify",
                 {"login": candidate_login, "password": candidate_password},
             )
             failures.append((status, payload.get("code"), payload.get("message")))
@@ -184,13 +185,13 @@ class E2ES13PasswordTotpVerifier(AuthnProtocolVerifier):
             )
         status, payload = self.post(
             port,
-            "/auth/standalone/register",
+            "/auth/password/register",
             {"login": login, "password": password, "displayName": "duplicate"},
         )
         self.expect_error(status, payload, 409, "conflict")
         status, _ = self.post(
             port,
-            "/auth/register",
+            "/auth/password/register",
             {
                 "login": f"invalid-{login}",
                 "password": "short",
@@ -214,7 +215,7 @@ class E2ES13PasswordTotpVerifier(AuthnProtocolVerifier):
         with ThreadPoolExecutor(max_workers=4) as executor:
             responses = list(
                 executor.map(
-                    lambda _: self.post(port, "/auth/standalone/register", body),
+                    lambda _: self.post(port, "/auth/password/register", body),
                     range(4),
                 )
             )
@@ -234,7 +235,7 @@ class E2ES13PasswordTotpVerifier(AuthnProtocolVerifier):
     ) -> None:
         status, payload = self.post(
             port,
-            "/auth/standalone/register",
+            "/auth/password/register",
             {
                 "login": f"separate-{unique}@example.net",
                 "password": "separate-account-password",
@@ -255,7 +256,7 @@ class E2ES13PasswordTotpVerifier(AuthnProtocolVerifier):
             "password": "explicitly-linked-password",
             "displayName": "Explicit standalone link",
         }
-        status, payload = self.post(port, "/auth/standalone/register", body)
+        status, payload = self.post(port, "/auth/password/register", body)
         if status != 200:
             raise RuntimeError(
                 f"standalone first-login precondition failed: {status}/{payload}"
@@ -271,7 +272,7 @@ class E2ES13PasswordTotpVerifier(AuthnProtocolVerifier):
             "displayName": "Explicit standalone link proof",
         }
         status, payload = self.post(
-            port, "/auth/standalone/register", linked_body, bearer=github.access_token
+            port, "/auth/password/register", linked_body, bearer=github.access_token
         )
         self.canonical_login(
             status,
@@ -284,15 +285,11 @@ class E2ES13PasswordTotpVerifier(AuthnProtocolVerifier):
         self, port: int, login: str, password: str, principal_id: str
     ) -> tuple[str, int]:
         AuthenticatorAppTotpOracle.assert_rfc6238_compatibility()
-        status, payload = self.post(
-            port, "/auth/totp/challenge", {"login": login, "password": "wrong-password"}
-        )
+        status, payload = self.post(port, "/auth/password/verify", {"login": login, "password": password})
+        authenticated = self.canonical_login(status, payload, expected_amr=["pwd"], expected_principal_id=principal_id)
+        status, payload = self.post(port, "/auth/totp/enroll/challenge", {})
         self.expect_error(status, payload, 401, "authentication_failed")
-        status, challenge = self.post(
-            port,
-            "/auth/standalone/totp/challenge",
-            {"login": login, "password": password},
-        )
+        status, challenge = self.post(port, "/auth/totp/enroll/challenge", {}, bearer=authenticated.access_token)
         if status != 200:
             raise RuntimeError(
                 f"TOTP enrollment challenge failed: {status}/{challenge}"
@@ -333,31 +330,16 @@ class E2ES13PasswordTotpVerifier(AuthnProtocolVerifier):
             if int(time.time()) % AuthenticatorAppTotpOracle.step_seconds > 2
             else current
         )
-        status, enrolled = self.post(
-            port,
-            "/auth/totp/verify",
-            {
-                "challengeId": challenge["challengeId"],
-                "code": AuthenticatorAppTotpOracle.code(secret, counter),
-            },
-        )
-        self.canonical_login(
-            status,
-            enrolled,
-            expected_amr=["pwd", "otp"],
-            expected_principal_id=principal_id,
-        )
-        replay_status, replay = self.post(
-            port,
-            "/auth/standalone/totp/verify",
-            {
-                "challengeId": challenge["challengeId"],
-                "code": AuthenticatorAppTotpOracle.code(secret, counter),
-            },
-        )
-        self.expect_error(replay_status, replay, 400, "invalid_request")
+        status, enrolled = self.post(port, "/auth/totp/enroll/verify", {
+            "challengeId": challenge["challengeId"], "code": AuthenticatorAppTotpOracle.code(secret, counter),
+        }, bearer=authenticated.access_token)
+        if status != 204: raise RuntimeError(f"TOTP enrollment failed: {status}")
+        replay_status, replay = self.post(port, "/auth/totp/enroll/verify", {
+            "challengeId": challenge["challengeId"], "code": AuthenticatorAppTotpOracle.code(secret, counter),
+        }, bearer=authenticated.access_token)
+        if replay_status not in (400, 401): raise RuntimeError("TOTP enrollment replay was accepted")
         row = self.postgres_scalar(
-            f"SELECT secret_data || '|' || jsonb_extract_path_text(credential_data::jsonb, 'lastCounter') FROM iam_standalone_credential WHERE kind='totp' AND identity_subject=(SELECT subject FROM iam_principal_identity WHERE principal_id='{self._sql(principal_id)}' AND provider='standalone');"
+            f"SELECT secret_data || '|' || jsonb_extract_path_text(credential_data::jsonb, 'lastCounter') FROM iam_credential WHERE kind='totp' AND principal_id='{self._sql(principal_id)}';"
         )
         encrypted, stored_counter = row.split("|", 1)
         if (
@@ -380,21 +362,21 @@ class E2ES13PasswordTotpVerifier(AuthnProtocolVerifier):
         principal_id: str,
     ) -> tuple[int, AuthenticatedLogin]:
         status, payload = self.post(
-            port, "/auth/standalone/login", {"login": login, "password": password}
+            port, "/auth/password/verify", {"login": login, "password": password}
         )
         self.expect_error(status, payload, 401, "authentication_failed")
         counter, code = AuthenticatorAppTotpOracle.next_code(secret, previous_counter)
         wrong_code = code[:-1] + str((int(code[-1]) + 1) % 10)
         status, payload = self.post(
             port,
-            "/auth/login",
+            "/auth/password/verify",
             {"login": login, "password": password, "totp": wrong_code},
         )
         self.expect_error(status, payload, 401, "authentication_failed")
         body = {"login": login, "password": password, "totp": code}
         with ThreadPoolExecutor(max_workers=2) as executor:
             responses = list(
-                executor.map(lambda _: self.post(port, "/auth/login", body), range(2))
+                executor.map(lambda _: self.post(port, "/auth/password/verify", body), range(2))
             )
         successes = [
             (status, payload) for status, payload in responses if status == 200
@@ -407,9 +389,10 @@ class E2ES13PasswordTotpVerifier(AuthnProtocolVerifier):
             successes[0][0],
             successes[0][1],
             expected_amr=["pwd", "otp"],
+            expected_acr="urn:authguard:acr:mfa",
             expected_principal_id=principal_id,
         )
-        status, replay = self.post(port, "/auth/login", body)
+        status, replay = self.post(port, "/auth/password/verify", body)
         self.expect_error(status, replay, 401, "authentication_failed")
         return (counter, authenticated)
 
@@ -417,17 +400,17 @@ class E2ES13PasswordTotpVerifier(AuthnProtocolVerifier):
         login = f"revoked-{unique}@example.net"
         status, payload = self.post(
             port,
-            "/auth/standalone/register",
+            "/auth/password/register",
             {"login": login, "password": password, "displayName": "Revoked credential"},
         )
         self.canonical_login(status, payload, expected_amr=["pwd"])
         changed = self.postgres_scalar(
-            f"WITH changed AS (UPDATE iam_standalone_credential SET revoked_at=CURRENT_TIMESTAMP WHERE kind='password' AND credential_key='{self._sql(login)}' RETURNING 1) SELECT COUNT(*) FROM changed;"
+            f"WITH changed AS (UPDATE iam_credential SET revoked_at=CURRENT_TIMESTAMP WHERE kind='password' AND credential_key='{self._sql(login)}' RETURNING 1) SELECT COUNT(*) FROM changed;"
         )
         if changed != "1":
             raise RuntimeError("password revocation scenario data update failed")
         status, payload = self.post(
-            port, "/auth/login", {"login": login, "password": password}
+            port, "/auth/password/verify", {"login": login, "password": password}
         )
         self.expect_error(status, payload, 401, "authentication_failed")
 

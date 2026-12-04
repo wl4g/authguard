@@ -17,6 +17,11 @@ Management items (respect any requested subset), synchronize language/theme, and
 This is part of the default integration, not an optional snippet or a replacement for Hosted Login.
 If no React UI exists, report that fact and complete the applicable Chart work.
 
+For native user/workload authentication, also follow the OIDC section of
+[references/contract.md](references/contract.md): register UI and workload clients separately,
+use Authorization Code + S256 PKCE for users, and configure the existing four-language SDK's
+`AUTHGUARD__SDK__AUTHN__*` token provider for workload client credentials authenticated with `private_key_jwt`; register public JWKs and mount private keys only in business Pods.
+
 ## Workflow
 
 1. Read [references/contract.md](references/contract.md) completely before editing.

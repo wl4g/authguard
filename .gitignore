@@ -24,3 +24,4 @@ dist/
 *.db-wal
 
 use-cases/*/reports/
+.authguard-oidc-e2e-*/

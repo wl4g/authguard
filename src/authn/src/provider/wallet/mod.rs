@@ -15,7 +15,7 @@ use siwx_svm::Ed25519Verifier;
 use thiserror::Error;
 use time::OffsetDateTime;
 
-use self::bitcoin::{parse_network, BitcoinVerifier};
+use self::bitcoin::BitcoinVerifier;
 use self::caip::CaipAccount;
 use self::evm::{EvmVerification, EvmVerificationError};
 use crate::WalletAuthnProperties;
@@ -120,16 +120,18 @@ impl WalletProvider {
             &account.reference,
             &nonce,
         )
-        .map_err(protocol_error)?;
+        .map_err(WalletProvider::protocol_error)?;
         if !self.config.statement.is_empty() {
-            message = message.with_statement(&self.config.statement).map_err(protocol_error)?;
+            message = message
+                .with_statement(&self.config.statement)
+                .map_err(WalletProvider::protocol_error)?;
         }
         let expires_at = now + ttl;
         message = message
             .with_issued_at(now)
             .and_then(|message| message.with_expiration_time(expires_at))
             .and_then(|message| message.with_request_id(challenge_id))
-            .map_err(protocol_error)?;
+            .map_err(WalletProvider::protocol_error)?;
         let raw_message = match account.namespace.as_str() {
             "eip155" => EvmVerifier::format_message(&message),
             "solana" => Ed25519Verifier::format_message(&message),
@@ -164,7 +166,7 @@ impl WalletProvider {
         signature: &str,
         requested_method: WalletVerificationMethod,
     ) -> Result<AuthenticationResult, WalletProviderError> {
-        let signature = decode_signature(&challenge.namespace, signature)?;
+        let signature = WalletProvider::decode_signature(&challenge.namespace, signature)?;
         let max_age = time::Duration::seconds(
             i64::try_from(self.challenge_ttl.as_secs()).unwrap_or(i64::MAX),
         );
@@ -185,7 +187,7 @@ impl WalletProvider {
                 EvmVerification { contract_verifier }
                     .verify(&challenge.raw_message, &signature, &opts, requested_method)
                     .await
-                    .map_err(evm_error)
+                    .map_err(WalletProvider::evm_error)
             }
             "solana" => {
                 if requested_method != WalletVerificationMethod::Auto {
@@ -194,7 +196,7 @@ impl WalletProvider {
                 authenticate(&Ed25519Verifier::new(), &challenge.raw_message, &signature, &opts)
                     .await
                     .map(|_| "solana")
-                    .map_err(verification_error)
+                    .map_err(WalletProvider::verification_error)
             }
             "bip122" => {
                 if requested_method != WalletVerificationMethod::Auto {
@@ -205,7 +207,7 @@ impl WalletProvider {
                     .chains
                     .bip122
                     .get(&challenge.reference)
-                    .and_then(|chain| parse_network(&chain.network))
+                    .and_then(|chain| BitcoinVerifier::parse_network(&chain.network))
                     .ok_or(WalletProviderError::ChainNotConfigured)?;
                 authenticate(
                     &BitcoinVerifier::new(network),
@@ -215,7 +217,7 @@ impl WalletProvider {
                 )
                 .await
                 .map(|_| "bitcoin")
-                .map_err(verification_error)
+                .map_err(WalletProvider::verification_error)
             }
             _ => return Err(WalletProviderError::UnsupportedNamespace),
         }?;
@@ -235,15 +237,18 @@ impl WalletProvider {
     fn validate_account(&self, account: &CaipAccount) -> Result<&'static str, WalletProviderError> {
         match account.namespace.as_str() {
             "eip155" if self.config.chains.eip155.contains_key(&account.reference) => {
-                siwx_evm::validate_address(&account.address).map_err(verification_error)?;
+                siwx_evm::validate_address(&account.address)
+                    .map_err(WalletProvider::verification_error)?;
                 Ok("hex")
             }
             "solana" if self.config.chains.solana.contains(&account.reference) => {
-                siwx_svm::validate_address(&account.address).map_err(verification_error)?;
+                siwx_svm::validate_address(&account.address)
+                    .map_err(WalletProvider::verification_error)?;
                 Ok("base58")
             }
             "bip122" if self.config.chains.bip122.contains_key(&account.reference) => {
-                BitcoinVerifier::validate_address(&account.address).map_err(verification_error)?;
+                BitcoinVerifier::validate_address(&account.address)
+                    .map_err(WalletProvider::verification_error)?;
                 Ok("bip322")
             }
             "eip155" | "solana" | "bip122" => Err(WalletProviderError::ChainNotConfigured),
@@ -271,44 +276,46 @@ impl WalletProvider {
     }
 }
 
-fn decode_signature(namespace: &str, signature: &str) -> Result<Vec<u8>, WalletProviderError> {
-    if signature.len() > 262_144 {
-        return Err(WalletProviderError::SignatureTooLarge);
-    }
-    match namespace {
-        "eip155" => hex::decode(signature.strip_prefix("0x").unwrap_or(signature))
-            .map_err(|_| WalletProviderError::InvalidSignatureEncoding),
-        "solana" => bs58::decode(signature)
-            .into_vec()
-            .map_err(|_| WalletProviderError::InvalidSignatureEncoding),
-        "bip122" => Ok(signature.as_bytes().to_vec()),
-        _ => Err(WalletProviderError::UnsupportedNamespace),
-    }
-}
-
-fn protocol_error(error: siwx::SiwxError) -> WalletProviderError {
-    tracing::warn!(%error, "SIWX wallet challenge rejected");
-    drop(error);
-    WalletProviderError::InvalidAccount
-}
-
-fn verification_error(error: siwx::SiwxError) -> WalletProviderError {
-    let backend = matches!(&error, siwx::SiwxError::Backend { .. });
-    tracing::warn!(%error, "SIWX wallet proof rejected");
-    drop(error);
-    if backend {
-        WalletProviderError::Backend
-    } else {
-        WalletProviderError::Verification
-    }
-}
-
-fn evm_error(error: EvmVerificationError) -> WalletProviderError {
-    match error {
-        EvmVerificationError::ContractVerificationNotConfigured => {
-            WalletProviderError::ContractVerificationNotConfigured
+impl WalletProvider {
+    fn decode_signature(namespace: &str, signature: &str) -> Result<Vec<u8>, WalletProviderError> {
+        if signature.len() > 262_144 {
+            return Err(WalletProviderError::SignatureTooLarge);
         }
-        EvmVerificationError::MethodMismatch => WalletProviderError::VerificationMethodMismatch,
-        EvmVerificationError::Verification(error) => verification_error(error),
+        match namespace {
+            "eip155" => hex::decode(signature.strip_prefix("0x").unwrap_or(signature))
+                .map_err(|_| WalletProviderError::InvalidSignatureEncoding),
+            "solana" => bs58::decode(signature)
+                .into_vec()
+                .map_err(|_| WalletProviderError::InvalidSignatureEncoding),
+            "bip122" => Ok(signature.as_bytes().to_vec()),
+            _ => Err(WalletProviderError::UnsupportedNamespace),
+        }
+    }
+
+    fn protocol_error(error: siwx::SiwxError) -> WalletProviderError {
+        tracing::warn!(%error, "SIWX wallet challenge rejected");
+        drop(error);
+        WalletProviderError::InvalidAccount
+    }
+
+    fn verification_error(error: siwx::SiwxError) -> WalletProviderError {
+        let backend = matches!(&error, siwx::SiwxError::Backend { .. });
+        tracing::warn!(%error, "SIWX wallet proof rejected");
+        drop(error);
+        if backend {
+            WalletProviderError::Backend
+        } else {
+            WalletProviderError::Verification
+        }
+    }
+
+    fn evm_error(error: EvmVerificationError) -> WalletProviderError {
+        match error {
+            EvmVerificationError::ContractVerificationNotConfigured => {
+                WalletProviderError::ContractVerificationNotConfigured
+            }
+            EvmVerificationError::MethodMismatch => WalletProviderError::VerificationMethodMismatch,
+            EvmVerificationError::Verification(error) => WalletProvider::verification_error(error),
+        }
     }
 }

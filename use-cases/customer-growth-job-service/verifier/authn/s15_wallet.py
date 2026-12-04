@@ -606,7 +606,7 @@ class E2ES15WalletVerifier(AuthnProtocolVerifier):
             )
         if (
             self.postgres_scalar(
-                "SELECT COUNT(*) FROM iam_standalone_credential c JOIN iam_principal_identity i ON (i.provider,i.issuer,i.subject)=(c.identity_provider,c.identity_issuer,c.identity_subject) WHERE i.provider='wallet';"
+                "SELECT COUNT(*) FROM iam_credential c JOIN iam_principal_identity i ON (i.provider,i.issuer,i.subject)=(c.identity_provider,c.identity_issuer,c.identity_subject) WHERE i.provider='wallet';"
             )
             != "0"
         ):

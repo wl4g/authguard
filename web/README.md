@@ -12,6 +12,7 @@ npm run dev
 Production routes are deliberately narrow:
 
 - `GET /auth/login` — Hosted Login SPA entry;
+- `GET /auth/oidc/callback` — native OIDC public-client callback (route to Web before AuthN);
 - `GET /auth/account/security` — authenticated credential enrollment;
 - `GET /auth/assets/*` — Vite assets and configured branding images;
 - `/.well-known/*`, `POST /auth/*` — AuthN, routed by Envoy;
@@ -114,3 +115,7 @@ The complete host integration workflow and typed starter are maintained in
 [the integrator skill](../.agents/skills/authguard-chart-integrator/references/federation.md).
 
 Locale codes: `en_US`, `zh_CN`, `zh_TW`, `ja_JP`, `ko_KR`, `de_DE`, `fr_FR`. All catalogs have the same typed keys. The compact switch displays `EN / 中 / 繁 / 日語 / 한글 / DE / FR`; an explicit saved preference takes precedence over the browser locale.
+
+Native user Authorization Code + PKCE login is opt-in through the resolved Application
+and `authn.oidc` client registration. Standalone and MF modes remain supported. See the
+[native OIDC protocol and deployment guide](../docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#native-oidc).

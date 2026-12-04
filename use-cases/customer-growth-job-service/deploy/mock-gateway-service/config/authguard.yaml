@@ -1,4 +1,23 @@
 authn:
+  oidc:
+    enabled: true
+    clients:
+      customer-growth:
+        grantTypes: [authorization_code]
+        tokenEndpointAuthMethod: none
+        redirectUris: [http://localhost:8082/auth/oidc/callback]
+        scopes: [openid, profile, api]
+        browserSession: true
+      browser:
+        grantTypes: [client_credentials]
+        tokenEndpointAuthMethod: private_key_jwt
+        principalId: 01a23497-772c-7dd0-a2a5-12f6db3daf22
+        audience: customer-growth-job-service
+        scopes: [api]
+        claims: {tenant_id: example-corp, env: prod, component: customer-growth-worker}
+        jwks:
+          keys:
+            - {kty: RSA, kid: primary, alg: RS256, n: "yF00cXD13CSBMW46xjiCvq4sDfpJN9oPno1f9CWXngfbuwqfINETlZlu650QyT2xt3nXyrg9_4GWRLuevP48PezjN9kObl5ZWvLwwAIbQVCYxqZ0LjISbLSF6y83_NCAVfMq6ZrNkOifTTDh-rT6nkrnPmFJN5Y7eWETfKwWH9IMnpwj8DXK8F-rDZ7B7sb-j9CS8wgY6E9gh3HJBUuCeTKfG7lR4Zu7TEy9rTeJ39h98kkTx_RkB-8GlcquUoaDs3PKX0L56KQvT5otLljC1X4Q1sITBjvyCjkqr0JVfLnssOnSnYL5qdbRP1IS1WV6PxeTr5ptW7XPpLzvZOi-0w", e: "AQAB"}
   applications:
     customer-growth:
       hosts: [${AUTHN_BROWSER_HOST}, ${CUSTOMER_GROWTH_HOST}]
@@ -9,18 +28,28 @@ authn:
         stylesheet: /auth/assets/themes/custom/customer-growth.css
       returnUris:
         - 'https://${AUTHN_BROWSER_HOST}/**'
+        - 'https://${AUTHN_BROWSER_HOST}:8082/**'
         - 'https://${CUSTOMER_GROWTH_HOST}/**'
     customer-growth-default:
       hosts: [${CUSTOMER_GROWTH_FALLBACK_HOST}]
       displayName: Customer Growth
       returnUris: ['https://${CUSTOMER_GROWTH_FALLBACK_HOST}/**']
   providers:
+    e2e-authguard-saml:
+      type: saml
+      issuer: ${KEYCLOAK_URL}/realms/example-corp
+      entityId: urn:authguard:customer-growth:saml
+      metadataUrl: ${KEYCLOAK_URL}/realms/example-corp/protocol/saml/descriptor
+      callbackUrl: http://${AUTHN_BROWSER_HOST}:8082/auth/federation/saml/e2e-authguard-saml/callback
+      privateKeyB64: "${AUTHGUARD__AUTHN__PROVIDERS__E2E_AUTHGUARD_SAML__PRIVATE_KEY_B64}"
+      certificateB64: "${AUTHGUARD__AUTHN__PROVIDERS__E2E_AUTHGUARD_SAML__CERTIFICATE_B64}"
+      allowInsecureHttp: true
     github:
       type: oauth2
       issuer: https://github.com
       clientId: e2e-authguard-github-client
       clientSecret: "${AUTHGUARD__AUTHN__PROVIDERS__GITHUB__CLIENT_SECRET}"
-      callbackUrl: http://${AUTHN_BROWSER_HOST}:8082/auth/oauth2/github/callback
+      callbackUrl: http://${AUTHN_BROWSER_HOST}:8082/auth/federation/oauth2/github/callback
       authorization:
         endpoint: '$MOCK_IDP_URL/github/login/oauth/authorize'
         scopes: [read:user, user:email]
@@ -39,7 +68,7 @@ authn:
       issuer: https://accounts.google.com
       clientId: e2e-authguard-google-client
       clientSecret: "${AUTHGUARD__AUTHN__PROVIDERS__GOOGLE__CLIENT_SECRET}"
-      callbackUrl: http://${AUTHN_BROWSER_HOST}:8082/auth/oauth2/google/callback
+      callbackUrl: http://${AUTHN_BROWSER_HOST}:8082/auth/federation/oauth2/google/callback
       authorization:
         endpoint: '$MOCK_IDP_URL/google/o/oauth2/v2/auth'
         scopes: [profile, email]
@@ -56,7 +85,7 @@ authn:
       issuer: '$KEYCLOAK_URL/realms/example-corp'
       clientId: e2e-authguard-principal-discovery
       clientSecret: "${AUTHGUARD__AUTHN__PROVIDERS__E2E_AUTHGUARD_KEYCLOAK__CLIENT_SECRET}"
-      callbackUrl: http://${AUTHN_BROWSER_HOST}:8082/auth/oauth2/e2e-authguard-keycloak/callback
+      callbackUrl: http://${AUTHN_BROWSER_HOST}:8082/auth/federation/oidc/e2e-authguard-keycloak/callback
       scopes: [openid, profile, email]
       userinfo: true
       tokenIntrospection:
@@ -74,7 +103,7 @@ authn:
       issuer: https://open.weixin.qq.com
       clientId: e2e-authguard-wechat-app
       clientSecret: "${AUTHGUARD__AUTHN__PROVIDERS__WECHAT__CLIENT_SECRET}"
-      callbackUrl: http://${AUTHN_BROWSER_HOST}:8082/auth/oauth2/wechat/callback
+      callbackUrl: http://${AUTHN_BROWSER_HOST}:8082/auth/federation/oauth2/wechat/callback
       authorization:
         endpoint: '$MOCK_IDP_URL/wechat/connect/qrconnect'
         scopes: [snsapi_login]
@@ -95,7 +124,7 @@ authn:
       issuer: https://graph.qq.com
       clientId: e2e-authguard-qq-app
       clientSecret: "${AUTHGUARD__AUTHN__PROVIDERS__QQ__CLIENT_SECRET}"
-      callbackUrl: http://${AUTHN_BROWSER_HOST}:8082/auth/oauth2/qq/callback
+      callbackUrl: http://${AUTHN_BROWSER_HOST}:8082/auth/federation/oauth2/qq/callback
       authorization:
         endpoint: '$MOCK_IDP_URL/qq/oauth2.0/authorize'
         scopes: [get_user_info, get_vip_info]
@@ -113,18 +142,18 @@ authn:
       identity:
         endpoint: '$MOCK_IDP_URL/qq/oauth2.0/me?fmt=json'
         subject: $.openid
+  totp:
+    credentialEncryptionKey: "${AUTHGUARD__AUTHN__TOTP__CREDENTIAL_ENCRYPTION_KEY}"
+    enabled: true
+    issuer: AuthGuard E2E
+    digits: 6
+    stepSeconds: 30
+    skew: 1
   standalone:
     enabled: true
     issuer: urn:authguard:e2e:standalone
-    credentialEncryptionKey: "${AUTHGUARD__AUTHN__STANDALONE__CREDENTIAL_ENCRYPTION_KEY}"
     password:
       minLength: 12
-    totp:
-      enabled: true
-      issuer: AuthGuard E2E
-      digits: 6
-      stepSeconds: 30
-      skew: 1
     webauthn:
       enabled: true
       rpId: '${AUTHN_BROWSER_HOST}'
@@ -160,6 +189,7 @@ authn:
     ttl: 5m
     privateKeyB64: "${AUTHGUARD__AUTHN__TOKEN__PRIVATE_KEY_B64}"
 server:
+  authn_port: 8082
   service_name: authguard-authz
   host: 0.0.0.0
   port: 8080
@@ -167,7 +197,7 @@ server:
   shutdown_timeout: 15s
   request:
     max_message_bytes: 1048576
-    timeout: 5s
+    timeout: 30s
   response:
     max_message_bytes: 1048576
   performance:
@@ -188,7 +218,7 @@ mgmt:
     enabled: true
     endpoint: '$JAEGER_URL'
     protocol: grpc
-    timeout: 5s
+    timeout: 30s
     sample_rate: 1.0
 logging:
   mode: JSON

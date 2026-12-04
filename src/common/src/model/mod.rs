@@ -14,10 +14,7 @@ pub use crate::utils::{
     UrnError, UrnPattern, ACCESS_CONTEXT_HEADER, ACCESS_CONTEXT_SIGNING_KEY_ENV,
     ACCESS_CONTEXT_VERSION, SCOPE_TOKEN_HEADER,
 };
-pub use credential::{
-    CredentialModelError, IamStandaloneCredential, StandaloneCredentialIdentity,
-    StandaloneCredentialKind,
-};
+pub use credential::{CredentialIdentity, CredentialKind, CredentialModelError, IamCredential};
 pub use identity::{
     gateway_token, AuthenticatedPrincipalContext, AuthenticationResult, ExternalIdentity,
     ExternalIdentityKey, IdentityError, IdentityModelError,

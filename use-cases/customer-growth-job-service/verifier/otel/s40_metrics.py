@@ -1,5 +1,5 @@
 from __future__ import annotations
-from urllib import error, request
+from urllib import parse, request
 from util.constant import E2EOtherDefinitions
 import json
 import re
@@ -275,31 +275,25 @@ class E2ES40MetricsVerifier(BaseVerifier):
             labels,
         )
 
-        class NoRedirect(request.HTTPRedirectHandler):
-            def redirect_request(self, req, fp, code, msg, headers, newurl):
-                return None
-
-        opener = request.build_opener(NoRedirect)
-        with self._forward_service(self.authguard_authn_service, 8082) as port:
+        with self._forward_service(self._envoy_proxy_service(), 8082) as port:
             for _ in range(count):
                 outgoing = request.Request(
-                    f"http://127.0.0.1:{port}/auth/oauth2/github/authorize?return_uri=%2Fcustomer-growth%2Fjobs",
+                    f"http://127.0.0.1:{port}/auth/federation/oauth2/github/connect",
                     headers={"Host": E2EOtherDefinitions.AUTHN_HOST},
                 )
-                try:
-                    opener.open(outgoing, timeout=15)
-                except error.HTTPError as response:
-                    if response.code not in (302, 303, 307, 308):
-                        raise
-                    if not response.headers.get("Location"):
-                        raise RuntimeError(
-                            "controlled OAuth authorization returned no redirect"
-                        )
-                    response.close()
-                else:
-                    raise RuntimeError(
-                        "controlled OAuth authorization did not redirect"
+                with request.urlopen(outgoing, timeout=15) as response:
+                    self._expect_status(
+                        "controlled OAuth connect request", response.status, 200
                     )
+                    uri = parse.urlsplit(
+                        json.loads(response.read())["authorizationUri"]
+                    )
+                    if uri.scheme not in ("http", "https") or not parse.parse_qs(
+                        uri.query
+                    ).get("state"):
+                        raise RuntimeError(
+                            "controlled OAuth connect returned no bound authorization URI"
+                        )
         after = self.metric_sum(
             self._scrape_metrics(self.authguard_authn_service),
             "authguard_authn_flows_total",

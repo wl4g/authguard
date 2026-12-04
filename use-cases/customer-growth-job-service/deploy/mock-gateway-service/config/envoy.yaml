@@ -14,7 +14,6 @@ static_resources:
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: customer_growth_edge
-                strip_any_host_port: true
                 tracing:
                   provider:
                     name: envoy.tracers.opentelemetry
@@ -27,6 +26,7 @@ static_resources:
                       # identical to Envoy Gateway's Kubernetes configuration.
                       service_name: envoygateway
                 route_config:
+                  ignore_port_in_host_matching: true
                   name: customer_growth_routes
                   virtual_hosts:
                     - name: authguard_public
@@ -52,6 +52,13 @@ static_resources:
                               disabled: true
                         - match:
                             path: /auth/login
+                            headers:
+                              - name: ":method"
+                                string_match: { exact: GET }
+                          route: { cluster: web }
+                          typed_per_filter_config: *public_filters
+                        - match:
+                            path: /auth/oidc/callback
                             headers:
                               - name: ":method"
                                 string_match: { exact: GET }
@@ -107,14 +114,14 @@ static_resources:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
                       providers:
                         authguard_authn:
-                          issuer: urn:authguard:e2e:authn
+                          issuer: http://localhost:8082
                           audiences: [customer-growth-job-service]
                           from_headers: [{ name: authorization, value_prefix: "Bearer " }]
                           from_cookies: [authguard_token]
                           forward: true
                           remote_jwks:
                             http_uri:
-                              uri: http://authn:8082/.well-known/jwks.json
+                              uri: http://authn:8082/auth/oidc/jwks
                               cluster: authn_http
                               timeout: 2s
                             cache_duration: 300s

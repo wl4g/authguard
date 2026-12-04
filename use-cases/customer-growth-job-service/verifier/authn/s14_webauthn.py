@@ -211,7 +211,7 @@ class E2ES14WebauthnVerifier(AuthnProtocolVerifier):
         )
         status, challenge = self.post(
             port,
-            "/auth/standalone/webauthn/register/challenge",
+            "/auth/webauthn/register/challenge",
             {
                 "login": scenario_data.login,
                 "password": scenario_data.password,
@@ -259,7 +259,7 @@ class E2ES14WebauthnVerifier(AuthnProtocolVerifier):
         )
         self.expect_error(replay_status, replay, 400, "invalid_request")
         row = self.postgres_scalar(
-            f"SELECT kind || '|' || credential_key || '|' || COALESCE(secret_data, '<null>') || '|' || jsonb_extract_path_text(credential_data::jsonb, 'cred', 'counter') FROM iam_standalone_credential WHERE kind='webauthn' AND credential_key='{authenticator.credential_key}';"
+            f"SELECT kind || '|' || credential_key || '|' || COALESCE(secret_data, '<null>') || '|' || jsonb_extract_path_text(credential_data::jsonb, 'cred', 'counter') FROM iam_credential WHERE kind='webauthn' AND credential_key='{authenticator.credential_key}';"
         )
         if row != f"webauthn|{authenticator.credential_key}|<null>|0":
             raise RuntimeError(f"WebAuthn credential persistence is invalid: {row}")
@@ -285,7 +285,7 @@ class E2ES14WebauthnVerifier(AuthnProtocolVerifier):
         authenticator.counter += 1
         status, payload = self.post(
             port,
-            "/auth/standalone/webauthn/authenticate/verify",
+            "/auth/webauthn/authenticate/verify",
             {
                 "challengeId": challenge["challengeId"],
                 "credential": authenticator.assertion(
@@ -384,7 +384,7 @@ class E2ES14WebauthnVerifier(AuthnProtocolVerifier):
         authenticator: VirtualWebAuthnAuthenticator,
     ) -> None:
         changed = self.postgres_scalar(
-            f"WITH changed AS (UPDATE iam_standalone_credential SET revoked_at=CURRENT_TIMESTAMP WHERE kind='webauthn' AND credential_key='{authenticator.credential_key}' RETURNING 1) SELECT COUNT(*) FROM changed;"
+            f"WITH changed AS (UPDATE iam_credential SET revoked_at=CURRENT_TIMESTAMP WHERE kind='webauthn' AND credential_key='{authenticator.credential_key}' RETURNING 1) SELECT COUNT(*) FROM changed;"
         )
         if changed != "1":
             raise RuntimeError(
@@ -416,7 +416,7 @@ class E2ES14WebauthnVerifier(AuthnProtocolVerifier):
         self.expect_error(status, payload, 401, "authentication_failed")
         if (
             self.postgres_scalar(
-                "SELECT COUNT(*) FROM iam_standalone_credential WHERE kind NOT IN ('password','totp','webauthn');"
+                "SELECT COUNT(*) FROM iam_credential WHERE kind NOT IN ('password','totp','webauthn');"
             )
             != "0"
         ):
@@ -426,7 +426,7 @@ class E2ES14WebauthnVerifier(AuthnProtocolVerifier):
 
     def _stored_counter(self, authenticator: VirtualWebAuthnAuthenticator) -> int:
         value = self.postgres_scalar(
-            f"SELECT jsonb_extract_path_text(credential_data::jsonb, 'cred', 'counter') FROM iam_standalone_credential WHERE kind='webauthn' AND credential_key='{authenticator.credential_key}';"
+            f"SELECT jsonb_extract_path_text(credential_data::jsonb, 'cred', 'counter') FROM iam_credential WHERE kind='webauthn' AND credential_key='{authenticator.credential_key}';"
         )
         return int(value)
 

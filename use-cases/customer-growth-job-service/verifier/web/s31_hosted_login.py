@@ -1,4 +1,5 @@
 """Web s31: hosted login branding, return targets, and browser token handoff."""
+
 from __future__ import annotations
 from verifier.authn.authn_protocol import AuthnProtocolVerifier
 from util.constant import E2EOtherDefinitions
@@ -47,7 +48,7 @@ class E2ES31HostedLoginVerifier(BaseVerifier):
                 self._api_contract,
             )
             self.step(
-                "HL-06: password response sets an HttpOnly Secure canonical-token cookie",
+                "HL-06: password response establishes only an HttpOnly Secure AS session",
                 self._cookie_handoff,
             )
             with sync_playwright() as playwright:
@@ -55,7 +56,9 @@ class E2ES31HostedLoginVerifier(BaseVerifier):
                     playwright, mock_host, gateway_port, mock_port
                 )
                 try:
-                    context = browser.new_context(locale="en-US")
+                    context = browser.new_context(
+                        locale="en-US", viewport={"width": 1920, "height": 1080}
+                    )
                     context.expose_function(
                         "authguardE2ESign", BrowserWallet.sign_personal_message
                     )
@@ -137,7 +140,7 @@ class E2ES31HostedLoginVerifier(BaseVerifier):
             )
             self._expect_status("Customer Growth capability metadata", status, 200)
             metadata = json.loads(body)
-            if metadata.get("application") != {
+            if metadata.get("bizApp") != {
                 "id": "customer-growth",
                 "displayName": "Customer Growth",
                 "logo": "/auth/assets/themes/custom/customer-growth.svg",
@@ -149,15 +152,20 @@ class E2ES31HostedLoginVerifier(BaseVerifier):
                 raise RuntimeError(
                     f"Customer Growth branding metadata mismatch: {metadata}"
                 )
-            methods = metadata.get("methods", {})
-            if not all(
-                (
-                    methods.get(method) is True
-                    for method in ("password", "totp", "webauthn", "wallet")
+            standalone = metadata["standalone"]
+            if (
+                not all(
+                    standalone[method]["enabled"]
+                    for method in ("password", "webauthn", "wallet")
                 )
+                or not standalone["password"]["totp"]["enabled"]
             ):
                 raise RuntimeError(
-                    f"Customer Growth metadata did not expose enabled AuthN methods: {methods}"
+                    f"Customer Growth metadata did not expose enabled leaf methods: {standalone}"
+                )
+            if metadata.get("version") != "2" or "methods" in metadata:
+                raise RuntimeError(
+                    "AuthN metadata must use the protocol hierarchy without legacy flags"
                 )
         status, body = self._http(
             self.gateway_port,
@@ -165,7 +173,7 @@ class E2ES31HostedLoginVerifier(BaseVerifier):
             "/.well-known/authn.json",
         )
         self._expect_status("fallback branding capability metadata", status, 200)
-        fallback_application = json.loads(body).get("application")
+        fallback_application = json.loads(body).get("bizApp")
         if fallback_application != {
             "id": "customer-growth-default",
             "displayName": "Customer Growth",
@@ -181,10 +189,7 @@ class E2ES31HostedLoginVerifier(BaseVerifier):
             headers={"X-Forwarded-Host": E2EOtherDefinitions.CUSTOMER_GROWTH_HOST},
         )
         self._expect_status("ignore untrusted forwarded host", status, 200)
-        if (
-            json.loads(body).get("application", {}).get("id")
-            != "customer-growth-default"
-        ):
+        if json.loads(body).get("bizApp", {}).get("id") != "customer-growth-default":
             raise RuntimeError(
                 "X-Forwarded-Host changed the trusted Application resolution"
             )
@@ -229,7 +234,7 @@ class E2ES31HostedLoginVerifier(BaseVerifier):
             status, body = self._http(
                 self.gateway_port,
                 E2EOtherDefinitions.CUSTOMER_GROWTH_HOST,
-                "/auth/standalone/login",
+                "/auth/password/verify",
                 method="POST",
                 json_body={
                     "login": "unused@example.net",
@@ -254,9 +259,11 @@ class E2ES31HostedLoginVerifier(BaseVerifier):
             raise RuntimeError(
                 f"return_to was not normalized to a same-origin path: {payload}"
             )
+        if "accessToken" in payload or "access_token" in payload:
+            raise RuntimeError("password ceremony bypassed the OIDC token endpoint")
         cookie = headers.get("Set-Cookie", "")
         for attribute in (
-            "authguard_token=",
+            "authguard_sso=",
             "HttpOnly",
             "Secure",
             "SameSite=Lax",
@@ -296,7 +303,9 @@ class E2ES31HostedLoginVerifier(BaseVerifier):
             expect(
                 page.get_by_role("heading", name="Sign in to Customer Growth")
             ).to_be_visible()
-            expect(page.locator(".authguard-visual-brand")).to_contain_text("Customer Growth")
+            expect(page.locator(".authguard-visual-brand")).to_contain_text(
+                "Customer Growth"
+            )
             expect(page.locator(".authguard-root")).to_have_attribute(
                 "data-application-theme", "customer-growth"
             )
@@ -332,7 +341,9 @@ class E2ES31HostedLoginVerifier(BaseVerifier):
                     page.get_by_role("heading", name="登录 Customer Growth")
                 ).to_be_visible()
                 page.get_by_test_id("theme-dark").click()
-                expect(page.locator(".authguard-root")).to_have_attribute("data-authguard-theme", "dark")
+                expect(page.locator(".authguard-root")).to_have_attribute(
+                    "data-authguard-theme", "dark"
+                )
                 dark_panel = page.evaluate(
                     "getComputedStyle(document.querySelector('.authguard-root')).getPropertyValue('--authguard-panel').trim()"
                 )
@@ -360,13 +371,18 @@ class E2ES31HostedLoginVerifier(BaseVerifier):
         expect(
             page.get_by_role("heading", name="Sign in to Customer Growth")
         ).to_be_visible()
-        expect(page.locator(".authguard-visual-brand")).to_contain_text("Customer Growth")
+        expect(page.locator(".authguard-visual-brand")).to_contain_text(
+            "Customer Growth"
+        )
         expect(page.locator(".authguard-visual-brand svg")).to_be_visible()
         if page.locator("#authguard-application-theme").count() != 0:
             raise RuntimeError(
                 "unconfigured Application unexpectedly loaded a custom stylesheet"
             )
-        if page.locator(".authguard-root").get_attribute("data-application-theme") is not None:
+        if (
+            page.locator(".authguard-root").get_attribute("data-application-theme")
+            is not None
+        ):
             raise RuntimeError(
                 "unconfigured Application retained an application theme marker"
             )
@@ -517,7 +533,11 @@ class E2ES31HostedLoginVerifier(BaseVerifier):
         with page.expect_response(
             lambda response: response.request.method == "POST"
             and response.url.endswith("/auth/logout")
-        ) as logout_response:
+        ) as logout_response, page.expect_request(
+            lambda outgoing: outgoing.is_navigation_request()
+            and outgoing.url
+            == f"http://{E2EOtherDefinitions.AUTHN_BROWSER_HOST}:8082/auth/login?return_to=%2Fworkflows%2Flogout-proof"
+        ):
             page.get_by_test_id("business-sign-out").click()
         if logout_response.value.status != 204:
             raise RuntimeError(
@@ -525,13 +545,16 @@ class E2ES31HostedLoginVerifier(BaseVerifier):
             )
         page.wait_for_url(
             re.compile(
-                f"^http://{re.escape(E2EOtherDefinitions.AUTHN_BROWSER_HOST)}:8082/auth/login\\?return_to=%2Fworkflows%2Flogout-proof$"
+                f"^http://{re.escape(E2EOtherDefinitions.AUTHN_BROWSER_HOST)}:8082/auth/login\\?return_to=.*interaction_id"
             ),
             timeout=20000,
         )
         expect(
             page.get_by_role("heading", name="Sign in to Customer Growth")
         ).to_be_visible()
+        expect(page.locator(".authguard-login-card")).to_have_attribute(
+            "aria-busy", "false"
+        )
         session_status = page.evaluate(
             "async () => (await fetch('/auth/session')).status"
         )
@@ -567,8 +590,23 @@ class E2ES31HostedLoginVerifier(BaseVerifier):
             f"http://{E2EOtherDefinitions.AUTHN_BROWSER_HOST}:8082/login",
             wait_until="domcontentloaded",
         )
-        expect(page.locator(".authguard-visual-brand")).to_contain_text("AuthGuard")
-        expect(page.locator(".authguard-visual-brand")).not_to_contain_text("Customer Growth")
+        page.wait_for_url(
+            re.compile(
+                f"^http://{re.escape(E2EOtherDefinitions.AUTHN_BROWSER_HOST)}:8082/auth/login\\?return_to=.*interaction_id"
+            ),
+            timeout=20000,
+        )
+        expect(page.locator(".authguard-login-card")).to_have_attribute(
+            "aria-busy", "false"
+        )
+        page.get_by_test_id("login-id").fill(self.login)
+        page.get_by_test_id("login-password").fill(self.password)
+        page.get_by_test_id("login-password-submit").click()
+        page.wait_for_url(
+            f"http://{E2EOtherDefinitions.AUTHN_BROWSER_HOST}:8082/", timeout=20000
+        )
+        expect(page.locator(".authguard-brand")).to_contain_text("AuthGuard")
+        expect(page.locator(".authguard-brand")).not_to_contain_text("Customer Growth")
         expect(page.locator(".authguard-root")).not_to_have_attribute(
             "data-application-theme", "customer-growth"
         )
@@ -579,7 +617,7 @@ class E2ES31HostedLoginVerifier(BaseVerifier):
         status, body = self._http(
             self.gateway_port,
             E2EOtherDefinitions.CUSTOMER_GROWTH_HOST,
-            "/auth/standalone/register",
+            "/auth/password/register",
             method="POST",
             json_body={
                 "login": self.login,
@@ -595,7 +633,7 @@ class E2ES31HostedLoginVerifier(BaseVerifier):
 
     def _login_response(self, return_to: str) -> tuple[int, dict, object]:
         outgoing = request.Request(
-            f"http://127.0.0.1:{self.gateway_port}/auth/standalone/login",
+            f"http://127.0.0.1:{self.gateway_port}/auth/password/verify",
             data=json.dumps(
                 {"login": self.login, "password": self.password, "returnTo": return_to}
             ).encode(),

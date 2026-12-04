@@ -2,6 +2,7 @@
 # supplied exclusively by deploy/docker/.env through the same AUTHGUARD__... keys
 # used by the Helm Secret payload.
 server:
+  authn_port: 8082
   service_name: authguard-authz
   host: 0.0.0.0
   port: 8080
@@ -30,13 +31,24 @@ mgmt:
 authn:
   challengeTtl: 5m
   providers: {}
-  applications: {}
+  applications:
+    authguard:
+      hosts: [localhost, 127.0.0.1]
+      returnUris: [https://localhost:8080/**, https://127.0.0.1:8080/**]
+  oidc:
+    enabled: false
+    clients:
+      authguard:
+        grantTypes: [authorization_code]
+        tokenEndpointAuthMethod: none
+        redirectUris: [http://localhost:8080/auth/oidc/callback]
+        scopes: [openid, profile, api]
+        browserSession: true
+  totp: { enabled: false, issuer: AuthGuard, digits: 6, stepSeconds: 30, skew: 1 , credentialEncryptionKey: "" }
   standalone:
     enabled: false
     issuer: authguard:standalone
-    credentialEncryptionKey: ""
     password: { minLength: 12 }
-    totp: { enabled: false, issuer: AuthGuard, digits: 6, stepSeconds: 30, skew: 1 }
     webauthn: { enabled: false, rpId: "", rpOrigin: "", rpName: AuthGuard }
   wallet:
     enabled: false
@@ -50,7 +62,7 @@ authn:
     authoritativeProviders: []
     allowLink: {}
   token:
-    issuer: authguard-authn
+    issuer: http://localhost:8080
     audience: authguard
     ttl: 5m
     privateKey: ""

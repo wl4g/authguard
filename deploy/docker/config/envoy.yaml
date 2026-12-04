@@ -33,6 +33,19 @@ static_resources:
                               "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
                               disabled: true
                         - match:
+                            path: /auth/oidc/callback
+                            headers:
+                              - name: ":method"
+                                string_match: { exact: GET }
+                          route: { cluster: web }
+                          typed_per_filter_config:
+                            envoy.filters.http.jwt_authn:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+                              disabled: true
+                            envoy.filters.http.ext_authz:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                              disabled: true
+                        - match:
                             path: /auth/account/security
                             headers:
                               - name: ":method"
@@ -91,7 +104,7 @@ static_resources:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
                       providers:
                         authguard_authn:
-                          issuer: authguard-authn
+                          issuer: http://localhost:8080
                           audiences: [authguard]
                           from_headers:
                             - name: authorization
@@ -100,7 +113,7 @@ static_resources:
                           forward: true
                           remote_jwks:
                             http_uri:
-                              uri: http://authn/.well-known/jwks.json
+                              uri: http://authn:8082/auth/oidc/jwks
                               cluster: authn_http
                               timeout: 2s
                             cache_duration: 300s

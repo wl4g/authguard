@@ -12,7 +12,9 @@ Envoy owns ingress and the edge PEP. AuthN verifies proofs, links identities, an
 canonical JWTs. AuthZ evaluates API/resource policy; business SDKs derive and enforce
 SQL/object constraints from its bounded scope.
 
-AuthN supports standalone and LDAP password login. JIT resolves or creates the local
+AuthN supports native `/auth/oidc/token`: USER Authorization Code + S256 PKCE and WORKLOAD
+client credentials, with [four-language SDK token providers](Authguard-AuthN-AuthZ-Whitepaper.md#native-oidc).
+Standalone and LDAP passwords share Principal-owned TOTP verification. JIT resolves or creates the local
 Principal/binding at verified login. Administrators can pull directory candidates and
 materialize them before login; subsequent SCIM updates maintain identity/group facts.
 See the [identity lifecycle](Authguard-AuthN-AuthZ-Whitepaper.md#identity-lifecycle) and

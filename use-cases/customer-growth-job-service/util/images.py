@@ -36,6 +36,7 @@ class E2EImagesDefinitions:
             "envoy_gateway": "registry.cn-shenzhen.aliyuncs.com/wl4g/envoyproxy_gateway:v1.9.0",
             "redis": "registry.cn-shenzhen.aliyuncs.com/wl4g-k8s/bitnami_redis-cluster:7.0.14",
             "keycloak": "registry.cn-shenzhen.aliyuncs.com/wl4g/keycloak:26.7.0",
+            "oidc_postgres": "registry.cn-shenzhen.aliyuncs.com/wl4g/postgres:18.3",
             "ldap": "registry.cn-shenzhen.aliyuncs.com/wl4g/glauth:v2.5.0",
             "jaeger": "registry.cn-shenzhen.aliyuncs.com/wl4g/jaegertracing_all-in-one:1.76.0",
             "postgres": "registry.cn-shenzhen.aliyuncs.com/wl4g/bitnami_postgresql:18.6",
@@ -56,6 +57,7 @@ class E2EImagesDefinitions:
             "envoy_gateway": "docker.io/envoyproxy/gateway:v1.9.0",
             "redis": "docker.io/bitnamilegacy/redis-cluster:7.0.14",
             "keycloak": "quay.io/keycloak/keycloak:26.7.0",
+            "oidc_postgres": "postgres:18.3",
             "ldap": "docker.io/glauth/glauth:v2.5.0",
             "jaeger": "docker.io/jaegertracing/all-in-one:1.76.0",
             # PostgreSQL 18.6, mirrored as the same patch version in Aliyun.
@@ -91,6 +93,7 @@ class E2EImagesDefinitions:
         "envoy_gateway": "AUTHGUARD_E2E_ENVOY_GATEWAY_IMAGE",
         "redis": "AUTHGUARD_E2E_REDIS_IMAGE",
         "keycloak": "AUTHGUARD_E2E_KEYCLOAK_IMAGE",
+        "oidc_postgres": "AUTHGUARD_E2E_OIDC_POSTGRES_IMAGE",
         "ldap": "AUTHGUARD_E2E_LDAP_IMAGE",
         "jaeger": "AUTHGUARD_E2E_JAEGER_IMAGE",
         "postgres": "AUTHGUARD_E2E_POSTGRES_IMAGE",
@@ -369,6 +372,7 @@ class E2EImagesDefinitions:
         ldap: str
         jaeger: str
         postgres: str
+        oidc_postgres: str
         anvil: str
         solana: str
         web_builder: str
@@ -411,6 +415,7 @@ class E2EImagesDefinitions:
                 self.ldap,
                 self.jaeger,
                 self.postgres,
+                self.oidc_postgres,
                 self.anvil,
                 self.solana,
             )

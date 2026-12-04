@@ -10,9 +10,9 @@ use authguard_authz::{
 };
 use serde_json::json;
 
-const USER_ID: &str = "principal-growth-analyst";
-const GROUP_ID: &str = "principal-growth-team";
-const WORKLOAD_ID: &str = "principal-growth-scheduler";
+const USER_ID: &str = "01a2347d-677a-7e62-9ccb-b2438593c4c2";
+const GROUP_ID: &str = "01a2347d-677c-738e-bf80-33d23594486a";
+const WORKLOAD_ID: &str = "01a2347d-677b-7b11-bc36-735c66861ccf";
 const ALLOWED_JOB: &str = "urn:iam:prod:customer-growth:global:example-corp:workspace/growth/project/acquisition/job/daily-acquisition-score";
 const DENIED_JOB: &str = "urn:iam:prod:customer-growth:global:example-corp:workspace/growth/project/acquisition/job/executive-audience-export";
 
@@ -60,12 +60,16 @@ where
     assert_eq!(refreshed.display_name, "Growth Analyst 42");
 
     let partner = principal(
-        "principal-partner-growth-analyst",
+        "01a23491-29cc-77aa-9eab-6c00005d9585",
         "Partner Growth Analyst",
         PrincipalKind::User,
     );
     repository.upsert(&partner).await.expect("project partner principal");
-    let principal_ids = vec![workload.id.clone(), "missing".to_string(), group.id.clone()];
+    let principal_ids = vec![
+        workload.id.clone(),
+        "01a2347d-6773-791e-b45a-82a641391a27".to_string(),
+        group.id.clone(),
+    ];
     let projected = repository
         .find_by_ids(&principal_ids)
         .await
@@ -90,12 +94,12 @@ where
     let runtime = PolicyRuntime::new(loaded.clone()).expect("compile persisted policy");
     let allowed = runtime.authorize(&request(ALLOWED_JOB, USER_ID, &[GROUP_ID], "read"));
     assert!(allowed.allowed);
-    assert_eq!(allowed.role_binding_id.as_deref(), Some("02-growth-team-reader"));
+    assert_eq!(allowed.role_binding_id.as_deref(), Some("01a2347d-675d-7db2-a8f6-f7133b027daf"));
 
     let denied = runtime.authorize(&request(DENIED_JOB, USER_ID, &[GROUP_ID], "read"));
     assert!(!denied.allowed);
     assert_eq!(denied.reason, "explicit deny");
-    assert_eq!(denied.role_binding_id.as_deref(), Some("01-sensitive-export-deny"));
+    assert_eq!(denied.role_binding_id.as_deref(), Some("01a2347d-675c-71c7-ac57-e27ce069e9eb"));
 
     let execution = runtime.authorize(&AuthorizationRequest {
         context: EvaluationContext {
@@ -107,14 +111,19 @@ where
         ..request(ALLOWED_JOB, WORKLOAD_ID, &[], "run")
     });
     assert!(execution.allowed);
-    assert_eq!(execution.role_binding_id.as_deref(), Some("03-growth-scheduler-runner"));
+    assert_eq!(execution.role_binding_id.as_deref(), Some("01a2347d-675e-7d73-a5f9-27155bc2e45d"));
+
+    let mut missing_action = expected.clone();
+    missing_action.roles[0].action_ids.push("missing.action".to_string());
+    assert!(repository.replace(&missing_action).await.is_err());
+    assert_eq!(repository.load().await.unwrap().roles, expected.roles);
 
     let mut invalid = expected.clone();
     invalid.revision = 2;
     invalid.role_bindings.push(IamRoleBindingInfo {
-        id: "04-unknown-principal".to_string(),
-        principal_id: "principal-not-projected".to_string(),
-        role_id: "customer-growth-reader".to_string(),
+        id: "01a2347d-675f-729c-9409-79456b645598".to_string(),
+        principal_id: "01a2347d-677e-7719-984f-4f81c951df0c".to_string(),
+        role_id: "01a2347d-676e-7516-a62d-40e712239e86".to_string(),
         effect: Effect::Allow,
         resource_urn: ALLOWED_JOB.to_string(),
         conditions: AuthorizationConditionSpec::default(),
@@ -190,13 +199,13 @@ fn policy() -> IamPolicyInfo {
         ],
         roles: vec![
             IamRoleInfo {
-                id: "customer-growth-reader".to_string(),
+                id: "01a2347d-676e-7516-a62d-40e712239e86".to_string(),
                 name: "Customer Growth Reader".to_string(),
                 description: String::new(),
                 action_ids: vec!["customer-growth.job.read".to_string()],
             },
             IamRoleInfo {
-                id: "customer-growth-runner".to_string(),
+                id: "01a2347d-676f-7fdd-8087-2c2b0ae39d9f".to_string(),
                 name: "Customer Growth Runner".to_string(),
                 description: String::new(),
                 action_ids: vec!["customer-growth.job.read".to_string(), "customer-growth.job.run".to_string()],
@@ -204,25 +213,25 @@ fn policy() -> IamPolicyInfo {
         ],
         role_bindings: vec![
             IamRoleBindingInfo {
-                id: "01-sensitive-export-deny".to_string(),
+                id: "01a2347d-675c-71c7-ac57-e27ce069e9eb".to_string(),
                 principal_id: USER_ID.to_string(),
-                role_id: "customer-growth-reader".to_string(),
+                role_id: "01a2347d-676e-7516-a62d-40e712239e86".to_string(),
                 effect: Effect::Deny,
                 resource_urn: DENIED_JOB.to_string(),
                 conditions: AuthorizationConditionSpec::default(),
             },
             IamRoleBindingInfo {
-                id: "02-growth-team-reader".to_string(),
+                id: "01a2347d-675d-7db2-a8f6-f7133b027daf".to_string(),
                 principal_id: GROUP_ID.to_string(),
-                role_id: "customer-growth-reader".to_string(),
+                role_id: "01a2347d-676e-7516-a62d-40e712239e86".to_string(),
                 effect: Effect::Allow,
                 resource_urn: "urn:iam:prod:customer-growth:global:example-corp:workspace/growth/project/acquisition/job/*".to_string(),
                 conditions: AuthorizationConditionSpec::default(),
             },
             IamRoleBindingInfo {
-                id: "03-growth-scheduler-runner".to_string(),
+                id: "01a2347d-675e-7d73-a5f9-27155bc2e45d".to_string(),
                 principal_id: WORKLOAD_ID.to_string(),
-                role_id: "customer-growth-runner".to_string(),
+                role_id: "01a2347d-676f-7fdd-8087-2c2b0ae39d9f".to_string(),
                 effect: Effect::Allow,
                 resource_urn: ALLOWED_JOB.to_string(),
                 conditions: AuthorizationConditionSpec {

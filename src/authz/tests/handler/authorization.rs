@@ -65,9 +65,9 @@ fn malformed_grpc_traceparent_does_not_downgrade_to_http_attributes() {
 #[test]
 fn resign_token_claims_mark_authguard_origin_and_keep_scalar_claims() {
     let identity = AuthenticatedPrincipalContext {
-        principal_id: "principal-1".to_string(),
+        principal_id: "01a2347d-6776-71a4-b522-042cb0ca3ead".to_string(),
         kind: crate::model::PrincipalKind::User,
-        stable_group_ids: vec!["principal-group-7".to_string()],
+        stable_group_ids: vec!["01a2347d-6779-7e35-b54d-0e6806cd4fa6".to_string()],
         trusted_claims: std::collections::HashMap::from([
             ("tenant_id".to_string(), "mycompany".to_string()),
             ("mfa".to_string(), "true".to_string()),
@@ -77,16 +77,19 @@ fn resign_token_claims_mark_authguard_origin_and_keep_scalar_claims() {
     };
     let claims = DefaultAuthorizationHandler::resign_token_claims(
         &identity,
-        "principal-1",
+        "01a2347d-6776-71a4-b522-042cb0ca3ead",
         1_700_000_000,
         std::time::Duration::from_secs(30),
     );
 
     assert_eq!(claims["iss"], "authguard-authz");
-    assert_eq!(claims["sub"], "principal-1");
-    assert_eq!(claims["principal_id"], "principal-1");
+    assert_eq!(claims["sub"], "01a2347d-6776-71a4-b522-042cb0ca3ead");
+    assert_eq!(claims["principal_id"], "01a2347d-6776-71a4-b522-042cb0ca3ead");
     assert_eq!(claims["principal_kind"], "USER");
-    assert_eq!(claims["authguard_group_ids"], serde_json::json!(["principal-group-7"]));
+    assert_eq!(
+        claims["authguard_group_ids"],
+        serde_json::json!(["01a2347d-6779-7e35-b54d-0e6806cd4fa6"])
+    );
     assert_eq!(claims["authguardOrigin"], serde_json::json!(true));
     assert_eq!(claims["iat"], serde_json::json!(1_700_000_000));
     assert_eq!(claims["exp"], serde_json::json!(1_700_000_030));

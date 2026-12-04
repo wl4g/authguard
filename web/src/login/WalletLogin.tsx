@@ -3,7 +3,7 @@ import { WalletCards } from 'lucide-react'
 import { getAddress, stringToHex } from 'viem'
 import { useChainId, useSignMessage } from 'wagmi'
 import { useState } from 'react'
-import { authn, type AuthMetadata, type LoginResponse } from '../core/api'
+import { authn, type AuthnMetadata, type CeremonyResponse } from '../core/api'
 import { useI18n } from '../shared/i18n'
 import { walletConfigured } from './Web3Provider'
 
@@ -12,7 +12,7 @@ type Challenge = { challengeId: string; accountId: string; message: string; expi
 type InjectedWallet = { request: (request: { method: string; params?: unknown[] }) => Promise<unknown> }
 const ERC6492_MAGIC_SUFFIX = '6492'.repeat(16)
 
-export function WalletLogin({ metadata, returnTo, onAuthenticated }: { metadata: AuthMetadata; returnTo: string; onAuthenticated: (result: LoginResponse) => void }) {
+export function WalletLogin({ metadata, returnTo, onAuthenticated }: { metadata: AuthnMetadata; returnTo: string; onAuthenticated: (result: CeremonyResponse) => void }) {
   const { t } = useI18n()
   const { open } = useAppKit()
   const { address, isConnected, allAccounts, embeddedWalletInfo } = useAppKitAccount()
@@ -40,8 +40,8 @@ export function WalletLogin({ metadata, returnTo, onAuthenticated }: { metadata:
       if (!selectedAddress) throw new Error(t('authguard_no_wallet_account'))
       const normalizedAddress = getAddress(selectedAddress as `0x${string}`)
       const accountId = `eip155:${selectedChainId}:${normalizedAddress}`
-      if (!metadata.wallet.chains.includes(`eip155:${selectedChainId}`)) throw new Error(t('authguard_chain_disabled'))
-      const challenge = await authn<Challenge>(metadata.wallet.challengeEndpoint, {
+      if (!metadata.standalone.wallet.chains.includes(`eip155:${selectedChainId}`)) throw new Error(t('authguard_chain_disabled'))
+      const challenge = await authn<Challenge>(metadata.standalone.wallet.challengeEndpoint, {
         method: 'POST', body: JSON.stringify({ accountId }),
       })
       const signature = !walletConfigured && injected
@@ -56,7 +56,7 @@ export function WalletLogin({ metadata, returnTo, onAuthenticated }: { metadata:
       const verificationMethod = signature.toLowerCase().endsWith(ERC6492_MAGIC_SUFFIX)
         ? 'erc6492'
         : isSmartAccount ? 'erc1271' : undefined
-      const result = await authn<LoginResponse>(metadata.wallet.verifyEndpoint, {
+      const result = await authn<CeremonyResponse>(metadata.standalone.wallet.verifyEndpoint, {
         method: 'POST', body: JSON.stringify({
           challengeId: challenge.challengeId,
           signature,
@@ -70,7 +70,7 @@ export function WalletLogin({ metadata, returnTo, onAuthenticated }: { metadata:
   }
 
   return <div>
-    <button data-testid="login-wallet" className="authguard-auth-method authguard-wallet" type="button" disabled={busy || !metadata.wallet.enabled} onClick={authenticate}>
+    <button data-testid="login-wallet" className="authguard-auth-method authguard-wallet" type="button" disabled={busy || !metadata.standalone.wallet.enabled} onClick={authenticate}>
       <WalletCards size={19} /><span>{busy ? t('connecting') : t('wallet')}</span><i>CAIP</i>
     </button>
     {error && <p className="authguard-field-error">{error}</p>}

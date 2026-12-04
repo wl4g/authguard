@@ -1,5 +1,6 @@
 {{- if .Values.authguard.authn.enabled }}
 {{- $provider := include "authguard.secretsProvider" . -}}
+{{- $runtime := include "authguard.runtimeConfig" . | fromYaml -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -43,8 +44,6 @@ spec:
             - --config
             - /etc/authguard/authguard.yaml
             - authn
-            - --bind
-            - 0.0.0.0:{{ .Values.authguard.authn.service.port }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -66,7 +65,7 @@ spec:
           {{- end }}
           ports:
             - name: http
-              containerPort: {{ .Values.authguard.authn.service.port }}
+              containerPort: {{ dig "server" "authn_port" 8082 $runtime }}
             {{- if .Values.authguard.mgmt.enabled }}
             - name: mgmt
               containerPort: {{ .Values.authguard.mgmt.port }}

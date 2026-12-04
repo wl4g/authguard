@@ -4,6 +4,7 @@ from verifier.context import VerificationContext
 import json
 from urllib import parse, request
 from verifier.authn.authn_protocol import AuthenticatedLogin, AuthnProtocolVerifier
+from verifier.authz.s20_principal_preauthorization import E2ES20PrincipalPreauthorizationVerifier
 
 
 class E2ES12OidcVerifier(AuthnProtocolVerifier):
@@ -20,6 +21,7 @@ class E2ES12OidcVerifier(AuthnProtocolVerifier):
         with self._forward_service(
             self.keycloak_service, 8080
         ) as keycloak_port, self._forward_service(envoy_service, 8082) as authn_port:
+            self.scenario.step('OIDC: pre-bind the test user before bearer normalization', self.authguard_bind_user)
             external = self.scenario.step(
                 "OIDC: issue a real Keycloak user access token",
                 lambda: self._password_token(
@@ -42,12 +44,22 @@ class E2ES12OidcVerifier(AuthnProtocolVerifier):
             )
         return repeated
 
+    def authguard_bind_user(self):
+        authguard_control = E2ES20PrincipalPreauthorizationVerifier(self.context)
+        with authguard_control._forward_service(authguard_control.authguard_authz_service, 9090) as authguard_port:
+            authguard_candidate = authguard_control._search_external_principal(authguard_port,
+                provider_id=self.principal_scenarios['keycloak']['provider_id'],
+                identity={'username': 'authn-protocol-tester', 'expected_kind': 'USER'}, expected_issuer=self.issuer)
+            authguard_control._materialize_idempotently(authguard_port, authguard_candidate, '01a23497-772c-7142-8aca-8b8abf184069')
+        self.scenario.commands.extend(authguard_control.commands)
+        self.scenario.details.append('Bearer exchange used an existing trusted USER binding; request kind cannot provision or promote an identity.')
+
     def _exchange(
         self, port: int, external_token: str, expected_principal_id: str | None = None
     ) -> AuthenticatedLogin:
         status, payload = self.post(
             port,
-            "/auth/oauth2/e2e-authguard-keycloak/token-exchange",
+            "/auth/federation/oidc/e2e-authguard-keycloak/token-exchange",
             {"subjectToken": external_token, "kind": "USER"},
         )
         return self.canonical_login(
@@ -60,13 +72,13 @@ class E2ES12OidcVerifier(AuthnProtocolVerifier):
     def _negative_contract(self, port: int, external_token: str) -> None:
         status, payload = self.post(
             port,
-            "/auth/oauth2/e2e-authguard-keycloak/token-exchange",
+            "/auth/federation/oidc/e2e-authguard-keycloak/token-exchange",
             {"subjectToken": external_token, "kind": "GROUP"},
         )
         self.expect_error(status, payload, 400, "invalid_request")
         status, _ = self.post(
             port,
-            "/auth/oauth2/e2e-authguard-keycloak/token-exchange",
+            "/auth/federation/oidc/e2e-authguard-keycloak/token-exchange",
             {"subjectToken": external_token, "kind": "USER", "signatureValid": True},
         )
         if status != 422:

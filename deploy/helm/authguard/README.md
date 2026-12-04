@@ -207,7 +207,7 @@ Hosted Login still replaces the product name from Host-resolved metadata while
 rendering the built-in AuthGuard mark and cyan trust-fabric visual. No asset
 volume is required for that fallback.
 The chart never loads theme JavaScript or arbitrary HTML. The Web HTTPRoute owns only
-`GET /auth/login`, `GET /auth/account/security`, and `GET /auth/assets/*`; the
+`GET /auth/login`, `GET /auth/oidc/callback`, `GET /auth/account/security`, and `GET /auth/assets/*`; the
 AuthN HTTPRoute owns `/.well-known/*` and the remaining `/auth/*`. This leaves
 an application's `/api/*` and `/*` routes to its own chart. Enable
 `authguard-middleware.authguard.web.route.dashboard` only on a dedicated AuthGuard Dashboard hostname.
@@ -221,3 +221,14 @@ namespace, set `envoy_gateway.ext_authz.protectedRouteSelector.namespaces.from=A
 and create the required Gateway API `ReferenceGrant` in that namespace.
 
 For a local non-Kubernetes deployment, use the [Docker Compose guide](../../docker/README.md).
+
+Native OIDC user/workload configuration is documented in
+[the protocol guide](../../../docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#native-oidc).
+
+AuthN reads its listen socket from the shared YAML `server.host` / `server.authn_port` (default
+8082). `authguard.authn.service.port` controls the Kubernetes Service port; the container target
+is derived from the rendered YAML. Service CLI configuration uses only `--config` / `-c`.
+SAML SP providers use the same `authn.providers` map and Secret injection as other federation
+protocols; see the [whitepaper](../../../docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#521-saml-20-federation)
+for metadata trust, signed request/callback configuration and certificate rotation. Public
+capability metadata v2 separates federation providers and standalone leaf enable flags.

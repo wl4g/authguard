@@ -227,8 +227,26 @@ impl PrincipalHandler {
         let external = provider.resolve_principal(&request.reference).await?.ok_or_else(|| {
             PrincipalHandlerError::NotFound(request.reference.external_id.clone())
         })?;
-        let principal =
-            self.upsert_external(&request.principal_id, external, provider.provider()).await?;
+        let principal_id = if request.principal_id.is_empty() {
+            let key = authguard_common::model::ExternalIdentityKey {
+                provider: external.reference.provider_id.clone(),
+                issuer: external.reference.issuer.clone(),
+                subject: external.reference.external_id.clone(),
+            };
+            self.repository
+                .find_by_identity(&key)
+                .await
+                .map_err(PrincipalHandlerError::Storage)?
+                .map_or_else(authguard_common::utils::new_id, |principal| principal.id)
+        } else {
+            authguard_common::utils::parse_id(&request.principal_id).map_err(|error| {
+                PrincipalHandlerError::Discovery(PrincipalDiscoveryError::InvalidQuery(
+                    error.to_string(),
+                ))
+            })?;
+            request.principal_id.clone()
+        };
+        let principal = self.upsert_external(&principal_id, external, provider.provider()).await?;
         tracing::info!(
             event = "authguard.authz.principal_materialization.succeeded",
             authguard.principal.provider_id = %request.reference.provider_id,

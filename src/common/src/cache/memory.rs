@@ -60,6 +60,9 @@ impl ICache for MemoryAuthorizationCache {
         if values.contains_key(key) {
             return Ok(false);
         }
+        if values.len() >= self.max_capacity {
+            anyhow::bail!("authentication state cache capacity is exhausted");
+        }
         values.insert(
             key.to_string(),
             MemoryValue { value: value.to_vec(), expires_at_epoch_seconds: self.expires_at(ttl) },

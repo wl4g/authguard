@@ -54,51 +54,60 @@ impl Verifier for BitcoinVerifier {
                 std::str::from_utf8(signature).map_err(|_| SiwxError::InvalidSignature {
                     reason: "BIP-322 signature must be UTF-8 encoded".to_string(),
                 })?;
-            verify_bip322(message.address(), raw_message, signature)
+            BitcoinVerifier::verify_bip322(message.address(), raw_message, signature)
         })();
         ready(result)
     }
 }
 
-fn verify_bip322(address: &str, message: &str, signature: &str) -> Result<(), SiwxError> {
-    let verified = match signature.get(..3) {
-        Some("smp") => conclusive(bip322::verify_simple_encoded(address, message, signature))?,
-        Some("ful") => conclusive(bip322::verify_full_encoded(address, message, signature))?,
-        Some("pof") => conclusive(bip322::verify_pof_encoded(address, message, signature))?,
-        // BIP-322 permits prefix-less simple proofs for compatibility. Legacy
-        // BIP-137 is accepted only as the library's P2PKH-restricted fallback.
-        _ => {
-            if let Ok(result) = bip322::verify_simple_encoded(address, message, signature) {
-                conclusive(Ok(result))?
-            } else {
-                bip322::verify_legacy_encoded(address, message, signature)
-                    .map_err(|error| SiwxError::InvalidSignature { reason: error.to_string() })?;
-                true
+impl BitcoinVerifier {
+    fn verify_bip322(address: &str, message: &str, signature: &str) -> Result<(), SiwxError> {
+        let verified = match signature.get(..3) {
+            Some("smp") => BitcoinVerifier::conclusive(bip322::verify_simple_encoded(
+                address, message, signature,
+            ))?,
+            Some("ful") => BitcoinVerifier::conclusive(bip322::verify_full_encoded(
+                address, message, signature,
+            ))?,
+            Some("pof") => BitcoinVerifier::conclusive(bip322::verify_pof_encoded(
+                address, message, signature,
+            ))?,
+            // BIP-322 permits prefix-less simple proofs for compatibility. Legacy
+            // BIP-137 is accepted only as the library's P2PKH-restricted fallback.
+            _ => {
+                if let Ok(result) = bip322::verify_simple_encoded(address, message, signature) {
+                    BitcoinVerifier::conclusive(Ok(result))?
+                } else {
+                    bip322::verify_legacy_encoded(address, message, signature).map_err(
+                        |error| SiwxError::InvalidSignature { reason: error.to_string() },
+                    )?;
+                    true
+                }
             }
+        };
+        if verified {
+            Ok(())
+        } else {
+            Err(SiwxError::VerificationFailed {
+                reason: "BIP-322 verifier returned an inconclusive result".to_string(),
+            })
         }
-    };
-    if verified {
-        Ok(())
-    } else {
-        Err(SiwxError::VerificationFailed {
-            reason: "BIP-322 verifier returned an inconclusive result".to_string(),
-        })
     }
-}
 
-fn conclusive(result: Result<Verification, bip322::Error>) -> Result<bool, SiwxError> {
-    result
-        .map(|result| matches!(result, Verification::Valid { .. }))
-        .map_err(|error| SiwxError::InvalidSignature { reason: error.to_string() })
-}
+    fn conclusive(result: Result<Verification, bip322::Error>) -> Result<bool, SiwxError> {
+        result
+            .map(|result| matches!(result, Verification::Valid { .. }))
+            .map_err(|error| SiwxError::InvalidSignature { reason: error.to_string() })
+    }
 
-pub(super) fn parse_network(value: &str) -> Option<Network> {
-    match value {
-        "bitcoin" | "bitcoin-mainnet" => Some(Network::Bitcoin),
-        "testnet" | "bitcoin-testnet" => Some(Network::Testnet),
-        "signet" | "bitcoin-signet" => Some(Network::Signet),
-        "regtest" | "bitcoin-regtest" => Some(Network::Regtest),
-        _ => None,
+    pub(super) fn parse_network(value: &str) -> Option<Network> {
+        match value {
+            "bitcoin" | "bitcoin-mainnet" => Some(Network::Bitcoin),
+            "testnet" | "bitcoin-testnet" => Some(Network::Testnet),
+            "signet" | "bitcoin-signet" => Some(Network::Signet),
+            "regtest" | "bitcoin-regtest" => Some(Network::Regtest),
+            _ => None,
+        }
     }
 }
 

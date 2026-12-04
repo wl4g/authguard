@@ -96,6 +96,7 @@ fn bounded_operation(operation: &str) -> &'static str {
         "authorize" => "authorize",
         "callback" => "callback",
         "token_exchange" => "token_exchange",
+        "token" => "token",
         "link" => "link",
         _ => "other",
     }

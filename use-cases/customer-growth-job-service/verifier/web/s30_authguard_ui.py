@@ -16,7 +16,7 @@ from verifier.context import VerificationContext, VerificationResult, BaseVerifi
 from verifier.web.browser_authenticator import BrowserWallet, Ctap2BrowserAuthenticator
 
 UI_ORIGIN = f"http://{E2EOtherDefinitions.AUTHN_BROWSER_HOST}:8082"
-UI_FEDERATED_PRINCIPAL_ID = "principal-ui-federated-reviewer"
+UI_FEDERATED_PRINCIPAL_ID = "019c3a51-0000-7000-8000-000000000030"
 
 
 class E2ES30AuthguardUiVerifier(BaseVerifier):
@@ -56,7 +56,9 @@ class E2ES30AuthguardUiVerifier(BaseVerifier):
                 playwright, mock_host, gateway_port, mock_port
             )
             try:
-                context = browser.new_context(locale="en-US")
+                context = browser.new_context(
+                    locale="en-US", viewport={"width": 1920, "height": 1080}
+                )
                 context.expose_function(
                     "authguardE2ESign", BrowserWallet.sign_personal_message
                 )
@@ -66,7 +68,7 @@ class E2ES30AuthguardUiVerifier(BaseVerifier):
                     context, self.page
                 )
                 self.step(
-                    "Web UI-01..03: metadata controls seven login choices, locale, and theme",
+                    "Web UI-01..03: metadata controls login choices, locale, and theme",
                     self._capabilities_and_preferences,
                 )
                 self.step(
@@ -134,6 +136,7 @@ class E2ES30AuthguardUiVerifier(BaseVerifier):
     def _capabilities_and_preferences(self) -> None:
         page = self.browser_page
         page.goto(f"{UI_ORIGIN}/login", wait_until="domcontentloaded")
+        self._wait_for_login()
         browser_security = page.evaluate(
             "({ secure: isSecureContext, credentials: typeof navigator.credentials, publicKey: typeof PublicKeyCredential })"
         )
@@ -159,7 +162,7 @@ class E2ES30AuthguardUiVerifier(BaseVerifier):
         expect(page.get_by_test_id("register-webauthn")).to_have_count(0)
         self._checkpoint("UI-01", "metadata-driven authentication choices")
         page.get_by_test_id("locale-zh_CN").click()
-        expect(page.get_by_role("heading", name="登录", exact=True)).to_be_visible()
+        expect(page.get_by_role("heading", name="登录 Customer Growth", exact=True)).to_be_visible()
         self._checkpoint("UI-02", "zh_CN locale")
         # The initial system preference still resolves correctly before an explicit choice.
         page.emulate_media(color_scheme="dark")
@@ -177,6 +180,13 @@ class E2ES30AuthguardUiVerifier(BaseVerifier):
             "Chromium rendered metadata-driven OAuth2, password, WebAuthn, and CAIP controls in zh_CN/en_US and dark/light/system themes"
         )
 
+    def _wait_for_login(self) -> None:
+        self.browser_page.wait_for_url(
+            re.compile(f"^{re.escape(UI_ORIGIN)}/auth/login\\?return_to=.*interaction_id"),
+            timeout=20000,
+        )
+        expect(self.browser_page.locator(".authguard-login-card")).to_have_attribute("aria-busy", "false")
+
     def _oauth_journeys(self) -> None:
         page = self.browser_page
         for case_id, provider in zip(
@@ -184,7 +194,7 @@ class E2ES30AuthguardUiVerifier(BaseVerifier):
             ("github", "google", "wechat", "qq"),
             strict=True,
         ):
-            page.goto(f"{UI_ORIGIN}/login", wait_until="domcontentloaded")
+            self._wait_for_login()
             page.get_by_test_id(f"login-provider-{provider}").click()
             suffix = "/?(?:#wechat_redirect)?" if provider == "wechat" else "/?"
             page.wait_for_url(
@@ -196,7 +206,7 @@ class E2ES30AuthguardUiVerifier(BaseVerifier):
             if provider != "qq":
                 page.get_by_test_id("authguard-profile-trigger").click()
                 page.get_by_test_id("sign-out").click()
-                page.wait_for_url(f"{UI_ORIGIN}/login")
+                self._wait_for_login()
         self.details.append(
             "four real browser redirect/callback journeys converged on AuthGuard JWT amr=oauth2"
         )
@@ -247,6 +257,7 @@ class E2ES30AuthguardUiVerifier(BaseVerifier):
         page.get_by_test_id("nav-policy").click()
         page.wait_for_url(f"{UI_ORIGIN}/policy")
         page.get_by_test_id("policy-tab-actions").click()
+        expect(page.locator("article").filter(has_text="customer-growth.job.read")).to_have_count(1)
         page.get_by_test_id("policy-create").click()
         page.get_by_test_id("policy-json").fill(
             json.dumps(
@@ -257,7 +268,10 @@ class E2ES30AuthguardUiVerifier(BaseVerifier):
                 }
             )
         )
-        page.get_by_test_id("policy-save").click()
+        with page.expect_response(lambda response: response.request.method == "POST" and response.url.endswith("/api/v1/actions")) as created:
+            page.get_by_test_id("policy-save").click()
+        if created.value.status != 201:
+            raise RuntimeError(f"Action creation failed: HTTP {created.value.status}: {created.value.json()}")
         action = page.locator("article").filter(has_text=self.policy_action)
         expect(action).to_have_count(1)
         self._checkpoint("UI-11", "policy Action creation")
@@ -290,7 +304,7 @@ class E2ES30AuthguardUiVerifier(BaseVerifier):
         page = self.browser_page
         page.get_by_test_id("authguard-profile-trigger").click()
         page.get_by_test_id("sign-out").click()
-        page.wait_for_url(f"{UI_ORIGIN}/login")
+        self._wait_for_login()
         self._fill_standalone_credentials()
         page.get_by_test_id("login-password-submit").click()
         page.wait_for_url(re.compile(f"^{re.escape(UI_ORIGIN)}/?$"))
@@ -326,8 +340,9 @@ class E2ES30AuthguardUiVerifier(BaseVerifier):
         self._checkpoint("UI-16", "CTAP2 authenticator credential persistence")
         page.get_by_test_id("authguard-profile-trigger").click()
         page.get_by_test_id("account-sign-out").click()
-        page.wait_for_url(f"{UI_ORIGIN}/auth/login")
+        self._wait_for_login()
         page.goto(f"{UI_ORIGIN}/login", wait_until="domcontentloaded")
+        self._wait_for_login()
         page.get_by_test_id("login-id").fill(self.standalone_login)
         page.get_by_test_id("login-webauthn").click()
         page.wait_for_url(re.compile(f"^{re.escape(UI_ORIGIN)}/?$"), timeout=20000)
@@ -344,7 +359,7 @@ class E2ES30AuthguardUiVerifier(BaseVerifier):
         page = self.browser_page
         page.get_by_test_id("authguard-profile-trigger").click()
         page.get_by_test_id("sign-out").click()
-        page.wait_for_url(f"{UI_ORIGIN}/login")
+        self._wait_for_login()
         page.get_by_test_id("login-wallet").click()
         page.wait_for_url(re.compile(f"^{re.escape(UI_ORIGIN)}/?$"), timeout=20000)
         expect(page.get_by_test_id("authentication-amr")).to_have_text(
@@ -434,7 +449,7 @@ class E2ES30AuthguardUiVerifier(BaseVerifier):
                 0,
             ),
             "deleted_browser_credentials": (
-                f"SELECT count(*) FROM iam_standalone_credential WHERE id IN ({credential_ids})",
+                f"SELECT count(*) FROM iam_credential WHERE id IN ({credential_ids})",
                 0,
                 0,
             ),
@@ -454,7 +469,7 @@ class E2ES30AuthguardUiVerifier(BaseVerifier):
 
     def _capture_browser_credential_ids(self) -> None:
         sql = (
-            "SELECT c.id FROM iam_standalone_credential c JOIN iam_principal_identity i ON c.identity_provider = i.provider AND c.identity_issuer = i.issuer AND c.identity_subject = i.subject "
+            "SELECT c.id FROM iam_credential c JOIN iam_principal_identity i ON c.identity_provider = i.provider AND c.identity_issuer = i.issuer AND c.identity_subject = i.subject "
             + f"WHERE i.principal_id IN ({self._quoted_browser_principals()}) ORDER BY c.id"
         )
         self.browser_credential_ids = tuple(

@@ -32,6 +32,7 @@ bitcoin = { workspace = true, optional = true }
 bip322 = { workspace = true, optional = true }
 bs58 = { workspace = true, optional = true }
 chrono.workspace = true
+gamlastan.workspace = true
 hex = { workspace = true, optional = true }
 ldap3.workspace = true
 openidconnect.workspace = true
@@ -46,13 +47,16 @@ siwx-svm = { workspace = true, optional = true }
 thiserror.workspace = true
 time = { workspace = true, optional = true }
 tokio.workspace = true
+tower-http.workspace = true
 totp-rs.workspace = true
 tracing.workspace = true
-uuid.workspace = true
+url.workspace = true
 webauthn-rs.workspace = true
 
 [lints]
 workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
+sqlx.workspace = true
 tower.workspace = true

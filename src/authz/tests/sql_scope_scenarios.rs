@@ -180,7 +180,7 @@ fn document_sql_scope_scenarios() {
         ),
         (
             "exact missing resource",
-            vec!["urn:iam:prod:documents:global:default:document/missing"],
+            vec!["urn:iam:prod:documents:global:default:document/01a2347d-6773-791e-b45a-82a641391a27"],
             vec![],
             vec![],
         ),

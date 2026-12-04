@@ -1,3 +1,4 @@
+from sdk.authn import AuthguardAuthnClient, AuthguardAuthnError
 from sdk.access import (
     ACCESS_CONTEXT_HMAC_KEY_ENV,
     HeaderAccessContextResolver,
@@ -41,6 +42,8 @@ from sdk.util import (
 )
 
 __all__ = [
+    "AuthguardAuthnClient",
+    "AuthguardAuthnError",
     "AccessFilter",
     "ACCESS_CONTEXT_VERSION",
     "AccessContext",

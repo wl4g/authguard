@@ -12,13 +12,14 @@ COPY rust-toolchain.toml ./
 RUN cargo --version
 COPY . .
 ARG CARGO_BUILD_JOBS=2
+ARG CARGO_HTTP_MULTIPLEXING=false
 ARG TARGETARCH
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,id=authguard-growth-rust-${TARGETARCH}-target,sharing=locked,target=/build/target \
     export CARGO_TARGET_DIR=/build/target; \
     if [ "$(du -sk /build/target | cut -f1)" -gt 20971520 ]; then cargo clean; fi; \
-    cargo build --release --manifest-path use-cases/customer-growth-job-service/deploy/mock-biz-rust-sqlx-service/source/Cargo.toml --bin authguard-customer-growth-job-rust-service \
+    cargo build --locked --release --manifest-path use-cases/customer-growth-job-service/deploy/mock-biz-rust-sqlx-service/source/Cargo.toml --bin authguard-customer-growth-job-rust-service \
     && install -D -m 0755 /build/target/release/authguard-customer-growth-job-rust-service /out/customer-growth-job
 
 FROM ${DEBIAN_IMAGE} AS runtime

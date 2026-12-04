@@ -132,10 +132,12 @@ async fn materialize_dispatches_on_discovery_id_not_protocol() {
         issuer: "https://ldap.example.com".to_string(),
         external_id: "jdoe".to_string(),
     };
-    let request =
-        PrincipalMaterializationRequest { principal_id: "principal-jane".to_string(), reference };
+    let request = PrincipalMaterializationRequest {
+        principal_id: "01a2347d-677d-7193-a43c-db60663d4027".to_string(),
+        reference,
+    };
     let materialized = handler.materialize(&request).await.expect("materialize");
-    assert_eq!(materialized.id, "principal-jane");
+    assert_eq!(materialized.id, "01a2347d-677d-7193-a43c-db60663d4027");
     assert!(materialized.authorization_state.is_empty());
     {
         let upserted = repository.upserted.lock().expect("stub lock");
@@ -143,7 +145,7 @@ async fn materialize_dispatches_on_discovery_id_not_protocol() {
     }
     assert!(handler
         .materialize(&PrincipalMaterializationRequest {
-            principal_id: "principal-jane".to_string(),
+            principal_id: "01a2347d-677d-7193-a43c-db60663d4027".to_string(),
             reference: ExternalPrincipalRef {
                 provider_id: "FED_LDAP".to_string(),
                 ..request.reference

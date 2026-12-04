@@ -188,10 +188,10 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
                 f"real gateway resource-authorization assertions are incomplete: {missing}"
             )
         row_oracle_principals = (
-            "principal-direct-reader",
-            "principal-token-editor",
-            "principal-no-data-reader",
-            "principal-growth-job-runner",
+            "01a23497-772c-7114-aeb7-f240899f2874",
+            "01a23497-772c-79e7-82d6-88ab824493bb",
+            "01a23497-772c-7007-8c90-fc7bfb27e3b2",
+            "01a23497-772c-7dd0-a2a5-12f6db3daf22",
         )
         if missing := [
             principal

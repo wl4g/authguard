@@ -2,7 +2,7 @@ import { Fingerprint, KeyRound, ShieldCheck } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useAuth } from '../core/AuthContext'
-import { authn, metadata as loadMetadata, type AuthMetadata, type LoginResponse } from '../core/api'
+import { authn, metadata as loadMetadata, type AuthnMetadata, type CeremonyResponse } from '../core/api'
 import { useApplicationTheme } from '../shared/ApplicationTheme'
 import { useI18n } from '../shared/i18n'
 import * as authguard_profile from '../shared/authguard_profile_menu'
@@ -15,42 +15,41 @@ type CreationOptionsJSON = Omit<PublicKeyCredentialCreationOptions, 'challenge' 
 }
 
 export function SecurityPage({ authguard_embedded = false }: { authguard_embedded?: boolean }) {
-  const { authentication, accept } = useAuth()
+  const { authentication } = useAuth()
   const { t } = useI18n()
   const [searchParams] = useSearchParams()
   const embedded = authguard_embedded || searchParams.get('embedded') === '1'
-  const [meta, setMeta] = useState<AuthMetadata | null>(null)
+  const [meta, setMeta] = useState<AuthnMetadata | null>(null)
   const [login, setLogin] = useState('')
   const [password, setPassword] = useState('')
   const [totp, setTotp] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [completed, setCompleted] = useState(false)
+  const [completed, setCompleted] = useState<CeremonyResponse['principal'] | null>(null)
 
   useEffect(() => { loadMetadata().then(setMeta).catch(cause => setError(String(cause))) }, [])
-  useApplicationTheme(authguard_embedded ? null : meta?.application)
+  useApplicationTheme(authguard_embedded ? null : meta?.bizApp)
 
   async function registerPasskey(event: FormEvent) {
     event.preventDefault()
     if (!meta) return
-    setBusy(true); setError(''); setCompleted(false)
+    setBusy(true); setError(''); setCompleted(null)
     try {
-      const challenge = await authn<{ challengeId: string; options: { publicKey: CreationOptionsJSON } }>(meta.standalone.webauthnRegistrationChallengeEndpoint, {
+      const challenge = await authn<{ challengeId: string; options: { publicKey: CreationOptionsJSON } }>(meta.standalone.webauthn.registrationChallengeEndpoint, {
         method: 'POST', body: JSON.stringify({ login, password, totp: totp || null }),
       })
       const credential = await navigator.credentials.create(creationOptions(challenge.options)) as PublicKeyCredential | null
       if (!credential) throw new Error(t('authguard_no_passkey'))
-      const result = await authn<LoginResponse>(meta.standalone.webauthnRegistrationVerifyEndpoint, {
+      const result = await authn<CeremonyResponse>(meta.standalone.webauthn.registrationVerifyEndpoint, {
         method: 'POST', body: JSON.stringify({ challengeId: challenge.challengeId, credential: serializeRegistration(credential) }),
       })
-      accept(result)
-      setCompleted(true)
+      setCompleted(result.principal)
       setPassword(''); setTotp('')
     } catch (cause) { setError(cause instanceof Error ? cause.message : t('apiError')) }
     finally { setBusy(false) }
   }
 
-  const brand = meta?.application
+  const brand = meta?.bizApp
   const principalId = authentication?.principal.principalId || ''
   const shortId = principalId.length > 18 ? `${principalId.slice(0, 10)}…${principalId.slice(-6)}` : principalId
   return <div
@@ -70,10 +69,10 @@ export function SecurityPage({ authguard_embedded = false }: { authguard_embedde
       <form onSubmit={registerPasskey}>
         <label>{t('loginId')}<input data-testid="security-login-id" autoComplete="username" value={login} onChange={event => setLogin(event.target.value)} required/></label>
         <label>{t('password')}<input data-testid="security-password" type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} required/></label>
-        {meta?.standalone.totp && <label>{t('totp')}<input data-testid="security-totp" inputMode="numeric" autoComplete="one-time-code" value={totp} onChange={event => setTotp(event.target.value)}/></label>}
-        <button data-testid="account-register-webauthn" className="authguard-primary" disabled={busy || !meta?.standalone.webauthn}><KeyRound size={18}/>{busy ? t('connecting') : t('registerPasskey')}</button>
+        {meta?.standalone.password.totp.enabled && <label>{t('totp')}<input data-testid="security-totp" inputMode="numeric" autoComplete="one-time-code" value={totp} onChange={event => setTotp(event.target.value)}/></label>}
+        <button data-testid="account-register-webauthn" className="authguard-primary" disabled={busy || !meta?.standalone.webauthn.enabled}><KeyRound size={18}/>{busy ? t('connecting') : t('registerPasskey')}</button>
       </form>
-      {completed && <div data-testid="account-security-result" className="authguard-success-banner">{t('passkeyAdded')} · {authentication?.principal.amr.join(' + ')}</div>}
+      {completed && <div data-testid="account-security-result" className="authguard-success-banner">{t('passkeyAdded')} · {completed.amr.join(' + ')}</div>}
       {error && <div className="authguard-error-banner">{error}</div>}
       {!embedded && <button className="authguard-back-link" onClick={() => window.location.assign('/')}>{t('backToApplication')}</button>}
     </main>
