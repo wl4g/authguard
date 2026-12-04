@@ -1,0 +1,132 @@
+//! Corporate directory search-and-bind proof verification.
+use crate::provider::ProviderError;
+use crate::{ExternalIdentity, LdapAuthnProperties};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use ldap3::{ldap_escape, LdapConnAsync, LdapConnSettings, Scope, SearchEntry, SearchOptions};
+use serde_json::json;
+use std::collections::BTreeMap;
+#[derive(Clone)]
+pub(crate) struct LdapProvider {
+    pub(crate) config: LdapAuthnProperties,
+}
+impl LdapProvider {
+    pub(crate) fn new(mut config: LdapAuthnProperties) -> anyhow::Result<Self> {
+        config.validate()?;
+        if ldap3::parse_filter(config.user_filter.replace("{login}", "user")).is_err() {
+            anyhow::bail!("authn.ldap.userFilter is not a valid LDAP search filter");
+        }
+        if !config.bind_password_file.is_empty() {
+            config.bind_password = std::fs::read_to_string(&config.bind_password_file)
+                .map_err(|_| anyhow::anyhow!("authn.ldap bind credential file could not be read"))?
+                .trim_end_matches(['\r', '\n'])
+                .to_string();
+            if config.bind_password.is_empty() {
+                anyhow::bail!("authn.ldap bind credential is empty");
+            }
+        }
+        Ok(Self { config })
+    }
+    pub(crate) async fn authenticate(
+        &self,
+        login: &str,
+        password: &str,
+    ) -> Result<ExternalIdentity, ProviderError> {
+        let login = login.trim();
+        if login.is_empty()
+            || login.len() > 256
+            || login.chars().any(char::is_control)
+            || password.is_empty()
+            || password.len() > 4096
+        {
+            return Err(ProviderError::InvalidCredentials("invalid credentials"));
+        }
+        tokio::time::timeout(self.config.request_timeout, self.bind_user(login, password))
+            .await
+            .map_err(|_| ProviderError::Unavailable("LDAP authentication timed out"))?
+    }
+
+    async fn bind_user(
+        &self,
+        login: &str,
+        password: &str,
+    ) -> Result<ExternalIdentity, ProviderError> {
+        let config = &self.config;
+        let settings = LdapConnSettings::new()
+            .set_conn_timeout(config.connect_timeout)
+            .set_starttls(config.start_tls);
+        let (connection, mut ldap) = LdapConnAsync::with_settings(settings, &config.url)
+            .await
+            .map_err(|_| ProviderError::Unavailable("LDAP authentication is unavailable"))?;
+        ldap3::drive!(connection);
+        let result = async {
+            ldap.simple_bind(&config.bind_dn, &config.bind_password)
+                .await
+                .and_then(ldap3::LdapResult::success)
+                .map_err(|_| ProviderError::Unavailable("LDAP directory search is unavailable"))?;
+            let filter = config.user_filter.replace("{login}", &ldap_escape(login));
+            let attrs = [&config.subject_attribute, &config.display_name_attribute]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            let ldap3::SearchResult(entries, status) = ldap
+                .with_search_options(SearchOptions::new().sizelimit(2))
+                .search(&config.base_dn, Scope::Subtree, &filter, attrs)
+                .await
+                .map_err(|_| ProviderError::Unavailable("LDAP directory search is unavailable"))?;
+            if entries.len() != 1 {
+                return Err(ProviderError::InvalidCredentials("invalid credentials"));
+            }
+            if !status.refs.is_empty() {
+                return Err(ProviderError::Unavailable("LDAP referrals are not supported"));
+            }
+            status
+                .success()
+                .map_err(|_| ProviderError::Unavailable("LDAP directory search is unavailable"))?;
+            let entry = std::panic::catch_unwind(|| {
+                SearchEntry::construct(entries.into_iter().next().expect("one LDAP entry"))
+            })
+            .map_err(|_| ProviderError::Unavailable("LDAP directory response is invalid"))?;
+            if entry.dn.is_empty() {
+                return Err(ProviderError::InvalidCredentials("invalid credentials"));
+            }
+            let subject = Self::subject(&entry, &config.subject_attribute)
+                .ok_or(ProviderError::Unavailable("LDAP stable subject is unavailable"))?;
+            ldap.simple_bind(&entry.dn, password)
+                .await
+                .map_err(|_| ProviderError::Unavailable("LDAP authentication is unavailable"))?
+                .success()
+                .map_err(|_| ProviderError::InvalidCredentials("invalid credentials"))?;
+            let name = Self::attribute(&entry, &config.display_name_attribute).unwrap_or(login);
+            Ok(ExternalIdentity {
+                provider: config.provider_id.clone(),
+                issuer: config.issuer.clone(),
+                subject,
+                claims: BTreeMap::from([("display_name".to_string(), json!(name))]),
+            })
+        }
+        .await;
+        let _ = ldap.unbind().await;
+        result
+    }
+
+    fn attribute<'a>(entry: &'a SearchEntry, name: &str) -> Option<&'a str> {
+        entry
+            .attrs
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .and_then(|(_, values)| (values.len() == 1).then(|| values[0].as_str()))
+            .filter(|value| !value.trim().is_empty())
+    }
+
+    pub(crate) fn subject(entry: &SearchEntry, name: &str) -> Option<String> {
+        Self::attribute(entry, name).map(str::to_string).or_else(|| {
+            entry.bin_attrs.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).and_then(
+                |(_, values)| {
+                    (values.len() == 1 && !values[0].is_empty())
+                        .then(|| URL_SAFE_NO_PAD.encode(&values[0]))
+                },
+            )
+        })
+    }
+}

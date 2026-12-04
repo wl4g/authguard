@@ -25,8 +25,8 @@ impl CaipAccount {
             || !namespace
                 .bytes()
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-            || !reference.bytes().all(caip_component)
-            || !address.bytes().all(caip_address)
+            || !reference.bytes().all(CaipAccount::caip_component)
+            || !address.bytes().all(CaipAccount::caip_address)
         {
             return Err(WalletProviderError::InvalidAccount);
         }
@@ -42,12 +42,14 @@ impl CaipAccount {
     }
 }
 
-fn caip_component(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
-}
+impl CaipAccount {
+    fn caip_component(byte: u8) -> bool {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
+    }
 
-fn caip_address(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'%')
+    fn caip_address(byte: u8) -> bool {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'%')
+    }
 }
 
 #[cfg(test)]

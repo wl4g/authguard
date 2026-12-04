@@ -10,8 +10,8 @@ type ResourceType = 'actions' | 'roles' | 'role-bindings'
 
 const definitions: Record<ResourceType, { id: string; initial: Resource }> = {
   actions: { id: 'identifier', initial: { identifier: 'resource.read', description: '', route_matchers: [] } },
-  roles: { id: 'id', initial: { id: 'role-reader', name: 'Reader', description: '', action_ids: [] } },
-  'role-bindings': { id: 'id', initial: { id: 'binding-reader', principal_id: '', role_id: '', effect: 'ALLOW', resource_urn: 'urn:authguard:*', conditions: {} } },
+  roles: { id: 'id', initial: { name: 'Reader', description: '', action_ids: [] } },
+  'role-bindings': { id: 'id', initial: { principal_id: '', role_id: '', effect: 'ALLOW', resource_urn: 'urn:authguard:*', conditions: {} } },
 }
 
 export function PolicyPage() {

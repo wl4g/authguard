@@ -239,7 +239,7 @@ def _authorize(provider: str, client_parameter: str):
         or redirect_target.hostname
         not in {"e2e-authguard-authn.customer-growth.local", "localhost"}
         or redirect_target.port != 8082
-        or redirect_target.path != f"/auth/oauth2/{provider}/callback"
+        or redirect_target.path != f"/auth/federation/oauth2/{provider}/callback"
         or not state
         or request.args.get("scope") != EXPECTED_SCOPES[provider]
     ):

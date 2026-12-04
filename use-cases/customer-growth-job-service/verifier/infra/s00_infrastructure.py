@@ -1,4 +1,5 @@
 """Phase 00: deploy and validate the complete real E2E topology."""
+
 from __future__ import annotations
 import yaml
 import time
@@ -225,7 +226,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
         mock_idp_service = "mock-idp"
         anvil_service = "anvil"
         solana_service = "solana"
-        authn_issuer = "urn:authguard:e2e:authn"
+        authn_issuer = "http://localhost:8082"
 
     class KubernetesDeployment(Deployment, E2EKubernetesDeployer):
         IMAGE_LOADER_ENV = "AUTHGUARD_E2E_KUBERNETES_IMAGE_LOADER"
@@ -498,6 +499,20 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                     "existingSecretPasswordKey": "AUTHGUARD__CACHE__REDIS__PASSWORD",
                     "cluster": {"nodes": 6, "replicas": 1},
                     "persistence": {"enabled": False},
+                    "redis": {
+                        "resources": {
+                            "requests": {"cpu": "50m", "memory": "32Mi"},
+                            "limits": {"cpu": "500m", "memory": "256Mi"},
+                        },
+                        "startupProbe": {
+                            "enabled": True,
+                            "initialDelaySeconds": 10,
+                            "periodSeconds": 5,
+                            "timeoutSeconds": 10,
+                            "failureThreshold": 60,
+                        },
+                        "readinessProbe": {"timeoutSeconds": 10},
+                    },
                 },
                 "postgresql": {
                     "enabled": True,
@@ -989,6 +1004,9 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             resign_key = (
                 E2EOtherDefinitions.AUTHGUARD_JWT_KEYS_DIR / "resign-jwt-key.pem"
             ).read_bytes()
+            signing_certificate = (
+                E2EOtherDefinitions.AUTHGUARD_JWT_KEYS_DIR / "realm-signing-cert.pem"
+            ).read_bytes()
             values = {
                 "AUTHGUARD__AUTHN__PROVIDERS__E2E_AUTHGUARD_KEYCLOAK__CLIENT_SECRET": "e2e-authguard-principal-discovery-client-secret",
                 "AUTHGUARD__AUTHZ__PRINCIPAL_DISCOVERY__KEYCLOAK__INDEX_0__AUTH__CLIENT_SECRET": "e2e-authguard-principal-discovery-client-secret",
@@ -997,11 +1015,17 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 "AUTHGUARD__AUTHN__PROVIDERS__GOOGLE__CLIENT_SECRET": "e2e-authguard-google-secret",
                 "AUTHGUARD__AUTHN__PROVIDERS__WECHAT__CLIENT_SECRET": "e2e-authguard-wechat-secret",
                 "AUTHGUARD__AUTHN__PROVIDERS__QQ__CLIENT_SECRET": "e2e-authguard-qq-secret",
-                "AUTHGUARD__AUTHN__STANDALONE__CREDENTIAL_ENCRYPTION_KEY": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+                "AUTHGUARD__AUTHN__TOTP__CREDENTIAL_ENCRYPTION_KEY": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
                 "AUTHGUARD__STORAGE__POSTGRES__PASSWORD": "e2e-authguard-postgres-password",
                 "AUTHGUARD__CACHE__REDIS__PASSWORD": "e2e-authguard-redis-password",
                 "AUTHGUARD__AUTHZ__API__TOKEN": "e2e-authguard-api-token",
                 "AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY": "e2e-authguard-access-context-hmac-key",
+                "AUTHGUARD__AUTHN__PROVIDERS__E2E_AUTHGUARD_SAML__PRIVATE_KEY_B64": base64.b64encode(
+                    signing_key
+                ).decode(),
+                "AUTHGUARD__AUTHN__PROVIDERS__E2E_AUTHGUARD_SAML__CERTIFICATE_B64": base64.b64encode(
+                    signing_certificate
+                ).decode(),
                 "AUTHGUARD__AUTHN__TOKEN__PRIVATE_KEY_B64": base64.b64encode(
                     signing_key
                 ).decode(),
@@ -1019,6 +1043,16 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 E2EOtherDefinitions.KEYCLOAK_REALM_PATH.read_text(encoding="utf-8")
             )
             replacements = {
+                "${E2E_AUTHGUARD_SAML_SIGNING_CERTIFICATE_DER}": "".join(
+                    line
+                    for line in (
+                        E2EOtherDefinitions.AUTHGUARD_JWT_KEYS_DIR
+                        / "realm-signing-cert.pem"
+                    )
+                    .read_text()
+                    .splitlines()
+                    if not line.startswith("-----")
+                ),
                 "${E2E_AUTHGUARD_REALM_SIGNING_PRIVATE_KEY}": (
                     E2EOtherDefinitions.AUTHGUARD_JWT_KEYS_DIR / "realm-signing-key.pem"
                 ).read_text(encoding="utf-8"),
@@ -1472,7 +1506,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             "AUTHGUARD__AUTHN__PROVIDERS__QQ__CLIENT_SECRET",
             "AUTHGUARD__AUTHN__PROVIDERS__E2E_AUTHGUARD_KEYCLOAK__CLIENT_SECRET",
             "AUTHGUARD__AUTHZ__PRINCIPAL_DISCOVERY__KEYCLOAK__INDEX_0__AUTH__CLIENT_SECRET",
-            "AUTHGUARD__AUTHN__STANDALONE__CREDENTIAL_ENCRYPTION_KEY",
+            "AUTHGUARD__AUTHN__TOTP__CREDENTIAL_ENCRYPTION_KEY",
             "AUTHGUARD__AUTHZ__PRINCIPAL_DISCOVERY__LDAP__INDEX_0__AUTH__BIND_PASSWORD",
             "AUTHGUARD__AUTHZ__API__TOKEN",
             "AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY",
@@ -1750,6 +1784,8 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             self.image_references["mock-idp"],
             *self.workload_images.values(),
         }
+        # Scenario 33 owns its separate PostgreSQL fixture outside this namespace.
+        expected.discard(self.images.oidc_postgres)
         missing = expected - images
         if missing:
             raise RuntimeError(

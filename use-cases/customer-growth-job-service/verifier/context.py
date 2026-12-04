@@ -1,4 +1,5 @@
 """Shared verification context, results and scenario runtime contract."""
+
 from __future__ import annotations
 from util.constant import E2EOtherDefinitions
 from dataclasses import dataclass, field
@@ -15,6 +16,11 @@ from util.process import E2EProcessHelper
 from verifier.otel.otel_contract import E2ETrace, JaegerQueryClient
 
 CommandResult = E2EProcessHelper.CommandResult
+
+
+class NoRedirectHandler(request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 @dataclass(frozen=True)
@@ -97,6 +103,8 @@ class BaseVerifier:
         self.details = self._infrastructure.details
 
     def __getattr__(self, name: str):
+        if not self.requires_deployer:
+            raise AttributeError(f"{type(self).__name__} has no attribute {name!r}")
         return getattr(self.infrastructure, name)
 
     def step(self, label: str, operation: Callable[[], T]) -> T:
@@ -133,7 +141,8 @@ class BaseVerifier:
             operation()
             passed = True
         except Exception:
-            self.details.append(traceback.format_exc())
+            failure = traceback.format_exc()
+            self.details.append(failure)
         return VerificationResult(
             scenario_id=self.scenario_id,
             title=self.title,
@@ -228,6 +237,18 @@ class BaseVerifier:
             router_index = names.index("envoy.filters.http.router")
             if not jwt_index < ext_auth_index < router_index:
                 raise RuntimeError(f"unsafe Envoy HTTP filter order: {names}")
+            providers = (
+                filters[jwt_index].get("typed_config", {}).get("providers", {}).values()
+            )
+            if {provider.get("issuer") for provider in providers} != {
+                self.authn_issuer
+            } or not all(
+                "customer-growth-job-service" in provider.get("audiences", [])
+                for provider in providers
+            ):
+                raise RuntimeError(
+                    "Envoy runtime must validate the canonical OIDC issuer and business audience"
+                )
             ext_auth = filters[ext_auth_index].get("typed_config", {})
             envoy_grpc = ext_auth.get("grpc_service", {}).get("envoy_grpc", {})
             expected_authority = (
@@ -318,11 +339,16 @@ class BaseVerifier:
         method: str = "GET",
         headers: dict[str, str] | None = None,
         json_body: dict | None = None,
+        form_body: dict | None = None,
+        follow_redirects: bool = True,
     ) -> tuple[int, str, object]:
         body = json.dumps(json_body).encode() if json_body is not None else None
         outgoing_headers = {"Host": host, **(headers or {})}
         if json_body is not None:
             outgoing_headers["Content-Type"] = "application/json"
+        if form_body is not None:
+            body = parse.urlencode(form_body).encode()
+            outgoing_headers["Content-Type"] = "application/x-www-form-urlencoded"
         outgoing = request.Request(
             f"http://127.0.0.1:{port}{path}",
             data=body,
@@ -330,7 +356,12 @@ class BaseVerifier:
             headers=outgoing_headers,
         )
         try:
-            with request.urlopen(outgoing, timeout=15) as response:
+            opener = (
+                request.build_opener()
+                if follow_redirects
+                else request.build_opener(NoRedirectHandler())
+            )
+            with opener.open(outgoing, timeout=15) as response:
                 status, response_body, response_headers = (
                     response.status,
                     response.read().decode(),

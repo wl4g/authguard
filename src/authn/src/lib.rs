@@ -4,17 +4,14 @@
 //! output is a canonical [`AuthenticatedPrincipalContext`]; authorization
 //! consumers never receive provider tokens or provider-specific identifiers.
 
-mod authentication;
 pub mod handler;
-pub mod principal;
 pub mod provider;
-pub mod route;
+pub mod router;
 pub mod server;
 
 pub use authguard_common::config;
 pub use authguard_common::model;
 pub use authguard_common::storage;
-pub use principal::jit as account_linking;
 
 pub use config::{
     AccountLinkingProperties, ApplicationProperties, AuthnProperties, BitcoinWalletChainProperties,
@@ -26,13 +23,15 @@ pub use model::{
     AuthenticatedPrincipalContext, AuthenticationResult, ExternalIdentity, ExternalIdentityKey,
     IamPrincipalInfo, PrincipalKind, PrincipalStatus,
 };
-pub use principal::{AccountLinkingError, AccountLinkingService, JitPrincipalDiscovery};
-pub use provider::{
+
+pub use provider::oauth2::{
     GithubOauth2Provider, GoogleOauth2Provider, IProviderAdapter, OAuthLikeCallback,
-    OAuthLikeProvider, OidcProvider, ProviderError, ProviderTransport, QqOauth2Provider,
-    ReqwestProviderTransport, WechatOauth2Provider,
+    OAuthLikeProvider, ProviderTransport, QqOauth2Provider, ReqwestProviderTransport,
+    WechatOauth2Provider,
 };
+pub use provider::oidc::OidcProvider;
+pub use provider::ProviderError;
 pub use storage::{
-    CredentialRepositoryError, IdentityBindingRepository, IdentityRepositoryError,
-    StandaloneCredentialRepository,
+    CredentialRepository, CredentialRepositoryError, IdentityBindingRepository,
+    IdentityRepositoryError,
 };

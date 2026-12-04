@@ -198,7 +198,7 @@ class E2ES20PrincipalPreauthorizationVerifier(BaseVerifier):
         converged_user = json.loads(json.dumps(user_payload))
         converged_user["resource"].update(
             {
-                "id": "scim-canonical-user-convergence",
+                "id": "01a23497-772c-78b5-88aa-e9a93fd070ba",
                 "externalId": self.principal_scenarios["keycloak"]["users"][0][
                     "external_id"
                 ],
@@ -221,7 +221,7 @@ class E2ES20PrincipalPreauthorizationVerifier(BaseVerifier):
         converged_group = json.loads(json.dumps(group_payload))
         converged_group["resource"].update(
             {
-                "id": "scim-canonical-group-convergence",
+                "id": "01a23497-772c-743a-953d-b08006ffe025",
                 "externalId": self.principal_scenarios["keycloak"]["groups"][0][
                     "external_id"
                 ],
@@ -522,13 +522,13 @@ class E2ES20PrincipalPreauthorizationVerifier(BaseVerifier):
             ],
             "roles": [
                 {
-                    "id": "job.reader",
+                    "id": "01a23497-772c-74d0-afb9-5189a2527494",
                     "name": "Customer growth job reader",
                     "description": "Read customer growth jobs within an assigned URN scope",
                     "action_ids": ["customer-growth.job.read"],
                 },
                 {
-                    "id": "job.editor",
+                    "id": "01a23497-772c-7ca5-ab9d-2b3a675a2f31",
                     "name": "Customer growth job editor",
                     "description": "Create, read, update, and delete assigned jobs",
                     "action_ids": list(action_ids),
@@ -543,49 +543,49 @@ class E2ES20PrincipalPreauthorizationVerifier(BaseVerifier):
         forecast = f"{workspace}/project/lifetime-value-forecasting/job/daily-customer-lifetime-value-forecast"
         policy["role_bindings"] = [
             {
-                "id": "direct-reader-workspace",
+                "id": "01a23497-772c-7b71-8da7-a0aa622d42e1",
                 "principal_id": user_principal_ids["direct-reader"],
-                "role_id": "job.reader",
+                "role_id": "01a23497-772c-74d0-afb9-5189a2527494",
                 "effect": "ALLOW",
                 "resource_urn": f"{workspace}/**",
                 "conditions": {},
             },
             {
-                "id": "token-editor-retention",
+                "id": "01a23497-772c-73df-bd99-6d079e4909e9",
                 "principal_id": user_principal_ids["token-editor"],
-                "role_id": "job.editor",
+                "role_id": "01a23497-772c-7ca5-ab9d-2b3a675a2f31",
                 "effect": "ALLOW",
                 "resource_urn": f"{retention}/**",
                 "conditions": {},
             },
             {
-                "id": "token-editor-forecast-read",
+                "id": "01a23497-772c-78b2-a353-9a88bfcd1d91",
                 "principal_id": user_principal_ids["token-editor"],
-                "role_id": "job.reader",
+                "role_id": "01a23497-772c-74d0-afb9-5189a2527494",
                 "effect": "ALLOW",
                 "resource_urn": forecast,
                 "conditions": {},
             },
             {
-                "id": "token-editor-vip-deny",
+                "id": "01a23497-772c-76cd-9fb1-d920c3ed7dd3",
                 "principal_id": user_principal_ids["token-editor"],
-                "role_id": "job.reader",
+                "role_id": "01a23497-772c-74d0-afb9-5189a2527494",
                 "effect": "DENY",
                 "resource_urn": f"{retention}/job/vip-retention-risk-audit",
                 "conditions": {},
             },
             {
-                "id": "growth-job-runner-read",
-                "principal_id": "principal-growth-job-runner",
-                "role_id": "job.reader",
+                "id": "01a23497-772c-7531-bdde-7c41cd4a0426",
+                "principal_id": "01a23497-772c-7dd0-a2a5-12f6db3daf22",
+                "role_id": "01a23497-772c-74d0-afb9-5189a2527494",
                 "effect": "ALLOW",
                 "resource_urn": f"{retention}/**",
                 "conditions": {},
             },
             {
-                "id": "no-data-reader-function",
+                "id": "01a23497-772c-7122-bea8-b7b44348acec",
                 "principal_id": user_principal_ids["no-data-reader"],
-                "role_id": "job.reader",
+                "role_id": "01a23497-772c-74d0-afb9-5189a2527494",
                 "effect": "ALLOW",
                 "resource_urn": retention,
                 "conditions": {},
@@ -598,7 +598,7 @@ class E2ES20PrincipalPreauthorizationVerifier(BaseVerifier):
             self.infrastructure.postgresql_query,
             {
                 "enterprise_principal_count": (
-                    "(SELECT count(*) FROM authguard.iam_principal WHERE id IN ('principal-direct-reader','principal-token-editor','principal-no-data-reader','principal-direct-readers','principal-token-editors','principal-growth-job-runner'))",
+                    "(SELECT count(*) FROM authguard.iam_principal WHERE id IN ('01a23497-772c-7114-aeb7-f240899f2874','01a23497-772c-79e7-82d6-88ab824493bb','01a23497-772c-7007-8c90-fc7bfb27e3b2','01a23497-772c-7d5b-b39d-8bd5c2cd38f5','01a23497-772c-7b84-8e99-c11ed7472e83','01a23497-772c-7dd0-a2a5-12f6db3daf22'))",
                     6,
                     6,
                 ),

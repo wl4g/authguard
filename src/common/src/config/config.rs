@@ -43,6 +43,8 @@ pub struct ServerProperties {
     pub host: IpAddr,
     /// Envoy `ext_authz` Check listener.
     pub port: u16,
+    /// Authentication HTTP listener.
+    pub authn_port: u16,
     /// Workload SDK opaque scope-token resolver listener.
     pub scope_port: u16,
     #[serde(with = "humantime_serde")]
@@ -209,6 +211,8 @@ pub struct PostgresProperties {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AuthnProperties {
+    pub totp: TotpAuthnProperties,
+    pub oidc: super::OidcAuthnProperties,
     pub providers: BTreeMap<String, ProviderProperties>,
     /// Trusted relying applications for the same-origin hosted login.
     ///
@@ -258,10 +262,7 @@ pub struct ApplicationThemeProperties {
 pub struct StandaloneAuthnProperties {
     pub enabled: bool,
     pub issuer: String,
-    #[serde(rename = "credentialEncryptionKey")]
-    pub credential_encryption_key: String,
     pub password: PasswordAuthnProperties,
-    pub totp: TotpAuthnProperties,
     pub webauthn: WebauthnProperties,
 }
 
@@ -375,9 +376,11 @@ impl LdapAuthnProperties {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TotpAuthnProperties {
+    #[serde(rename = "credentialEncryptionKey")]
+    pub credential_encryption_key: String,
     pub enabled: bool,
     pub issuer: String,
     pub digits: u8,
@@ -435,6 +438,8 @@ pub struct BitcoinWalletChainProperties {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ProviderProperties {
+    #[serde(rename = "saml")]
+    Saml(super::SamlProviderProperties),
     #[serde(rename = "oidc")]
     Oidc(OidcProviderProperties),
     #[serde(rename = "oauth2")]
@@ -815,6 +820,7 @@ impl Default for ServerProperties {
             service_name: "authguard-authz".to_string(),
             host: IpAddr::from([0, 0, 0, 0]),
             port: 8080,
+            authn_port: 8082,
             scope_port: 8081,
             shutdown_timeout: Duration::from_secs(15),
             request: RequestProperties::default(),
@@ -996,6 +1002,8 @@ impl Default for OidcProviderProperties {
 impl Default for AuthnProperties {
     fn default() -> Self {
         Self {
+            totp: TotpAuthnProperties::default(),
+            oidc: super::OidcAuthnProperties::default(),
             providers: BTreeMap::new(),
             applications: BTreeMap::new(),
             challenge_ttl: Duration::from_mins(5),
@@ -1013,9 +1021,7 @@ impl Default for StandaloneAuthnProperties {
         Self {
             enabled: false,
             issuer: "authguard:standalone".to_string(),
-            credential_encryption_key: String::new(),
             password: PasswordAuthnProperties::default(),
-            totp: TotpAuthnProperties::default(),
             webauthn: WebauthnProperties::default(),
         }
     }
@@ -1027,9 +1033,23 @@ impl Default for PasswordAuthnProperties {
     }
 }
 
+impl std::fmt::Debug for TotpAuthnProperties {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TotpAuthnProperties")
+            .field("enabled", &self.enabled)
+            .field("issuer", &self.issuer)
+            .field("digits", &self.digits)
+            .field("step_seconds", &self.step_seconds)
+            .field("skew", &self.skew)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for TotpAuthnProperties {
     fn default() -> Self {
         Self {
+            credential_encryption_key: String::new(),
             enabled: false,
             issuer: "AuthGuard".to_string(),
             digits: 6,
@@ -1226,7 +1246,7 @@ impl ProviderProperties {
     pub const fn oauth(&self) -> Option<&OAuthProviderProperties> {
         match self {
             Self::OAuth2(config) | Self::OAuth2Like(config) => Some(config),
-            Self::Oidc(_) | Self::Custom(_) => None,
+            Self::Oidc(_) | Self::Saml(_) | Self::Custom(_) => None,
         }
     }
 }
@@ -1265,6 +1285,11 @@ impl AppConfigProperties {
     #[must_use]
     pub fn get_authz(&self) -> &AuthzProperties {
         &self.authz
+    }
+
+    #[must_use]
+    pub fn authn_api_addr(&self) -> SocketAddr {
+        SocketAddr::new(self.server.host, self.server.authn_port)
     }
 
     #[must_use]
@@ -1658,6 +1683,16 @@ fn validate_cache(cache: &CacheProperties) -> anyhow::Result<()> {
 }
 
 fn validate_authn(authn: &AuthnProperties, cache: &CacheProperties) -> anyhow::Result<()> {
+    if authn.totp.enabled
+        && (authn.totp.credential_encryption_key.is_empty()
+            || authn.totp.issuer.trim().is_empty()
+            || !(6..=8).contains(&authn.totp.digits)
+            || authn.totp.step_seconds == 0
+            || authn.totp.skew > 1)
+    {
+        bail!("authn.totp requires an encryption key and valid RFC 6238 policy");
+    }
+    authn.oidc.validate(&authn.token)?;
     if authn.challenge_ttl.is_zero() || authn.challenge_ttl > Duration::from_mins(15) {
         bail!("authn.challengeTtl must be between 1 second and 15 minutes");
     }
@@ -1672,9 +1707,19 @@ fn validate_authn(authn: &AuthnProperties, cache: &CacheProperties) -> anyhow::R
     }
     let needs_challenge_store = !authn.providers.is_empty()
         || authn.wallet.enabled
-        || authn.standalone.enabled
-            && (authn.standalone.totp.enabled || authn.standalone.webauthn.enabled);
-    if needs_challenge_store {
+        || authn.standalone.enabled && authn.standalone.webauthn.enabled;
+    let loopback_cache = cache.provider.eq_ignore_ascii_case("memory")
+        && reqwest::Url::parse(&authn.token.issuer).is_ok_and(|issuer| {
+            issuer.host_str().is_some_and(|host| {
+                host == "localhost"
+                    || host
+                        .trim_matches(['[', ']'])
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|address| address.is_loopback())
+            })
+        });
+    let native_challenges = authn.oidc.enabled || authn.totp.enabled;
+    if (needs_challenge_store || native_challenges) && !loopback_cache {
         if !matches!(cache.provider.to_ascii_lowercase().as_str(), "redis" | "redis_cluster") {
             bail!("interactive AuthN flows require cache.provider=Redis for one-time challenges");
         }
@@ -1694,8 +1739,8 @@ fn validate_authn(authn: &AuthnProperties, cache: &CacheProperties) -> anyhow::R
 }
 
 fn validate_standalone_authn(standalone: &StandaloneAuthnProperties) -> anyhow::Result<()> {
-    if !standalone.enabled && (standalone.totp.enabled || standalone.webauthn.enabled) {
-        bail!("standalone TOTP/WebAuthn cannot be enabled when authn.standalone.enabled=false");
+    if !standalone.enabled && standalone.webauthn.enabled {
+        bail!("standalone WebAuthn cannot be enabled when authn.standalone.enabled=false");
     }
     if standalone.enabled {
         if standalone.issuer.trim().is_empty() {
@@ -1703,18 +1748,6 @@ fn validate_standalone_authn(standalone: &StandaloneAuthnProperties) -> anyhow::
         }
         if !(8..=128).contains(&standalone.password.min_length) {
             bail!("authn.standalone.password.minLength must be between 8 and 128");
-        }
-        if standalone.totp.enabled {
-            if standalone.credential_encryption_key.trim().is_empty() {
-                bail!("authn.standalone.credentialEncryptionKey is required for TOTP");
-            }
-            if standalone.totp.issuer.trim().is_empty()
-                || !(6..=8).contains(&standalone.totp.digits)
-                || standalone.totp.step_seconds == 0
-                || standalone.totp.skew > 1
-            {
-                bail!("authn.standalone.totp requires issuer, 6-8 digits, a positive step, and skew <= 1");
-            }
         }
         if standalone.webauthn.enabled {
             let webauthn = &standalone.webauthn;

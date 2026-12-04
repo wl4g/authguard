@@ -14,6 +14,7 @@ export type LoginResponse = {
   principal: { principalId: string; kind: string; stableGroupIds: string[]; trustedClaims: Record<string, string>; acr?: string; amr: string[] }
 }
 
+export type CeremonyResponse = { principal: LoginResponse['principal']; returnUri: string }
 export type BrowserSession = { principal: LoginResponse['principal'] }
 
 export type ApplicationBrand = {
@@ -23,19 +24,27 @@ export type ApplicationBrand = {
   theme?: { id: string; stylesheet: string } | null
 }
 
-export type AuthMetadata = {
+export type FederationProviderMetadata = { enabled: boolean; id: string; issuer: string; authorizationEndpoint: string }
+type FederationMetadata<T> = { enabled: boolean; providers: T[] }
+type TotpMetadata = { enabled: boolean }
+export type OidcMetadata = {
+  enabled: boolean; issuer: string; clientId: string; redirectUri: string; authorizationEndpoint: string; tokenEndpoint: string; jwksUri: string; scope: string
+}
+export type AuthnMetadata = {
   version: string
-  application?: ApplicationBrand | null
-  methods: { password: boolean; totp: boolean; webauthn: boolean; wallet: boolean }
-  oauth2: { providers: Array<{ id: string; protocol: string; issuer: string; authorizationEndpoint: string }> }
-  standalone: {
-    enabled: boolean; password: boolean; totp: boolean; webauthn: boolean
-    loginEndpoint: string; registrationEndpoint: string
-    webauthnRegistrationChallengeEndpoint: string; webauthnRegistrationVerifyEndpoint: string
-    webauthnAuthenticationChallengeEndpoint: string; webauthnAuthenticationVerifyEndpoint: string
+  bizApp: ApplicationBrand | null
+  federation: {
+    ldap: FederationMetadata<{ enabled: boolean; id: string; issuer: string; loginEndpoint: string; totp: TotpMetadata }>
+    oauth2: FederationMetadata<FederationProviderMetadata>
+    oidc: FederationMetadata<FederationProviderMetadata>
+    saml: FederationMetadata<FederationProviderMetadata>
   }
-  ldap: { enabled: boolean; loginEndpoint: string }
-  wallet: { enabled: boolean; chains: string[]; contractVerificationChains: string[]; challengeEndpoint: string; verifyEndpoint: string; linkEndpoint: string }
+  standalone: {
+    oidc: OidcMetadata
+    password: { enabled: boolean; loginEndpoint: string; registrationEndpoint: string; totp: TotpMetadata }
+    webauthn: { enabled: boolean; registrationChallengeEndpoint: string; registrationVerifyEndpoint: string; authenticationChallengeEndpoint: string; authenticationVerifyEndpoint: string }
+    wallet: { enabled: boolean; chains: string[]; contractVerificationChains: string[]; challengeEndpoint: string; verifyEndpoint: string; linkEndpoint: string }
+  }
 }
 
 const authnBase = (import.meta.env.VITE_AUTHN_BASE_URL || '').replace(/\/$/, '')
@@ -56,7 +65,7 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
 
 export function authn<T>(path: string, init?: RequestInit) { return json<T>(`${authnBase}${path}`, init) }
 export function authnUrl(path: string) { return `${authnBase}${path}` }
-export function metadata() { return authn<AuthMetadata>('/.well-known/authn.json') }
+export function metadata() { return authn<AuthnMetadata>('/.well-known/authn.json') }
 export function browserSession() { return authn<BrowserSession>('/auth/session') }
 export function logout() { return authn<void>('/auth/logout', { method: 'POST' }) }
 

@@ -2,12 +2,12 @@ use std::collections::BTreeMap;
 
 use authguard_authn::config::{PostgresProperties, SqliteProperties};
 use authguard_authn::model::{
-    ExternalIdentity, IamPrincipalInfo, IamStandaloneCredential, PrincipalKind, PrincipalStatus,
-    StandaloneCredentialKind,
+    CredentialKind, ExternalIdentity, IamCredential, IamPrincipalInfo, PrincipalKind,
+    PrincipalStatus,
 };
 use authguard_authn::storage::{
-    AuthnPostgresRepository, AuthnSqliteRepository, IdentityBindingRepository,
-    IdentityRepositoryError, StandaloneCredentialRepository,
+    AuthnPostgresRepository, AuthnSqliteRepository, CredentialRepository,
+    IdentityBindingRepository, IdentityRepositoryError,
 };
 use serde_json::json;
 
@@ -41,10 +41,10 @@ async fn postgres_persists_canonical_principal_identity_bindings() {
 
 async fn assert_standalone_credential_contract<R>(repository: &R)
 where
-    R: IdentityBindingRepository + StandaloneCredentialRepository,
+    R: IdentityBindingRepository + CredentialRepository,
 {
     let principal = IamPrincipalInfo {
-        id: "principal-standalone-storage-contract".to_string(),
+        id: "01a2347d-677f-75e9-8393-d925c9406239".to_string(),
         kind: PrincipalKind::User,
         display_name: "Standalone User".to_string(),
         status: PrincipalStatus::Active,
@@ -62,10 +62,10 @@ where
         .expect("persist standalone identity");
     let key = identity.key().expect("standalone key");
     repository
-        .create_credential(&IamStandaloneCredential {
-            id: "pwd-storage-contract".to_string(),
+        .create_credential(&IamCredential {
+            id: "01a2347d-6783-7ce5-8de2-66d3d11060a9".to_string(),
             identity: key.clone(),
-            kind: StandaloneCredentialKind::Password,
+            kind: CredentialKind::Password,
             credential_key: Some("alice@example.com".to_string()),
             secret_data: Some("$argon2id$v=19$example".to_string()),
             credential_data: None,
@@ -73,11 +73,7 @@ where
         .await
         .expect("persist password credential");
     let found = repository
-        .find_by_key(
-            "authguard:standalone",
-            StandaloneCredentialKind::Password,
-            "alice@example.com",
-        )
+        .find_by_key("authguard:standalone", CredentialKind::Password, "alice@example.com")
         .await
         .expect("find password credential")
         .expect("password credential exists");
@@ -85,10 +81,10 @@ where
     assert_eq!(found.credential.identity, key);
 
     repository
-        .create_credential(&IamStandaloneCredential {
-            id: "totp-storage-contract".to_string(),
+        .create_credential(&IamCredential {
+            id: "01a2347d-6785-7604-ab56-f7d380f1d28f".to_string(),
             identity: key.clone(),
-            kind: StandaloneCredentialKind::Totp,
+            kind: CredentialKind::Totp,
             credential_key: None,
             secret_data: Some("v1:encrypted".to_string()),
             credential_data: Some(json!({"lastCounter": 40})),
@@ -96,24 +92,24 @@ where
         .await
         .expect("persist TOTP credential");
     assert!(repository
-        .advance_totp_counter("totp-storage-contract", 41)
+        .advance_totp_counter("01a2347d-6785-7604-ab56-f7d380f1d28f", 41)
         .await
         .expect("advance TOTP counter"));
     assert!(!repository
-        .advance_totp_counter("totp-storage-contract", 41)
+        .advance_totp_counter("01a2347d-6785-7604-ab56-f7d380f1d28f", 41)
         .await
         .expect("reject replayed TOTP counter"));
     let totp = repository
-        .list_by_identity(&key, StandaloneCredentialKind::Totp)
+        .list_by_identity(&key, CredentialKind::Totp)
         .await
         .expect("list TOTP credentials");
     assert_eq!(totp[0].credential_data, Some(json!({"lastCounter": 41})));
 
     repository
-        .create_credential(&IamStandaloneCredential {
-            id: "webauthn-storage-contract".to_string(),
+        .create_credential(&IamCredential {
+            id: "01a2347d-6786-7dc8-b181-8e55bb21a447".to_string(),
             identity: key,
-            kind: StandaloneCredentialKind::Webauthn,
+            kind: CredentialKind::Webauthn,
             credential_key: Some("credential-id".to_string()),
             secret_data: None,
             credential_data: Some(json!({"cred": {"counter": 1}})),
@@ -122,7 +118,7 @@ where
         .expect("persist WebAuthn credential");
     assert!(repository
         .compare_and_swap_credential_data(
-            "webauthn-storage-contract",
+            "01a2347d-6786-7dc8-b181-8e55bb21a447",
             &json!({"cred": {"counter": 1}}),
             &json!({"cred": {"counter": 3}}),
         )
@@ -130,7 +126,7 @@ where
         .expect("advance WebAuthn credential state"));
     assert!(!repository
         .compare_and_swap_credential_data(
-            "webauthn-storage-contract",
+            "01a2347d-6786-7dc8-b181-8e55bb21a447",
             &json!({"cred": {"counter": 1}}),
             &json!({"cred": {"counter": 2}}),
         )
@@ -143,7 +139,7 @@ where
     R: IdentityBindingRepository,
 {
     let principal = IamPrincipalInfo {
-        id: "principal-storage-contract".to_string(),
+        id: "01a2347d-6780-70b7-a90c-ac91481c1570".to_string(),
         kind: PrincipalKind::User,
         display_name: "Storage Contract User".to_string(),
         status: PrincipalStatus::Active,

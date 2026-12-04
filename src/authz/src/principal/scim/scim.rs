@@ -22,9 +22,6 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine as _;
-use rand::RngCore as _;
 use serde_json::Value;
 
 use super::super::{
@@ -391,12 +388,11 @@ fn resource_claims(
 
 fn principal_id_or_new(value: String) -> Result<String, PrincipalDiscoveryError> {
     if !value.is_empty() {
-        require_identifier("canonical Principal ID", &value)?;
+        authguard_common::utils::parse_id(&value)
+            .map_err(|error| PrincipalDiscoveryError::InvalidQuery(error.to_string()))?;
         return Ok(value);
     }
-    let mut random = [0_u8; 18];
-    rand::rng().fill_bytes(&mut random);
-    Ok(format!("P_{}", URL_SAFE_NO_PAD.encode(random)))
+    Ok(authguard_common::utils::new_id())
 }
 
 fn require_schema(schemas: &[String], expected: &str) -> Result<(), PrincipalDiscoveryError> {

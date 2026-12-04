@@ -2,12 +2,11 @@
 
 mod console;
 
-use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use anyhow::Context as _;
 use authguard_common::config::{AppConfig, DEFAULT_CONFIG};
-use clap::{Args, Parser, Subcommand};
+use clap::{Parser, Subcommand};
 
 use crate::console::ConsoleOptions;
 
@@ -33,34 +32,31 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Run unified OAuth, standalone credential, and optional wallet authentication.
-    Authn(AuthnOptions),
+    /// Run the OIDC server, credential verification, and identity federation.
+    Authn,
     /// Run the Envoy `ext_authz`, workload scope, product API, and management listeners.
     Authz,
     /// Open the administrative console or execute one console command.
     Console(ConsoleOptions),
 }
 
-#[derive(Debug, Args)]
-struct AuthnOptions {
-    /// Override the `AuthN` HTTP listen address.
-    #[arg(long, default_value = "0.0.0.0:8082", value_name = "HOST:PORT")]
-    bind: SocketAddr,
-}
-
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Command::Authn(options) => run_authn(&cli.config, options.bind),
+        Command::Authn => run_authn(&cli.config),
         Command::Authz => run_authz(&cli.config),
-        Command::Console(options) => runtime(2)?.block_on(options.run()),
+        Command::Console(options) => {
+            let config = AppConfig::load(&cli.config)?;
+            runtime(config.server.performance.worker_threads)?.block_on(options.run(&config))
+        }
     }
 }
 
-fn run_authn(config_file: &std::path::Path, bind: SocketAddr) -> anyhow::Result<()> {
+fn run_authn(config_file: &std::path::Path) -> anyhow::Result<()> {
     let config = AppConfig::load_authn(config_file)?;
-    runtime(config.server.performance.worker_threads)?.block_on(authguard_authn::server::run(bind))
+    runtime(config.server.performance.worker_threads)?
+        .block_on(authguard_authn::server::AuthnServer::run())
 }
 
 fn run_authz(config_file: &std::path::Path) -> anyhow::Result<()> {
@@ -76,3 +72,7 @@ fn runtime(worker_threads: usize) -> anyhow::Result<tokio::runtime::Runtime> {
         .build()
         .context("build AuthGuard Tokio runtime")
 }
+
+#[cfg(test)]
+#[path = "../tests/main/mod.rs"]
+mod tests;

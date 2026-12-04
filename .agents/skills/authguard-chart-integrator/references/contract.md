@@ -52,7 +52,7 @@ releases and enable it only for the separately managed AuthGuard release.
 
 ## 3. Routing boundary
 
-Web owns `/auth/login`, `/auth/account/security`, and `/auth/assets/*` (including the federation entry); AuthN owns
+Web owns GET `/auth/login`, `/auth/oidc/callback`, `/auth/account/security`, and `/auth/assets/*` (including the federation entry); AuthN owns
 `/.well-known/*` and `/auth/*`. Web also publishes `/auth/assets/authguard-remoteEntry.js`. The dedicated `/auth/management/api/*` route rewrites to the AuthZ management API without claiming the business API namespace. The business service Helm Chart retains `/api/*` and `/*`. The
 browser-facing business Web route MUST use that same Gateway origin; a NodePort, port-forward, or
 direct Service URL bypasses Hosted Login routing and is not a valid integration endpoint. Protect
@@ -112,3 +112,62 @@ without this delta, retain the built-in cyan fallback.
 - Normal service upgrades cannot own, upgrade, or delete the separate AuthGuard release.
 
 React applications also complete the default [federation integration](federation.md) and its acceptance checks.
+
+## 6. Unified OIDC user/workload authentication
+
+Enable `authn.oidc` in the Authguard runtime configuration only after registering its clients.
+Set `authn.token.issuer` to the actual public HTTPS Gateway origin. Register the UI application
+with `grantTypes: [authorization_code]`, `tokenEndpointAuthMethod: none`, exact HTTPS
+`redirectUris`, and scopes `openid`, `profile`, `api`. The shipped first-party UI can use
+`browserSession: true` only at the issuer origin with its `/auth/oidc/callback` route; the client key must match the Application ID. A separate
+business origin implements its own OIDC RP callback and session; it must not receive the
+Authguard first-party cookie. Users authenticate in Hosted Login; password/TOTP endpoints remain
+private ceremony APIs and are never exposed as a password grant or client credentials.
+
+Register each workload independently with `grantTypes: [client_credentials]`,
+`tokenEndpointAuthMethod: private_key_jwt`, its own active WORKLOAD `principalId`, audience,
+short `tokenTtl`, `scopes: [api]`, and trusted `claims` (`tenant_id`, `env`, `component`).
+Register the workload's RS256 RSA public JWKs under `jwks.keys` (distinct `kid`, at least
+2048 bits, at most eight keys); never place private key material in AuthN configuration.
+Mount the PKCS#8 private key only in the business Pod. Use a new `kid` and overlapping public
+keys for rotation, then remove the old key. RoleBindings remain separate; registration grants
+no business permissions. Client IDs such as `browser` never infer identity type.
+Password/TOTP, wallet, Passkey and federation ceremonies establish an AS login session only.
+Both USER Authorization Code + PKCE and WORKLOAD Client Credentials obtain business tokens
+exclusively from `/auth/oidc/token`; no password grant or legacy token endpoints exist.
+Federation `connect` returns JSON `{authorizationUri}` and a browser-bound state cookie; navigate the browser to that URI. Callbacks consume that bound state before establishing the AS session.
+External OIDC providers use `/auth/federation/oidc/{provider}/{connect,callback}`, OAuth-like
+providers use `/auth/federation/oauth2/{provider}/{connect,callback}`, and LDAP verifies through
+`/auth/federation/ldap/verify`. Passkey ceremonies use `/auth/webauthn/*`.
+
+SDK configuration belongs to `sdk.authn.*`: use the shared `AUTHGUARD__` prefix,
+double underscores between levels, and single underscores within leaf names.
+Inject `AUTHGUARD__SDK__AUTHN__TOKEN_ENDPOINT`, `AUTHGUARD__SDK__AUTHN__CLIENT_ID`,
+`AUTHGUARD__SDK__AUTHN__PRIVATE_KEY_FILE`, `AUTHGUARD__SDK__AUTHN__KEY_ID`, optional `AUTHGUARD__SDK__AUTHN__SCOPE`/`AUTHGUARD__SDK__AUTHN__TLS_CA_FILE`
+into each business Pod and construct one `AuthguardAuthnClient` per identity. The four SDK languages
+(Rust/Go/Java/Python; Java serves JDBC and JPA) refresh and cache in memory with single-flight.
+Use HTTPS and mounted credentials. A 401 may conditionally invalidate the token used; a 403 does
+not trigger reauthentication, and the SDK never replays business writes.
+
+Production OIDC/TOTP challenges require shared Redis. An in-process cache is accepted only for
+an issuer on literal loopback/localhost development. Principal-owned `authn.totp` factors
+apply equally to local and LDAP user passwords, using the single `authn.totp.credentialEncryptionKey` Secret value. All internal IAM IDs
+and configured workload `principalId` values must be UUID v7, obtained from Principal creation/materialization. Do not create a second credential store or compatibility aliases. Validate discovery, PKCE/nonce/single-use
+codes, SDK TLS/cache/rotation, disabled Principals and absence of browser cookies on workload
+responses through the unified E2E runner (scenario 33); retain deployed Envoy/PDP cases as well.
+
+Capability discovery uses metadata v2: `bizApp`, `federation.{ldap,oauth2,oidc,saml}.{enabled,providers}`,
+and the leaf `enabled` flags in `standalone.{password,webauthn,wallet,oidc}`. UI integrations must
+honor both protocol and provider flags. Native RP settings live in `standalone.oidc`; no flat
+`methods` or provider aliases exist. Service CLI accepts only `--config` / `-c` for configuration;
+AuthN's socket comes from `server.host` / `server.authn_port`.
+
+For SAML, configure a `type: saml` provider with expected `issuer`, `entityId`, exact `callbackUrl`,
+and trusted HTTPS `metadataUrl` or local `metadataFile`. Register its `/metadata` SP descriptor
+with the IdP; `/connect` and `/link` start Redirect Web SSO, `/callback` receives POST assertions.
+Inject paired SP `privateKeyB64`/`certificateB64` (or file sources) through existing recursive Secret
+paths; request signing is required when the IdP requests it. Signed assertions, original-request
+and browser binding, lifetime, audience/recipient and shared-cache replay checks are mandatory.
+SAML also establishes only an AS session; business tokens still come from `/auth/oidc/token`.
+Publish overlapping IdP certificates and roll AuthN before removing the old key. Artifact/ECP,
+unsolicited login, encrypted/multiple assertions and SLO are not advertised or accepted.

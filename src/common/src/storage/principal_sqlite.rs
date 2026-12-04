@@ -1,4 +1,5 @@
 //! `SQLite` persistence for the shared canonical Principal aggregate.
+use crate::utils::{new_uuid, parse_id};
 
 use std::ops::Deref;
 
@@ -45,6 +46,15 @@ impl Deref for AuthnSqliteRepository {
 
 #[async_trait]
 impl IdentityBindingRepository for AuthnSqliteRepository {
+    async fn find_principal(
+        &self,
+        id: &str,
+    ) -> Result<Option<IamPrincipalInfo>, IdentityRepositoryError> {
+        sqlite_select!(optional &self.pool, IamPrincipalInfo,
+            "SELECT id, kind, display_name, status, JSON(authorization_state) AS authorization_state FROM iam_principal WHERE id = ?",
+            parse_id(id)?,
+        ).map_err(map_identity_error)
+    }
     async fn find_principal_by_identity(
         &self,
         identity: &ExternalIdentityKey,
@@ -78,7 +88,7 @@ impl IdentityBindingRepository for AuthnSqliteRepository {
             &mut *transaction,
             "INSERT INTO iam_principal(id, kind, display_name, status, authorization_state) \
              VALUES (?, ?, ?, ?, JSON(?))",
-            &principal.id,
+            parse_id(&principal.id)?,
             principal.kind.as_str(),
             &principal.display_name,
             principal.status.as_str(),
@@ -88,9 +98,10 @@ impl IdentityBindingRepository for AuthnSqliteRepository {
         sqlite_insert!(
             &mut *transaction,
             "INSERT INTO iam_principal_identity(\
-                principal_id, provider, issuer, subject, claims, last_authenticated_at\
-             ) VALUES (?, ?, ?, ?, JSON(?), CURRENT_TIMESTAMP)",
-            &principal.id,
+                id, principal_id, provider, issuer, subject, claims, last_authenticated_at\
+             ) VALUES (?, ?, ?, ?, ?, JSON(?), CURRENT_TIMESTAMP)",
+            new_uuid(),
+            parse_id(&principal.id)?,
             &identity.provider,
             &identity.issuer,
             &identity.subject,
@@ -115,16 +126,17 @@ impl IdentityBindingRepository for AuthnSqliteRepository {
             "SELECT id, kind, display_name, status, \
                     JSON(authorization_state) AS authorization_state \
              FROM iam_principal WHERE id = ?",
-            principal_id,
+            parse_id(principal_id)?,
         )
         .map_err(map_identity_error)?
         .ok_or_else(|| IdentityRepositoryError::Backend("missing principal".to_string()))?;
         sqlite_insert!(
             &mut *transaction,
             "INSERT INTO iam_principal_identity(\
-                principal_id, provider, issuer, subject, claims, last_authenticated_at\
-             ) VALUES (?, ?, ?, ?, JSON(?), CURRENT_TIMESTAMP)",
-            principal_id,
+                id, principal_id, provider, issuer, subject, claims, last_authenticated_at\
+             ) VALUES (?, ?, ?, ?, ?, JSON(?), CURRENT_TIMESTAMP)",
+            new_uuid(),
+            parse_id(principal_id)?,
             &identity.provider,
             &identity.issuer,
             &identity.subject,
@@ -146,7 +158,7 @@ impl IdentityBindingRepository for AuthnSqliteRepository {
                 WHERE principal_id = ? AND provider = ?\
              )",
         )
-        .bind(principal_id)
+        .bind(parse_id(principal_id)?)
         .bind(provider)
         .fetch_one(&self.pool)
         .await
@@ -164,7 +176,7 @@ impl IdentityBindingRepository for AuthnSqliteRepository {
             "DELETE FROM iam_principal_identity \
              WHERE principal_id = ? AND provider = ? AND issuer = ? AND subject = ?",
         )
-        .bind(principal_id)
+        .bind(parse_id(principal_id)?)
         .bind(&identity.provider)
         .bind(&identity.issuer)
         .bind(&identity.subject)
@@ -175,8 +187,8 @@ impl IdentityBindingRepository for AuthnSqliteRepository {
             "DELETE FROM iam_principal WHERE id = ? \
              AND NOT EXISTS (SELECT 1 FROM iam_principal_identity WHERE principal_id = ?)",
         )
-        .bind(principal_id)
-        .bind(principal_id)
+        .bind(parse_id(principal_id)?)
+        .bind(parse_id(principal_id)?)
         .execute(&mut *transaction)
         .await
         .map_err(map_identity_error)?;
@@ -197,7 +209,7 @@ impl PrincipalRepository for AuthzSqliteRepository {
                 kind = excluded.kind, display_name = excluded.display_name, \
                 status = excluded.status, authorization_state = excluded.authorization_state, \
                 last_seen_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP",
-            &principal.id,
+            parse_id(&principal.id)?,
             principal.kind.as_str(),
             &principal.display_name,
             principal.status.as_str(),
@@ -223,7 +235,7 @@ impl PrincipalRepository for AuthzSqliteRepository {
                 status = excluded.status, authorization_state = excluded.authorization_state, \
                 last_seen_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP",
         )
-        .bind(&principal.id)
+        .bind(parse_id(&principal.id)?)
         .bind(principal.kind.as_str())
         .bind(&principal.display_name)
         .bind(principal.status.as_str())
@@ -232,13 +244,14 @@ impl PrincipalRepository for AuthzSqliteRepository {
         .await?;
         let bound = sqlx::query(
             "INSERT INTO iam_principal_identity(\
-                principal_id, provider, issuer, subject, claims, last_authenticated_at\
-             ) VALUES (?, ?, ?, ?, JSON(?), CURRENT_TIMESTAMP) \
+                id, principal_id, provider, issuer, subject, claims, last_authenticated_at\
+             ) VALUES (?, ?, ?, ?, ?, JSON(?), CURRENT_TIMESTAMP) \
              ON CONFLICT(provider, issuer, subject) DO UPDATE SET \
                 claims = excluded.claims, last_authenticated_at = CURRENT_TIMESTAMP \
              WHERE iam_principal_identity.principal_id = excluded.principal_id",
         )
-        .bind(&identity.principal_id)
+        .bind(new_uuid())
+        .bind(parse_id(&identity.principal_id)?)
         .bind(&identity.provider)
         .bind(&identity.issuer)
         .bind(&identity.subject)
@@ -259,7 +272,7 @@ impl PrincipalRepository for AuthzSqliteRepository {
             "SELECT id, kind, display_name, status, \
                     JSON(authorization_state) AS authorization_state \
              FROM iam_principal WHERE id = ?",
-            id,
+            parse_id(id)?,
         )?)
     }
 
@@ -292,7 +305,7 @@ impl PrincipalRepository for AuthzSqliteRepository {
             "SELECT principal_id, provider, issuer, subject, JSON(claims) AS claims \
              FROM iam_principal_identity \
              WHERE principal_id = ? AND provider = ?",
-            principal_id,
+            parse_id(principal_id)?,
             provider,
         )?)
     }
@@ -308,7 +321,7 @@ impl PrincipalRepository for AuthzSqliteRepository {
         );
         let mut values = query.separated(", ");
         for id in ids {
-            values.push_bind(id);
+            values.push_bind(parse_id(id)?);
         }
         values.push_unseparated(") ORDER BY id");
         Ok(query.build_query_as::<IamPrincipalInfo>().fetch_all(&self.pool).await?)
@@ -327,11 +340,12 @@ impl PrincipalRepository for AuthzSqliteRepository {
             "SELECT id, kind, display_name, status, \
                     JSON(authorization_state) AS authorization_state \
              FROM iam_principal \
-             WHERE id > ? \
+             WHERE (? IS NULL OR id > ?) \
                AND (? = '%' OR LOWER(display_name) LIKE LOWER(?) ESCAPE '\\' \
-                             OR LOWER(id) LIKE LOWER(?) ESCAPE '\\') \
+                             OR LOWER(hex(id)) LIKE REPLACE(LOWER(?), '-', '') ESCAPE '\\') \
              ORDER BY id LIMIT ?",
-            after_id.unwrap_or(""),
+            after_id.map(parse_id).transpose()?,
+            after_id.map(parse_id).transpose()?,
             &pattern,
             &pattern,
             &pattern,
@@ -353,12 +367,12 @@ impl PrincipalRepository for AuthzSqliteRepository {
              RETURNING id, kind, display_name, status, \
                        JSON(authorization_state) AS authorization_state",
             status.as_str(),
-            id,
+            parse_id(id)?,
         )?)
     }
 
     async fn delete(&self, id: &str) -> anyhow::Result<bool> {
-        match sqlite_delete!(&self.pool, "DELETE FROM iam_principal WHERE id = ?", id) {
+        match sqlite_delete!(&self.pool, "DELETE FROM iam_principal WHERE id = ?", parse_id(id)?) {
             Ok(result) => Ok(result.rows_affected() == 1),
             Err(sqlx::Error::Database(error))
                 if error.is_foreign_key_violation()

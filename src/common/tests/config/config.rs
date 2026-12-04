@@ -14,6 +14,24 @@ impl AppConfigProperties {
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
+#[test]
+fn native_oidc_requires_shared_cache_outside_loopback_development() {
+    let mut authn = AuthnProperties::default();
+    authn.oidc.enabled = true;
+    authn.token.issuer = "https://login.authguard.example".into();
+    let cache = CacheProperties::default();
+    assert!(validate_authn(&authn, &cache).is_err());
+    authn.token.issuer = "https://localhost:8443".into();
+    validate_authn(&authn, &cache).unwrap();
+    authn.oidc.enabled = false;
+    authn.totp.enabled = true;
+    assert!(validate_authn(&authn, &cache).is_err());
+    authn.totp.credential_encryption_key = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=".into();
+    validate_authn(&authn, &cache).unwrap();
+    authn.token.issuer = "https://login.authguard.example".into();
+    assert!(validate_authn(&authn, &cache).is_err());
+}
+
 struct EnvCleanup(Vec<&'static str>);
 
 impl Drop for EnvCleanup {
@@ -228,7 +246,7 @@ providers:
     issuer: https://sso.example.com/realms/corporate
     clientId: authguard
     clientSecret: test-only-secret
-    callbackUrl: https://app.example.com/auth/oauth2/corporate-oidc/callback
+    callbackUrl: https://app.example.com/auth/federation/oidc/corporate-oidc/callback
     scopes: [openid, profile, email]
     userinfo: true
     tokenIntrospection:
@@ -300,14 +318,15 @@ fn annotated_default_configuration_is_valid() {
 }
 
 #[test]
-fn password_only_standalone_does_not_require_redis_but_mfa_does() {
+fn password_only_standalone_does_not_require_redis_but_totp_does() {
     let mut authn = AuthnProperties::default();
     authn.standalone.enabled = true;
     let cache = CacheProperties::default();
 
     validate_authn(&authn, &cache).expect("password-only standalone AuthN");
 
-    authn.standalone.totp.enabled = true;
+    authn.totp.enabled = true;
+    authn.totp.credential_encryption_key = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=".into();
     assert!(validate_authn(&authn, &cache)
         .expect_err("TOTP must require Redis")
         .to_string()

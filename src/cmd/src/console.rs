@@ -10,14 +10,6 @@ use serde_json::Value;
 
 #[derive(Debug, Args)]
 pub struct ConsoleOptions {
-    /// `AuthZ` API endpoint.
-    #[arg(long, default_value = "http://127.0.0.1:9090")]
-    endpoint: String,
-
-    /// `AuthGuard` API bearer token.
-    #[arg(long, hide_env_values = true)]
-    token: String,
-
     #[command(subcommand)]
     operation: Option<ConsoleOperation>,
 }
@@ -153,11 +145,21 @@ struct InteractiveCommand {
 }
 
 impl ConsoleOptions {
-    pub async fn run(self) -> anyhow::Result<()> {
-        if self.token.trim().is_empty() {
-            bail!("--token is required");
+    pub async fn run(
+        self,
+        config: &authguard_common::config::AppConfigProperties,
+    ) -> anyhow::Result<()> {
+        let api = &config.authz.api;
+        if api.token.trim().is_empty() {
+            bail!("authz.api.token is required");
         }
-        let client = ConsoleClient::new(&self.endpoint, self.token)?;
+        let host = if api.host.is_unspecified() {
+            std::net::IpAddr::from([127, 0, 0, 1])
+        } else {
+            api.host
+        };
+        let endpoint = format!("http://{}", std::net::SocketAddr::new(host, api.port));
+        let client = ConsoleClient::new(&endpoint, api.token.clone())?;
         match self.operation {
             Some(operation) => client.execute(operation).await,
             None if io::stdin().is_terminal() => client.repl().await,
@@ -375,23 +377,5 @@ async fn response_error<T>(response: Response) -> anyhow::Result<T> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn maps_api_resources_to_versioned_api_paths() {
-        assert_eq!(collection_path(MutableResource::Role), "/api/v1/roles");
-        assert_eq!(item_path(ItemResource::Principal, "P123"), "/api/v1/principals/P123");
-        assert_eq!(
-            delete_item_path(DeleteResource::RoleBinding, "rb-1"),
-            "/api/v1/role-bindings/rb-1"
-        );
-    }
-
-    #[test]
-    fn parses_batch_api_command() {
-        let command = InteractiveCommand::try_parse_from(["list", "principals", "--limit", "5"])
-            .expect("valid API command");
-        assert!(matches!(command.operation, ConsoleOperation::List { limit: 5, .. }));
-    }
-}
+#[path = "../tests/console/mod.rs"]
+mod tests;

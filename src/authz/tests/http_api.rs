@@ -31,8 +31,8 @@ use tonic::Request;
 use tower::ServiceExt as _;
 
 const ISSUER: &str = "https://identity.example.com/realms/customer-growth";
-const USER_ID: &str = "principal-alice";
-const GROUP_ID: &str = "principal-growth-team";
+const USER_ID: &str = "01a2347d-6777-7e14-9f56-c940028305f9";
+const GROUP_ID: &str = "01a2347d-677c-738e-bf80-33d23594486a";
 const CONTEXT_SIGNING_KEY: [u8; 32] = [7; 32];
 
 struct TestRuntime {
@@ -107,15 +107,15 @@ fn policy() -> IamPolicyInfo {
             }],
         }],
         roles: vec![IamRoleInfo {
-            id: "customer-growth-reader".to_string(),
+            id: "01a2347d-676e-7516-a62d-40e712239e86".to_string(),
             name: "Customer Growth Reader".to_string(),
             description: String::new(),
             action_ids: vec!["customer-growth.job.read".to_string()],
         }],
         role_bindings: vec![IamRoleBindingInfo {
-            id: "growth-team-reader".to_string(),
+            id: "01a2347d-6771-737e-9f8d-39a4436ead41".to_string(),
             principal_id: GROUP_ID.to_string(),
-            role_id: "customer-growth-reader".to_string(),
+            role_id: "01a2347d-676e-7516-a62d-40e712239e86".to_string(),
             effect: Effect::Allow,
             resource_urn: "urn:iam:prod:customer-growth:global:example-corp:workspace/growth/project/acquisition/job/*".to_string(),
             conditions: AuthorizationConditionSpec::default(),
@@ -267,7 +267,11 @@ async fn assert_deleted_policy_resources(app: &axum::Router, uris: &[&str]) {
 async fn assert_updated_role_is_listed(app: &axum::Router, expected_revision: u64) {
     let get_role = app
         .clone()
-        .oneshot(api_request(Method::GET, "/api/v1/roles/customer-growth-runner", &json!({})))
+        .oneshot(api_request(
+            Method::GET,
+            "/api/v1/roles/01a2347d-676f-7fdd-8087-2c2b0ae39d9f",
+            &json!({}),
+        ))
         .await
         .expect("get role");
     assert_eq!(get_role.status(), StatusCode::OK);
@@ -309,12 +313,21 @@ async fn unknown_canonical_principal_fails_closed_without_jit_creation() {
     let runtime = runtime(ScopeDeliveryProperties::default()).await;
     let response = runtime
         .authorization
-        .check(Request::new(check_request(Some(&jwt("principal-new-user", "USER", &[GROUP_ID])))))
+        .check(Request::new(check_request(Some(&jwt(
+            "01a23491-29ca-7e22-8dfb-6f4283b15776",
+            "USER",
+            &[GROUP_ID],
+        )))))
         .await
         .expect("check")
         .into_inner();
     assert_eq!(response.status.as_ref().expect("status").code, tonic::Code::Unauthenticated as i32);
-    assert!(runtime.repository.get("principal-new-user").await.expect("query").is_none());
+    assert!(runtime
+        .repository
+        .get("01a23491-29ca-7e22-8dfb-6f4283b15776")
+        .await
+        .expect("query")
+        .is_none());
 }
 
 #[tokio::test]
@@ -322,7 +335,7 @@ async fn canonical_principal_ids_drive_resolution() {
     let runtime = runtime(ScopeDeliveryProperties::default()).await;
     runtime
         .repository
-        .upsert(&principal("principal-bob", "Bob", PrincipalKind::User))
+        .upsert(&principal("01a2347d-6778-7309-85aa-94ebad3dea09", "Bob", PrincipalKind::User))
         .await
         .expect("second IamPrincipalInfo");
     let first = authguard_common::AuthenticatedPrincipalContext {
@@ -334,7 +347,7 @@ async fn canonical_principal_ids_drive_resolution() {
         amr: Vec::new(),
     };
     let second = authguard_common::AuthenticatedPrincipalContext {
-        principal_id: "principal-bob".to_string(),
+        principal_id: "01a2347d-6778-7309-85aa-94ebad3dea09".to_string(),
         ..first.clone()
     };
     let first = runtime.principals.resolve_request(&first).await.expect("first");
@@ -349,7 +362,7 @@ async fn unknown_group_principal_is_ignored() {
     let identity = authguard_common::AuthenticatedPrincipalContext {
         principal_id: USER_ID.to_string(),
         kind: PrincipalKind::User,
-        stable_group_ids: vec!["principal-not-materialized".to_string()],
+        stable_group_ids: vec!["01a23491-29cb-73bd-9ccf-cd5d728d132f".to_string()],
         trusted_claims: HashMap::new(),
         acr: None,
         amr: Vec::new(),
@@ -385,9 +398,9 @@ async fn explicit_user_deny_overrides_group_allow_on_the_envoy_path() {
         .create_role_binding(
             1,
             IamRoleBindingInfo {
-                id: "alice-sensitive-job-deny".to_string(),
+                id: "01a2347d-6764-7265-a329-9614e0b77458".to_string(),
                 principal_id: USER_ID.to_string(),
-                role_id: "customer-growth-reader".to_string(),
+                role_id: "01a2347d-676e-7516-a62d-40e712239e86".to_string(),
                 effect: Effect::Deny,
                 resource_urn: "urn:iam:prod:customer-growth:global:example-corp:workspace/growth/project/acquisition/job/daily-acquisition-score".to_string(),
                 conditions: AuthorizationConditionSpec::default(),
@@ -608,7 +621,7 @@ async fn policy_crud_rejects_referenced_resources_and_stale_revision() {
         .clone()
         .oneshot(api_mutation(
             Method::DELETE,
-            "/api/v1/roles/customer-growth-reader",
+            "/api/v1/roles/01a2347d-676e-7516-a62d-40e712239e86",
             1,
             &json!({}),
         ))
@@ -702,7 +715,7 @@ async fn action_role_and_role_binding_support_complete_api_crud() {
             "/api/v1/roles",
             3,
             &json!({
-                "id":"customer-growth-runner",
+                "id":"01a2347d-676f-7fdd-8087-2c2b0ae39d9f",
                 "name":"Customer Growth Runner",
                 "description":"Runs approved jobs",
                 "action_ids":["customer-growth.job.execute"]
@@ -716,10 +729,10 @@ async fn action_role_and_role_binding_support_complete_api_crud() {
         .clone()
         .oneshot(api_mutation(
             Method::PUT,
-            "/api/v1/roles/customer-growth-runner",
+            "/api/v1/roles/01a2347d-676f-7fdd-8087-2c2b0ae39d9f",
             4,
             &json!({
-                "id":"customer-growth-runner",
+                "id":"01a2347d-676f-7fdd-8087-2c2b0ae39d9f",
                 "name":"Customer Growth Job Runner",
                 "description":"Runs approved customer growth jobs",
                 "action_ids":["customer-growth.job.execute"]
@@ -732,9 +745,9 @@ async fn action_role_and_role_binding_support_complete_api_crud() {
     assert_updated_role_is_listed(&app, 5).await;
 
     let binding = json!({
-        "id":"alice-customer-growth-runner",
+        "id":"01a23497-772b-7e2f-982d-204ca3f37474",
         "principal_id":USER_ID,
-        "role_id":"customer-growth-runner",
+        "role_id":"01a2347d-676f-7fdd-8087-2c2b0ae39d9f",
         "effect":"ALLOW",
         "resource_urn":"urn:iam:prod:customer-growth:global:example-corp:workspace/growth/project/acquisition/job/*",
         "conditions":{}
@@ -750,7 +763,7 @@ async fn action_role_and_role_binding_support_complete_api_crud() {
         .clone()
         .oneshot(api_request(
             Method::GET,
-            "/api/v1/role-bindings/alice-customer-growth-runner",
+            "/api/v1/role-bindings/01a23497-772b-7e2f-982d-204ca3f37474",
             &json!({}),
         ))
         .await
@@ -761,7 +774,7 @@ async fn action_role_and_role_binding_support_complete_api_crud() {
         .clone()
         .oneshot(api_mutation(
             Method::PUT,
-            "/api/v1/role-bindings/alice-customer-growth-runner",
+            "/api/v1/role-bindings/01a23497-772b-7e2f-982d-204ca3f37474",
             6,
             &binding,
         ))
@@ -779,14 +792,14 @@ async fn action_role_and_role_binding_support_complete_api_crud() {
     let bindings_body = response_json(list_bindings).await;
     assert_eq!(bindings_body["total"], 2);
     assert!(bindings_body["items"].as_array().expect("binding items").iter().any(|binding| {
-        binding["id"] == "alice-customer-growth-runner"
+        binding["id"] == "01a23497-772b-7e2f-982d-204ca3f37474"
             && binding["effect"] == "ALLOW"
             && binding["principal_id"] == USER_ID
     }));
 
     for (uri, kind, expected_revision) in [
-        ("/api/v1/role-bindings/alice-customer-growth-runner", "binding", 7),
-        ("/api/v1/roles/customer-growth-runner", "role", 8),
+        ("/api/v1/role-bindings/01a23497-772b-7e2f-982d-204ca3f37474", "binding", 7),
+        ("/api/v1/roles/01a2347d-676f-7fdd-8087-2c2b0ae39d9f", "role", 8),
         ("/api/v1/actions/customer-growth.job.execute", "action", 9),
     ] {
         let response = app
@@ -801,8 +814,8 @@ async fn action_role_and_role_binding_support_complete_api_crud() {
     assert_deleted_policy_resources(
         &app,
         &[
-            "/api/v1/role-bindings/alice-customer-growth-runner",
-            "/api/v1/roles/customer-growth-runner",
+            "/api/v1/role-bindings/01a23497-772b-7e2f-982d-204ca3f37474",
+            "/api/v1/roles/01a2347d-676f-7fdd-8087-2c2b0ae39d9f",
             "/api/v1/actions/customer-growth.job.execute",
         ],
     )
@@ -909,7 +922,7 @@ async fn api_authorize_route_delegates_allow_and_default_deny_decisions() {
     assert_eq!(allowed.status(), StatusCode::OK);
     let allowed = response_json(allowed).await;
     assert_eq!(allowed["allowed"], true);
-    assert_eq!(allowed["role_binding_id"], "growth-team-reader");
+    assert_eq!(allowed["role_binding_id"], "01a2347d-6771-737e-9f8d-39a4436ead41");
 
     let denied = app
         .oneshot(request("urn:iam:prod:customer-growth:global:another-company:workspace/growth/project/acquisition/job/daily-acquisition-score"))

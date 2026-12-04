@@ -50,12 +50,12 @@ Hosted Login is available at `http://localhost:8080/auth/login`; authenticated
 credential enrollment is at `/auth/account/security`. For a real
 application host, add its `authn.applications` entry to
 [`config/authguard.yaml`](config/authguard.yaml) and route only
-`GET /auth/login`, `GET /auth/account/security`, `GET /auth/assets/*`,
+`GET /auth/login`, `GET /auth/oidc/callback`, `GET /auth/account/security`, `GET /auth/assets/*`,
 `/.well-known/*`, and `/auth/*` to AuthGuard. Keep the application's `/` and
 `/api/*` routes in its own Gateway. Mount custom theme files read-only at
 `/usr/share/nginx/html/assets/themes/custom` through a Compose override.
 
-Envoy obtains AuthN's public key from `/.well-known/jwks.json`; no script,
+Envoy obtains AuthN's public key from `/auth/oidc/jwks`; no script,
 init image, or private-key mount is required.
 
 ## 4. Inspect or stop
@@ -74,3 +74,6 @@ small demonstrator upstream. Replace that upstream in
 The Customer Growth E2E includes this Compose file and merges test credentials,
 SQL initialization data, builds, themes and temporary ports. It uses the same middleware
 definitions as this stack.
+
+Native OIDC user/workload configuration is documented in
+[the protocol guide](../../docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#native-oidc).

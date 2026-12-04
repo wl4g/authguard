@@ -6,6 +6,7 @@ services:
     - --import-realm
     - --health-enabled=true
     environment:
+      JAVA_OPTS_APPEND: -Xms64m -Xmx256m
       KC_BOOTSTRAP_ADMIN_USERNAME: e2e-authguard-admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: e2e-authguard-admin-password
       KC_HOSTNAME: http://keycloak:8080

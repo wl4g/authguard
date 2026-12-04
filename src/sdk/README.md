@@ -1,10 +1,17 @@
 # AuthGuard workload SDK boundary
 
-The SDKs consume only AuthGuard's signed access context. They do not know
-the external identity provider, perform authentication, or import an AuthN/AuthZ
-server implementation. The Rust SDK depends on `authguard-common` for the
+The SDKs consume AuthGuard's signed access context for scope enforcement and provide
+an independent OIDC server workload token provider for outbound service calls. They do not
+import an AuthN/AuthZ server implementation or interpret external IdP protocols.
+The Rust SDK depends on `authguard-common` for the
 wire model and generated scope-resolution client; it does not depend on
 `authguard-authz`.
+
+All four SDKs are independent projects. Rust owns `src/sdk/rust/Cargo.toml` and
+`Cargo.lock`, with explicit package/dependency/lint settings; it is excluded from
+the service workspace. Run `cargo test --locked` inside `src/sdk/rust`, or
+`make test-sdk-rust` from the repository root. The root Makefile orchestrates
+the SDKs separately, just as it invokes Go, Python and Java builds/tests.
 
 ## Source layout
 
@@ -23,8 +30,53 @@ src/sdk/
 Go imports use `authguard/sdk/golang/pkg/sdk/<package>`, Java uses
 `com.wl4g.authguard.sdk` (Maven `com.wl4g:authguard-sdk-java`), Python imports `sdk.<module>`, and Rust imports
 `authguard_sdk_rust::sdk::<module>`.
-`make test-go`, `make test-python`, `make test-java`, and `make test-rust` run
+`make test-go`, `make test-python`, `make test-java`, and `make test-sdk-rust` run
 SDK/product unit tests. Use-case verifiers only call deployed APIs and databases.
+
+## Workload authentication
+
+Reuse one client per workload identity. All four languages read the same environment:
+
+SDK token-provider options belong to `sdk.authn.*`. Use the product's
+`AUTHGUARD__` prefix and `__` between configuration levels; underscores inside
+leaf names such as `token_endpoint` remain single underscores. The SDK factories
+read these SDK-owned options; AuthN/AuthZ server configuration continues to use
+the existing recursive defaults/YAML/environment loader.
+
+```text
+AUTHGUARD__SDK__AUTHN__TOKEN_ENDPOINT=https://<issuer>/auth/oidc/token
+AUTHGUARD__SDK__AUTHN__CLIENT_ID=<registered-workload-client>
+AUTHGUARD__SDK__AUTHN__PRIVATE_KEY_FILE=/run/secrets/workload-key.pem
+AUTHGUARD__SDK__AUTHN__KEY_ID=<registered-public-key-id>
+AUTHGUARD__SDK__AUTHN__SCOPE=api
+AUTHGUARD__SDK__AUTHN__TLS_CA_FILE=/run/secrets/corporate-ca.pem   # optional; public roots remain trusted
+```
+
+The client signs a fresh RS256 assertion from the mounted PKCS#8 private key and uses
+`client_credentials` with `client_id`, `client_assertion_type` and `client_assertion`.
+Assertions bind `iss=sub=client_id`, `aud=TOKEN_ENDPOINT`, a one-use `jti`, and a 60s lifetime.
+Register only the public RSA JWK with AuthN; no client secret or private key crosses the wire.
+HTTPS is required, redirects are rejected, responses/timeouts are bounded, and errors never
+include credentials or assertions. Explicit constructors allow loopback HTTP only for unit tests.
+
+| Language | Construct once | Acquire | Invalidate after a 401 for token `used` |
+| --- | --- | --- | --- |
+| Rust | `AuthguardAuthnClient::from_env()?` | `client.get_access_token().await?` | `client.invalidate_access_token(Some(&used)).await` |
+| Go | `sdk.NewAuthguardAuthnClientFromEnv()` | `client.AccessToken(ctx)` | `client.InvalidateAccessToken(used)` |
+| Java (JDBC/JPA) | `AuthguardAuthnClient.fromEnvironment()` | `client.getAccessToken()` | `client.invalidateAccessToken(used)` |
+| Python | `AuthguardAuthnClient.from_env()` | `client.get_access_token()` / `await client.async_get_access_token()` | `client.invalidate_access_token(used)` |
+
+The cache is private to the immutable endpoint/client/scope identity; it never enters
+the authorization access-context cache. It caps `expires_in` at the configurable 600s
+default, refreshes on demand `min(60s, TTL/10)` early, and merges concurrent refreshes.
+A failed refresh clears old credentials and briefly coalesces failures for one second.
+Private key files are reread at refresh. When the registered key ID changes, recreate the provider with the new ID as part of the workload configuration rollout.
+Conditional invalidation cannot let a delayed 401 erase a newer token. A 403 does not
+trigger reauthentication. Acquisition does not automatically retry or replay business requests.
+
+See each language's `examples/authguard_workload_token*` for executable cache/invalidation
+examples. Standard runner scenario 33 exercises all four SDKs and the five example stacks
+through real Envoy TLS, JWT validation, gRPC ext_authz, the current AuthN/AuthZ processes and a protected business HTTP service.
 
 ## Observability
 
@@ -53,4 +105,5 @@ Critical event families are consistent across SDKs:
 | opaque gRPC resolution | `authguard.scope_token.grpc.started` | `authguard.scope_token.grpc.succeeded/failed` |
 | access-context binding | `authguard.access_filter.started` | `authguard.access_filter.authenticated/rejected/unauthenticated` |
 | URN expression to SQL WHERE | `authguard.sql_scope.compile.started` | `authguard.sql_scope.compile.succeeded/failed` |
+| workload token refresh | — | `authguard.authn.token.succeeded/failed` |
 

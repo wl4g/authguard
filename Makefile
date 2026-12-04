@@ -1,4 +1,4 @@
-.PHONY: help image-source build build-web build-image build-runtime-image build-web-image docker-up docker-down docker-logs fmt fmt-rust lint lint-rust lint-web lint-helm test test-rust test-web test-go test-python test-python-deps test-java test-helm e2e-python e2e-prepare e2e e2e-k8s e2e-docker e2e-cleanup package-chart release release-push release-verify clean
+.PHONY: help image-source build build-web build-sdk-rust build-image build-runtime-image build-web-image docker-up docker-down docker-logs fmt fmt-rust fmt-sdk-rust lint lint-rust lint-sdk-rust lint-web lint-helm test test-rust test-sdk-rust test-web test-go test-python test-python-deps test-java test-helm e2e-python e2e-prepare e2e e2e-k8s e2e-docker e2e-cleanup package-chart release release-push release-verify clean
 
 CARGO ?= cargo
 GO ?= go
@@ -25,12 +25,13 @@ E2E_VENV_DIR ?= $(E2E_DIR)/util/.venv
 E2E_PYTHON := $(E2E_VENV_DIR)/bin/python
 PYTHON_TEST_VENV_DIR ?= target/python-test-venv
 PYTHON_TEST := $(PYTHON_TEST_VENV_DIR)/bin/python
-E2E_K8S_SCENARIOS ?= 01,02,00,20,10,26,30,31,32,40,41,42
+E2E_K8S_SCENARIOS ?= 01,02,00,20,10,26,30,31,32,33,40,41,42
 E2E_K8S_ARGS ?=
 E2E_DOCKER_SCENARIOS ?= $(E2E_K8S_SCENARIOS)
 E2E_DOCKER_ARGS ?=
 E2E_DEPLOYER ?= kubernetes
 WEB_DIR := web
+RUST_SDK_DIR := src/sdk/rust
 DOCKER_COMPOSE_FILE := deploy/docker/docker-compose.yaml
 DOCKER_ENV_FILE := deploy/docker/.env
 
@@ -118,7 +119,8 @@ help:
 	@echo "Authguard -- Makefile"
 	@echo ""
 	@echo "  Build:"
-	@echo "    make build         Build backend, AuthGuard Web, Golang, Python, Java, TS modules."
+	@echo "    make build         Build service workspace/Web and install the Java SDK."
+	@echo "    make build-sdk-rust Build the independent Rust SDK."
 	@echo "    make build-web     Build the AuthGuard React Dashboard and Hosted Login UI."
 	@echo "    make build-image   Build the AuthGuard server release image."
 	@echo "    make docker-up     Start the local Docker Compose AuthGuard topology."
@@ -133,6 +135,7 @@ help:
 	@echo "  Test:"
 	@echo "    make test          Run product lint, tests, and Helm checks."
 	@echo "    make test-rust     Run Rust workspace tests."
+	@echo "    make test-sdk-rust Run the independent Rust SDK tests."
 	@echo "    make test-go       Run Go adapter tests."
 	@echo "    make test-python   Run Python adapter tests."
 	@echo "    make test-java     Run Java adapter tests."
@@ -160,6 +163,9 @@ build: build-web
 
 build-web:
 	cd $(WEB_DIR) && $(NPM) ci && $(NPM) run build
+
+build-sdk-rust:
+	$(CARGO) build --manifest-path $(RUST_SDK_DIR)/Cargo.toml --locked
 
 build-image: build-runtime-image
 
@@ -193,25 +199,34 @@ docker-down:
 docker-logs:
 	$(CONTAINER_CLI) compose --env-file $(DOCKER_ENV_FILE) -f $(DOCKER_COMPOSE_FILE) logs -f
 
-fmt: fmt-rust
+fmt: fmt-rust fmt-sdk-rust
 
 fmt-rust:
 	$(CARGO) fmt --all --check
 
-lint: lint-rust lint-web
+fmt-sdk-rust:
+	$(CARGO) fmt --manifest-path $(RUST_SDK_DIR)/Cargo.toml --all --check
+
+lint: lint-rust lint-sdk-rust lint-web
 
 lint-rust:
 	$(CARGO) clippy --workspace --all-targets --all-features -- -D warnings
+
+lint-sdk-rust:
+	$(CARGO) clippy --manifest-path $(RUST_SDK_DIR)/Cargo.toml --all-targets --locked -- -D warnings
 
 lint-web:
 	cd $(WEB_DIR) && $(NPM) ci && $(NPM) run typecheck
 
 lint-helm: test-helm
 
-test: fmt lint test-rust test-web test-go test-python test-java test-helm
+test: fmt lint test-rust test-sdk-rust test-web test-go test-python test-java test-helm
 
 test-rust:
 	$(CARGO) test --workspace --all-features
+
+test-sdk-rust:
+	$(CARGO) test --manifest-path $(RUST_SDK_DIR)/Cargo.toml --locked
 
 test-web:
 	cd $(WEB_DIR) && $(NPM) run build

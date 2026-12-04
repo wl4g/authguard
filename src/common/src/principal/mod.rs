@@ -25,6 +25,7 @@ pub struct ExternalPrincipalRef {
 /// has already resolved or created.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrincipalMaterializationRequest {
+    #[serde(default)]
     pub principal_id: String,
     pub reference: ExternalPrincipalRef,
 }

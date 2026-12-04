@@ -1,14 +1,17 @@
 # Authguard Development Specifications
+
+**IMPORTANT & MANDATORY:** For every feature addition or improvement, you **MUST** first understand the overall code structure and naming and style, then implement the requirement correctly with the **smallest necessary scope of change** and full alignment with existing conventions. You **MUST split and decouple responsibilities** where appropriate, **merge and consolidate code** where appropriate, and maintain **high cohesion and low coupling**. You **MUST NOT** add unnecessary defensive or compatibility code. Every code change **MUST**, without exception, serve one overriding goal: satisfy the **human engineering aesthetics** expected by senior architects—**simplicity, cleanliness, consistency, and alignment**—so they find the code comfortable to review.
+
 All further development must follow this file and the existing architecture and protocol contracts. Keep changes minimal, maintain high cohesion and low coupling, and remove redundancy.
 
 ## Core Structure and Source Boundaries
-- `Cargo.toml`: Rust workspace containing `src/{cmd,common,authn,authz}` and `src/sdk/rust`.
+- `Cargo.toml`: service Rust workspace containing only `src/{cmd,common,authn,authz}`; keep all SDKs as independent projects.
 - `src/cmd/src/{main.rs,console.rs}`: unified CLI, AuthN/AuthZ startup, and administration console.
 - `src/common/src/{config,model,storage,cache,apm,utils,principal,route}`: shared contracts and infrastructure.
 - `src/common/src/config/config.rs` and `etc/authguard.yaml`: configuration models and defaults; keep changes synchronized.
-- `src/authn/src/{server.rs,route,handler,provider,authentication,principal}`: authentication protocols, credentials, tokens, and identity normalization.
-- `src/authz/src/{server.rs,route,handler,principal}`: authorization decisions, policies, scopes, principal discovery, and SCIM.
-- `src/sdk/{rust,golang,java,python}`: business-side scope validation and SQL/object scope enforcement; preserve protocol parity across languages.
+- `src/authn/src/{server.rs,router,handler,provider}`: router -> handler -> provider; providers group by protocol (`ldap/oauth2/oidc/password/saml/webauthn/wallet`), native OIDC issuance/state belong in `handler/standalone/oidc/`.
+- `src/authz/src/{server.rs,router,handler,principal}`: authorization decisions, policies, scopes, principal discovery, and SCIM.
+- `src/sdk/{rust,golang,java,python}`: independent SDK manifests/dependencies/tests; Rust owns Cargo.toml/Cargo.lock and must not inherit service workspace settings. Preserve workload OIDC and scope protocol parity.
 - `web/src/{main.tsx,App.tsx,core}`: React entry points, routing, authentication, and API contexts.
 - `web/src/{login,account,dashboard}`: login, credential management, and administration pages; `shared/` owns themes, localization, and isolated styles.
 - `web/src/federation/` and `web/vite.config.ts`: standalone/embedded modes, page-level remotes, React singletons, and federation builds.
@@ -17,9 +20,10 @@ All further development must follow this file and the existing architecture and 
 - `docs/architecture/`: architecture and protocol specifications; `.agents/skills/authguard-chart-integrator/`: Chart and React integration contracts.
 
 ## Implementation Requirements
-- Follow the existing entry/route -> handler -> domain logic/storage layers; shared layers must not depend on specific authentication providers.
+- Follow entry/router -> handler -> provider/domain/storage; protocol files use their specific *Router/*Handler names. AuthnServer owns startup, AuthnRoutes owns composition. Shared layers must not depend on specific providers.
 - AuthN produces a canonical Principal; AuthZ consumes protocol-neutral identity. Passwords, wallet proofs, and upstream tokens must not cross into authorization.
-- Prefix new internal identifiers with `authguard_`; prefix UI classes, CSS variables, and animations with `authguard-`. Do not pollute host globals.
+- Keep the delta from the task baseline minimal and converged; reuse existing models/configuration and remove compatibility branches or aliases.
+- Match existing language style: camelCase TS/JS functions and variables, PascalCase React components/types, snake_case Rust/Python internals; do not repeat type/module prefixes in fields. Preserve public SDK/MF namespacing and authguard- UI styles; use protocol terms for wire parameters. Do not pollute host globals.
 - Federated modules must reuse existing feature pages, isolate styles and routing, and preserve the host header, environment synchronization, and return-to-workspace behavior.
 - Build plugins belong in `devDependencies`; directly used runtime libraries require direct dependencies. Static deployments must contain complete build artifacts.
 - Synchronize feature changes with configuration, documentation, translations, deployment templates, and affected integration skills; vendored Chart archives must match their source.

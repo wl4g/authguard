@@ -7,6 +7,8 @@ use thiserror::Error;
 /// `AuthGuard`-owned Principal persisted in `iam_principal`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct IamPrincipalInfo {
+    #[sqlx(try_from = "uuid::Uuid")]
+    #[serde(default = "crate::utils::new_id", deserialize_with = "crate::utils::deserialize_id")]
     pub id: String,
     #[sqlx(try_from = "String")]
     pub kind: PrincipalKind,
@@ -22,6 +24,8 @@ pub struct IamPrincipalInfo {
 /// Binding persisted in `iam_principal_identity`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct IamPrincipalIdentityInfo {
+    #[sqlx(try_from = "uuid::Uuid")]
+    #[serde(deserialize_with = "crate::utils::deserialize_id")]
     pub principal_id: String,
     pub provider: String,
     pub issuer: String,

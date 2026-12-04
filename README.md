@@ -62,7 +62,7 @@ make build
 cargo build -p authguard-cmd --features web3
 
 # AuthN and AuthZ read the same configuration file.
-./target/debug/authguard --config etc/authguard.yaml authn --bind 0.0.0.0:8082
+./target/debug/authguard --config etc/authguard.yaml authn
 ./target/debug/authguard --config etc/authguard.yaml authz
 ```
 
@@ -164,14 +164,11 @@ options are in the [Helm guide](deploy/helm/authguard/README.md).
 
 ### Pre-authorize Principals and policy
 
-Manage Principals and resource policy through the Dashboard or console:
+Manage Principals and resource policy through the Dashboard or console. Configure the console target and credential with `authz.api.host/port/token`; service listeners use `server.*` in the same YAML (`server.authn_port` for AuthN). `--config` / `-c` is the sole configuration argument:
 
 ```bash
 agctl() {
-  authguard console \
-    --endpoint http://authguard.authguard.svc:9090 \
-    --token '<api-token>' \
-    "$@"
+  authguard --config etc/authguard.yaml console "$@"
 }
 
 # Discover and materialize a federated identity before assigning policy.
@@ -188,7 +185,11 @@ authguard console status
 
 ### Protect a business service
 
-Workload token exchange through an enterprise OAuth2 provider:
+Native user/workload authentication uses `/auth/authorize` and `/auth/token`: users use
+Authorization Code + S256 PKCE; workloads use registered client credentials. See the
+[configuration, credential rotation and SDK guide](docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#native-oidc).
+
+Alternatively, exchange an enterprise OAuth2 token after pre-binding its WORKLOAD identity:
 
 ```bash
 EXTERNAL_TOKEN=$(curl -fsS https://idp.example.com/oauth2/token \

@@ -77,6 +77,7 @@ spec:
             allowPrivilegeEscalation: false
             capabilities: { drop: ["ALL"] }
           env:
+            - { name: JAVA_OPTS_APPEND, value: "-Xms64m -Xmx256m" }
             - { name: KC_BOOTSTRAP_ADMIN_USERNAME, valueFrom: { secretKeyRef: { name: {{ $keycloakSecretName }}, key: bootstrap-admin-username } } }
             - { name: KC_BOOTSTRAP_ADMIN_PASSWORD, valueFrom: { secretKeyRef: { name: {{ $keycloakSecretName }}, key: bootstrap-admin-password } } }
             - { name: KC_HTTP_ENABLED, value: "true" }
@@ -88,6 +89,7 @@ spec:
             # the pod must see the PEM with \n JSON escapes, not real newlines:
             # replace turns newlines into \n, quote re-escapes the backslashes.
             - { name: E2E_AUTHGUARD_REALM_SIGNING_PRIVATE_KEY, value: {{ required "keycloak.realmSigningPrivateKey must contain the fixed realm RSA private key" .Values.keycloak.realmSigningPrivateKey | replace "\n" "\\n" | quote }} }
+            - { name: E2E_AUTHGUARD_SAML_SIGNING_CERTIFICATE_DER, value: {{ .Values.keycloak.realmSigningCertificate | replace "-----BEGIN CERTIFICATE-----" "" | replace "-----END CERTIFICATE-----" "" | replace "\n" "" | trim | quote }} }
             - { name: E2E_AUTHGUARD_REALM_SIGNING_CERTIFICATE, value: {{ required "keycloak.realmSigningCertificate must contain the fixed realm RSA certificate" .Values.keycloak.realmSigningCertificate | replace "\n" "\\n" | quote }} }
             {{- if .Values.keycloak.tracingEnabled }}
             - { name: KC_TRACING_ENABLED, value: "true" }

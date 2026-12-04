@@ -1,26 +1,29 @@
+use crate::storage::IdentityBindingRepository as _;
+use crate::utils::parse_id;
 use async_trait::async_trait;
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row as _;
 
-use super::{AuthnSqliteRepository, CredentialRepositoryError, StandaloneCredentialRepository};
+use super::{
+    AuthnSqliteRepository, CredentialRepository, CredentialRepositoryError, TotpCredential,
+};
 use crate::model::{
-    ExternalIdentity, ExternalIdentityKey, IamStandaloneCredential, StandaloneCredentialIdentity,
-    StandaloneCredentialKind,
+    CredentialIdentity, CredentialKind, ExternalIdentity, ExternalIdentityKey, IamCredential,
 };
 
 #[async_trait]
-impl StandaloneCredentialRepository for AuthnSqliteRepository {
+impl CredentialRepository for AuthnSqliteRepository {
     async fn find_by_key(
         &self,
         issuer: &str,
-        kind: StandaloneCredentialKind,
+        kind: CredentialKind,
         credential_key: &str,
-    ) -> Result<Option<StandaloneCredentialIdentity>, CredentialRepositoryError> {
+    ) -> Result<Option<CredentialIdentity>, CredentialRepositoryError> {
         let row = sqlx::query(
             "SELECT i.provider, i.issuer, i.subject, JSON(i.claims) AS claims, \
                     c.id, c.kind, c.credential_key, c.secret_data, \
                     JSON(c.credential_data) AS credential_data \
-             FROM iam_standalone_credential c \
+             FROM iam_credential c \
              JOIN iam_principal_identity i \
                ON i.provider = c.identity_provider \
               AND i.issuer = c.identity_issuer \
@@ -40,12 +43,12 @@ impl StandaloneCredentialRepository for AuthnSqliteRepository {
     async fn list_by_identity(
         &self,
         identity: &ExternalIdentityKey,
-        kind: StandaloneCredentialKind,
-    ) -> Result<Vec<IamStandaloneCredential>, CredentialRepositoryError> {
+        kind: CredentialKind,
+    ) -> Result<Vec<IamCredential>, CredentialRepositoryError> {
         let rows = sqlx::query(
             "SELECT id, identity_provider, identity_issuer, identity_subject, kind, \
                     credential_key, secret_data, JSON(credential_data) AS credential_data \
-             FROM iam_standalone_credential \
+             FROM iam_credential \
              WHERE identity_provider = ? AND identity_issuer = ? AND identity_subject = ? \
                AND kind = ? AND revoked_at IS NULL ORDER BY created_at, id",
         )
@@ -61,8 +64,15 @@ impl StandaloneCredentialRepository for AuthnSqliteRepository {
 
     async fn create_credential(
         &self,
-        credential: &IamStandaloneCredential,
+        credential: &IamCredential,
     ) -> Result<(), CredentialRepositoryError> {
+        let principal = self
+            .find_principal_by_identity(&credential.identity)
+            .await
+            .map_err(|error| CredentialRepositoryError::Backend(error.to_string()))?
+            .ok_or_else(|| {
+                CredentialRepositoryError::Backend("credential owner does not exist".into())
+            })?;
         let data = credential
             .credential_data
             .as_ref()
@@ -70,12 +80,13 @@ impl StandaloneCredentialRepository for AuthnSqliteRepository {
             .transpose()
             .map_err(|error| CredentialRepositoryError::Backend(error.to_string()))?;
         sqlx::query(
-            "INSERT INTO iam_standalone_credential(\
-                id, identity_provider, identity_issuer, identity_subject, kind, \
+            "INSERT INTO iam_credential(\
+                id, principal_id, identity_provider, identity_issuer, identity_subject, kind, \
                 credential_key, secret_data, credential_data\
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, JSON(?))",
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, JSON(?))",
         )
-        .bind(&credential.id)
+        .bind(parse_id(&credential.id)?)
+        .bind(parse_id(&principal.id)?)
         .bind(&credential.identity.provider)
         .bind(&credential.identity.issuer)
         .bind(&credential.identity.subject)
@@ -100,13 +111,13 @@ impl StandaloneCredentialRepository for AuthnSqliteRepository {
         let current = serde_json::to_string(current_data)
             .map_err(|error| CredentialRepositoryError::Backend(error.to_string()))?;
         let result = sqlx::query(
-            "UPDATE iam_standalone_credential \
+            "UPDATE iam_credential \
              SET credential_data = JSON(?), updated_at = CURRENT_TIMESTAMP \
              WHERE id = ? AND revoked_at IS NULL \
                AND JSON(credential_data) = JSON(?)",
         )
         .bind(data)
-        .bind(credential_id)
+        .bind(parse_id(credential_id)?)
         .bind(current)
         .execute(&self.pool)
         .await
@@ -123,25 +134,65 @@ impl StandaloneCredentialRepository for AuthnSqliteRepository {
             CredentialRepositoryError::Backend("TOTP counter is out of range".into())
         })?;
         let result = sqlx::query(
-            "UPDATE iam_standalone_credential \
+            "UPDATE iam_credential \
              SET credential_data = JSON_SET(COALESCE(credential_data, '{}'), '$.lastCounter', ?), \
                  updated_at = CURRENT_TIMESTAMP \
              WHERE id = ? AND kind = 'totp' AND revoked_at IS NULL \
                AND COALESCE(CAST(JSON_EXTRACT(credential_data, '$.lastCounter') AS INTEGER), -1) < ?",
         )
         .bind(counter)
-        .bind(credential_id)
+        .bind(parse_id(credential_id)?)
         .bind(counter)
         .execute(&self.pool)
         .await
         .map_err(map_error)?;
         Ok(result.rows_affected() == 1)
     }
+
+    async fn totp_credentials(
+        &self,
+        principal_id: &str,
+    ) -> Result<Vec<TotpCredential>, CredentialRepositoryError> {
+        sqlx::query_as(
+            "SELECT id, secret_data FROM iam_credential \
+             WHERE kind = 'totp' AND principal_id = ? AND revoked_at IS NULL \
+             ORDER BY created_at, id LIMIT 8",
+        )
+        .bind(parse_id(principal_id)?)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_error)
+    }
+
+    async fn set_totp_credential(
+        &self,
+        principal_id: &str,
+        id: &str,
+        secret: &str,
+        counter: u64,
+    ) -> Result<(), CredentialRepositoryError> {
+        let counter = i64::try_from(counter).map_err(|_| {
+            CredentialRepositoryError::Backend("TOTP counter is out of range".into())
+        })?;
+        let data = serde_json::json!({"lastCounter": counter});
+        sqlx::query(
+            "INSERT INTO iam_credential(id, kind, principal_id, secret_data, credential_data) \
+             VALUES (?, 'totp', ?, ?, JSON(?))",
+        )
+        .bind(parse_id(id)?)
+        .bind(parse_id(principal_id)?)
+        .bind(secret)
+        .bind(data.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(map_error)?;
+        Ok(())
+    }
 }
 
 fn decode_identity_credential(
     row: &SqliteRow,
-) -> Result<StandaloneCredentialIdentity, CredentialRepositoryError> {
+) -> Result<CredentialIdentity, CredentialRepositoryError> {
     let provider = row.try_get("provider").map_err(map_error)?;
     let issuer = row.try_get("issuer").map_err(map_error)?;
     let subject = row.try_get("subject").map_err(map_error)?;
@@ -154,12 +205,10 @@ fn decode_identity_credential(
             .key()
             .map_err(|error| CredentialRepositoryError::Backend(error.to_string()))?,
     )?;
-    Ok(StandaloneCredentialIdentity { external_identity, credential })
+    Ok(CredentialIdentity { external_identity, credential })
 }
 
-fn decode_credential(
-    row: &SqliteRow,
-) -> Result<IamStandaloneCredential, CredentialRepositoryError> {
+fn decode_credential(row: &SqliteRow) -> Result<IamCredential, CredentialRepositoryError> {
     let identity = ExternalIdentityKey::new(
         row.try_get::<String, _>("identity_provider").map_err(map_error)?,
         row.try_get::<String, _>("identity_issuer").map_err(map_error)?,
@@ -172,18 +221,17 @@ fn decode_credential(
 fn decode_credential_with_identity(
     row: &SqliteRow,
     identity: ExternalIdentityKey,
-) -> Result<IamStandaloneCredential, CredentialRepositoryError> {
-    let kind =
-        StandaloneCredentialKind::try_from(row.try_get::<String, _>("kind").map_err(map_error)?)
-            .map_err(|error| CredentialRepositoryError::Backend(error.to_string()))?;
+) -> Result<IamCredential, CredentialRepositoryError> {
+    let kind = CredentialKind::try_from(row.try_get::<String, _>("kind").map_err(map_error)?)
+        .map_err(|error| CredentialRepositoryError::Backend(error.to_string()))?;
     let data = row
         .try_get::<Option<String>, _>("credential_data")
         .map_err(map_error)?
         .map(|value| serde_json::from_str(&value))
         .transpose()
         .map_err(|error| CredentialRepositoryError::Backend(error.to_string()))?;
-    Ok(IamStandaloneCredential {
-        id: row.try_get("id").map_err(map_error)?,
+    Ok(IamCredential {
+        id: row.try_get::<uuid::Uuid, _>("id").map_err(map_error)?.to_string(),
         identity,
         kind,
         credential_key: row.try_get("credential_key").map_err(map_error)?,

@@ -44,13 +44,13 @@ Administrator
 
 ```text
 src/common/src/config/config.rs  统一强类型配置、简单 Provider 与集中式 Account Linking 模型
-src/authn/src/provider/base/  OAuth2-like normalization 与基础 adapter
-src/authn/src/provider/standalone/ Password/TOTP/WebAuthn 协议实现
+src/authn/src/provider/{normalization.rs,oauth2/}  身份规范化与 OAuth2-like adapter
+src/authn/src/provider/{password,webauthn,wallet}/ 凭据验证协议实现
 src/authn/src/provider/wallet/ CAIP/SIWX 与链 verifier
-src/authn/src/principal/jit.rs identity binding、JIT 与 canonical Principal 解析
+src/authn/src/provider/principal.rs identity binding、JIT 与 canonical Principal 解析
 src/common/src/model/identity.rs ExternalIdentity 与 canonical authentication context
 src/common/src            AuthN/AuthZ/SDK 共享的稳定模型、配置、协议、存储连接与 telemetry
-src/authz/src/route       Envoy gRPC 与 management HTTP 协议适配
+src/authz/src/router       Envoy gRPC 与 management HTTP 协议适配
 src/authz/src/handler/policy/mod.rs     授权目录编译与不可变 ACL 求值 runtime
 src/authz/src/handler/policy/policy.rs  授权目录 CRUD 与管理面授权用例
 src/authz/src/handler/authorization.rs  Envoy ext_authz 请求鉴权与访问上下文下发
@@ -103,7 +103,7 @@ AuthN/AuthZ schema 初始化按数据库加载 `migration/20260904195419/{postgr
 状态同步。生产管理面应落到单一 AuthZ writer，数据面副本通过滚动发布加载一致目录。
 
 AuthN 维护 `iam_principal_identity(principal_id, provider, issuer, subject)` 和唯一的
-`iam_standalone_credential` 长期 credential 表；所有 OAuth/MFA/WebAuthn/SIWX challenge
+`iam_credential` 长期 credential 表；所有 OAuth/MFA/WebAuthn/SIWX challenge
 统一存入 Redis 并以 TTL + 原子消费防重放；
 `(provider, issuer, subject)` 全局唯一。绑定只由 Account Linking 用例修改，AuthZ 不查询
 provider identity，也不以 email 自动合并账号。

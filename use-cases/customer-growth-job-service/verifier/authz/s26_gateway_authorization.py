@@ -1,9 +1,12 @@
 """AuthZ s26: verify user/workload access through Envoy, AuthZ, and Biz."""
+
 from __future__ import annotations
 from util.postgres import E2EPostgresChecker
 from util.images import E2EImagesDefinitions
 from util.constant import E2EOtherDefinitions
 import json
+import base64
+import time
 import sqlite3
 from urllib import parse, request
 from verifier.context import VerificationContext, VerificationResult, BaseVerifier
@@ -14,10 +17,10 @@ from verifier.otel.otel_contract import (
 )
 
 ROW_ACCESS_ORACLE = {
-    "principal-direct-reader": frozenset({1, 2, 3, 6}),
-    "principal-token-editor": frozenset({1, 3, 6}),
-    "principal-no-data-reader": frozenset(),
-    "principal-growth-job-runner": frozenset({1, 2, 6}),
+    "01a23497-772c-7114-aeb7-f240899f2874": frozenset({1, 2, 3, 6}),
+    "01a23497-772c-79e7-82d6-88ab824493bb": frozenset({1, 3, 6}),
+    "01a23497-772c-7007-8c90-fc7bfb27e3b2": frozenset(),
+    "01a23497-772c-7dd0-a2a5-12f6db3daf22": frozenset({1, 2, 6}),
 }
 
 
@@ -102,20 +105,22 @@ class E2ES26GatewayAuthorizationVerifier(BaseVerifier):
         def verify_oidc_trace() -> None:
             self._export_verifier_trace(oidc_trace)
             with self._forward_service(self.jaeger_service, 16686) as query_port:
-                verifier = OidcJaegerTraceVerifier("principal-direct-reader")
+                verifier = OidcJaegerTraceVerifier(
+                    "01a23497-772c-7114-aeb7-f240899f2874"
+                )
                 payload = self._jaeger_query(query_port).wait_for_trace(
                     oidc_trace, verifier
                 )
             verifier.verify(payload, oidc_trace)
             self.details.append(
-                "Jaeger verified Keycloak OIDC token normalization through Envoy/AuthN to canonical principal-direct-reader"
+                "Jaeger verified Keycloak OIDC token normalization through Envoy/AuthN to canonical 01a23497-772c-7114-aeb7-f240899f2874"
             )
 
         self.step("query the persisted OIDC normalization trace", verify_oidc_trace)
         for token, principal_id in (
-            (direct_token, "principal-direct-reader"),
-            (editor_token, "principal-token-editor"),
-            (no_data_token, "principal-no-data-reader"),
+            (direct_token, "01a23497-772c-7114-aeb7-f240899f2874"),
+            (editor_token, "01a23497-772c-79e7-82d6-88ab824493bb"),
+            (no_data_token, "01a23497-772c-7007-8c90-fc7bfb27e3b2"),
         ):
             if self._jwt_claims(token).get("principal_id") != principal_id:
                 raise RuntimeError(
@@ -225,9 +230,9 @@ class E2ES26GatewayAuthorizationVerifier(BaseVerifier):
             host,
             component,
             {
-                "principal-direct-reader": direct_token,
-                "principal-token-editor": editor_token,
-                "principal-no-data-reader": no_data_token,
+                "01a23497-772c-7114-aeb7-f240899f2874": direct_token,
+                "01a23497-772c-79e7-82d6-88ab824493bb": editor_token,
+                "01a23497-772c-7007-8c90-fc7bfb27e3b2": no_data_token,
             },
             row_access_oracle,
         )
@@ -238,9 +243,9 @@ class E2ES26GatewayAuthorizationVerifier(BaseVerifier):
             seeded_job_ids,
             row_access_oracle,
             {
-                "principal-direct-reader": direct_token,
-                "principal-token-editor": editor_token,
-                "principal-no-data-reader": no_data_token,
+                "01a23497-772c-7114-aeb7-f240899f2874": direct_token,
+                "01a23497-772c-79e7-82d6-88ab824493bb": editor_token,
+                "01a23497-772c-7007-8c90-fc7bfb27e3b2": no_data_token,
             },
         )
         status, _ = self._http(
@@ -587,30 +592,10 @@ class E2ES26GatewayAuthorizationVerifier(BaseVerifier):
         seeded_job_ids: frozenset[int],
         row_access_oracle: dict[str, frozenset[int]],
     ) -> None:
-        """Prove the machine-identity flow: a business SA exchanges its own
-        client secret for an access token (OAuth2 client_credentials — no
-        browser, no user login) and the audience mapper stamps the workload
-        audience so Envoy accepts it."""
-        with self._forward_service(self.keycloak_service, 8080) as keycloak_port:
-            exchange = parse.urlencode(
-                {
-                    "grant_type": "client_credentials",
-                    "client_id": "e2e-authguard-growth-job-runner",
-                    "client_secret": "e2e-authguard-workload-client-secret",
-                    "audience": "customer-growth-job-service",
-                }
-            ).encode()
-            token_request = request.Request(
-                f"http://127.0.0.1:{keycloak_port}/realms/example-corp/protocol/openid-connect/token",
-                data=exchange,
-                method="POST",
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
-            )
-            with request.urlopen(token_request, timeout=15) as response:
-                workload_external_token = json.loads(response.read())["access_token"]
-        workload_token = self._canonicalize_token(
-            authn_gateway_port, workload_external_token, "WORKLOAD"
-        )
+        """A pre-provisioned business SA authenticates to the native OIDC token endpoint
+        with private_key_jwt; all five stacks consume its canonical WORKLOAD identity.
+        """
+        workload_token = self._workload_access_token(authn_gateway_port)
         claims = self._jwt_claims(workload_token)
         audience = claims.get("aud")
         audiences = {audience} if isinstance(audience, str) else set(audience or [])
@@ -618,7 +603,7 @@ class E2ES26GatewayAuthorizationVerifier(BaseVerifier):
             raise RuntimeError(
                 f"workload client_credentials token lacks the customer-growth-job-service audience: {audience!r}"
             )
-        if claims.get("principal_id") != "principal-growth-job-runner":
+        if claims.get("principal_id") != "01a23497-772c-7dd0-a2a5-12f6db3daf22":
             raise RuntimeError("workload token lacks its canonical principal_id claim")
         if claims.get("principal_kind") != "WORKLOAD":
             raise RuntimeError("workload token lacks the WORKLOAD principal_kind claim")
@@ -646,7 +631,7 @@ class E2ES26GatewayAuthorizationVerifier(BaseVerifier):
             self._expect_job_ids(
                 f"{component}: workload data scope",
                 body,
-                list(row_access_oracle["principal-growth-job-runner"]),
+                list(row_access_oracle["01a23497-772c-7dd0-a2a5-12f6db3daf22"]),
             )
             self._verify_row_access_matrix(
                 gateway_port,
@@ -654,7 +639,7 @@ class E2ES26GatewayAuthorizationVerifier(BaseVerifier):
                 component,
                 seeded_job_ids,
                 row_access_oracle,
-                {"principal-growth-job-runner": workload_token},
+                {"01a23497-772c-7dd0-a2a5-12f6db3daf22": workload_token},
             )
             status, _ = self._http(
                 gateway_port,
@@ -670,7 +655,7 @@ class E2ES26GatewayAuthorizationVerifier(BaseVerifier):
                 403,
             )
         self.details.append(
-            "pre-authorized biz SA client_credentials token entered AuthN token exchange, then all five services enforced its read scope and AuthZ denied create"
+            "pre-authorized biz SA private_key_jwt entered the native OIDC token endpoint, then all five services enforced its read scope and AuthZ denied create"
         )
 
     def _canonicalize_token(
@@ -685,7 +670,7 @@ class E2ES26GatewayAuthorizationVerifier(BaseVerifier):
             {"subjectToken": external_token, "kind": kind}, separators=(",", ":")
         ).encode()
         exchange = request.Request(
-            f"http://127.0.0.1:{authn_gateway_port}/auth/oauth2/e2e-authguard-keycloak/token-exchange",
+            f"http://127.0.0.1:{authn_gateway_port}/auth/federation/oidc/e2e-authguard-keycloak/token-exchange",
             data=payload,
             method="POST",
             headers={
@@ -695,8 +680,12 @@ class E2ES26GatewayAuthorizationVerifier(BaseVerifier):
             },
         )
         with request.urlopen(exchange, timeout=20) as response:
-            login = json.loads(response.read())
-        token = login.get("accessToken", "")
+            from verifier.authn.authn_protocol import AuthnProtocolVerifier
+
+            reply = AuthnProtocolVerifier(self).exchange_session(
+                authn_gateway_port, response.headers
+            )
+        token = reply.get("access_token", "")
         claims = self._jwt_claims(token)
         if (
             claims.get("iss") != self.authn_issuer
@@ -706,6 +695,63 @@ class E2ES26GatewayAuthorizationVerifier(BaseVerifier):
                 "OIDC token exchange did not return a canonical AuthN token"
             )
         return token
+
+    def _workload_access_token(self, port: int) -> str:
+        import secrets
+        from cryptography.hazmat.primitives import serialization, hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+
+        key = serialization.load_pem_private_key(
+            (
+                E2EOtherDefinitions.PROJECT_ROOT / "src/sdk/testdata/workload-key.pem"
+            ).read_bytes(),
+            None,
+        )
+        now = int(time.time())
+        encode = (
+            lambda value: base64.urlsafe_b64encode(
+                json.dumps(value, separators=(",", ":")).encode()
+            )
+            .decode()
+            .rstrip("=")
+        )
+        signing_input = (
+            encode({"alg": "RS256", "typ": "JWT", "kid": "primary"})
+            + "."
+            + encode(
+                {
+                    "iss": "browser",
+                    "sub": "browser",
+                    "aud": self.authn_issuer + "/auth/oidc/token",
+                    "iat": now,
+                    "exp": now + 60,
+                    "jti": secrets.token_urlsafe(32),
+                }
+            )
+        )
+        signature = key.sign(
+            signing_input.encode(), padding.PKCS1v15(), hashes.SHA256()
+        )
+        assertion = (
+            signing_input
+            + "."
+            + base64.urlsafe_b64encode(signature).decode().rstrip("=")
+        )
+        status, body, _ = self._http_response(
+            port,
+            E2EOtherDefinitions.AUTHN_HOST,
+            "/auth/oidc/token",
+            method="POST",
+            form_body={
+                "grant_type": "client_credentials",
+                "client_id": "browser",
+                "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+                "client_assertion": assertion,
+            },
+        )
+        if status != 200:
+            raise RuntimeError(f"Workload private_key_jwt failed: {status}")
+        return json.loads(body)["access_token"]
 
     def _verify_resign_token_boundary(
         self, gateway_port: int, direct_token: str

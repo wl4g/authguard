@@ -1,6 +1,6 @@
 pub mod handler;
 pub mod principal;
-pub mod route;
+pub mod router;
 pub mod server;
 
 pub use authguard_common::cache;

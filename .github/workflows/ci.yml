@@ -111,6 +111,10 @@ jobs:
 
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            src/sdk/rust -> target
 
       - name: Install Node.js
         uses: actions/setup-node@v4

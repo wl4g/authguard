@@ -34,7 +34,16 @@ class authguard_fixture_handler(BaseHTTPRequestHandler):
         if authguard_path == '/auth/session':
             authguard_json = {'principal': {'principalId': 'authguard-browser-reviewer', 'kind': 'USER', 'stableGroupIds': [], 'trustedClaims': {}, 'amr': ['pwd']}}
         elif authguard_path == '/.well-known/authn.json':
-            authguard_json = {'version': '1', 'standalone': {'enabled': True, 'password': True, 'totp': False, 'webauthn': True}, 'ldap': {'enabled': False}, 'wallet': {'enabled': False}, 'oauth2': {'providers': []}, 'methods': {'password': True}}
+            authguard_json = {
+                'version': '2', 'bizApp': None,
+                'federation': {protocol: {'enabled': False, 'providers': []} for protocol in ('ldap', 'oauth2', 'oidc', 'saml')},
+                'standalone': {
+                    'oidc': {'enabled': False},
+                    'password': {'enabled': True, 'totp': {'enabled': False}, 'loginEndpoint': '/auth/password/verify', 'registrationEndpoint': '/auth/password/register'},
+                    'webauthn': {'enabled': True, 'registrationChallengeEndpoint': '/auth/webauthn/register/challenge', 'registrationVerifyEndpoint': '/auth/webauthn/register/verify', 'authenticationChallengeEndpoint': '/auth/webauthn/authenticate/challenge', 'authenticationVerifyEndpoint': '/auth/webauthn/authenticate/verify'},
+                    'wallet': {'enabled': False, 'chains': [], 'contractVerificationChains': []},
+                },
+            }
         elif authguard_path.startswith('/auth/management/api/'):
             authguard_kind = authguard_path.rsplit('/', 1)[-1]
             authguard_items = {
@@ -540,9 +549,13 @@ class E2ES32ModuleFederationVerifier(BaseVerifier):
                 self.authguard_policy_release(authguard_roles[-1])
                 expect(self.authguard_page.locator('.authguard-error-banner')).to_have_count(0)
                 # Two refreshes for the same type must also obey response order.
-                authguard_refresh.click()
+                with self.authguard_page.expect_request(authguard_role_pattern):
+                    authguard_refresh.click()
                 expect(authguard_refresh.locator('.authguard-spin')).to_be_visible()
-                authguard_refresh.click()
+                with self.authguard_page.expect_request(authguard_role_pattern):
+                    authguard_refresh.click()
+                # Dispatch route interception before counting the pending responses.
+                self.authguard_page.evaluate('() => new Promise(authguard_resolve => requestAnimationFrame(authguard_resolve))')
                 assert len(authguard_roles) == 5
                 self.authguard_policy_release(authguard_roles[-1], authguard_items=[{'id': 'fixture-latest-role'}])
                 self.authguard_policy_release(authguard_roles[-2], authguard_status, [{'id': 'fixture-obsolete-role'}])
@@ -895,3 +908,48 @@ class E2ES32ModuleFederationVerifier(BaseVerifier):
             assert self.authguard_page.locator('html').get_attribute('lang') == 'en'
         self.authguard_policy_no_errors()
         self.details.append('Controlled props override global setters; uncontrolled items follow setters/system media, and subsequent item choices synchronize host and future management mounts without a stale global preference.')
+
+    def authguard_check_23_metadata_leaf_flags(self):
+        authguard_page = self.authguard_page
+        authguard_url = self.authguard_standalone_origin
+        authguard_original = authguard_page.request.get(authguard_url + '/.well-known/authn.json').json()
+        authguard_current = {'value': authguard_original}
+        authguard_page.route('**/.well-known/authn.json', lambda route: route.fulfill(status=200, content_type='application/json', body=json.dumps(authguard_current['value'])))
+
+        def authguard_empty():
+            authguard_meta = json.loads(json.dumps(authguard_original))
+            for authguard_method in ('password', 'webauthn', 'wallet', 'oidc'):
+                authguard_meta['standalone'][authguard_method]['enabled'] = False
+            return authguard_meta
+
+        authguard_current['value'] = authguard_empty()
+        authguard_page.goto(authguard_url + '/login', wait_until='domcontentloaded')
+        expect(authguard_page.locator('.authguard-login-card')).to_have_attribute('aria-busy', 'false')
+        for authguard_test_id in ('login-password-submit', 'login-webauthn', 'login-wallet'):
+            expect(authguard_page.get_by_test_id(authguard_test_id)).to_have_count(0)
+        for authguard_protocol in ('oauth2', 'oidc', 'saml'):
+            for authguard_group_enabled, authguard_provider_enabled in ((True, False), (False, True), (True, True)):
+                authguard_meta = authguard_empty()
+                authguard_meta['federation'][authguard_protocol] = {'enabled': authguard_group_enabled, 'providers': [{'enabled': authguard_provider_enabled, 'id': 'corporate-' + authguard_protocol, 'issuer': 'https://idp.example', 'authorizationEndpoint': '/auth/federation/' + authguard_protocol + '/corporate/connect'}]}
+                authguard_current['value'] = authguard_meta
+                authguard_page.goto(authguard_url + '/login', wait_until='domcontentloaded')
+                expect(authguard_page.locator('.authguard-login-card')).to_have_attribute('aria-busy', 'false')
+                expect(authguard_page.get_by_test_id('login-provider-corporate-' + authguard_protocol)).to_have_count(int(authguard_group_enabled and authguard_provider_enabled))
+
+        authguard_meta = authguard_empty()
+        authguard_meta['federation']['ldap'] = {'enabled': True, 'providers': [{'enabled': True, 'id': 'directory', 'issuer': 'urn:directory', 'loginEndpoint': '/auth/federation/ldap/verify', 'totp': {'enabled': True}}]}
+        authguard_current['value'] = authguard_meta
+        authguard_page.goto(authguard_url + '/login', wait_until='domcontentloaded')
+        expect(authguard_page.locator('.authguard-login-card')).to_have_attribute('aria-busy', 'false')
+        expect(authguard_page.get_by_test_id('login-password-submit')).to_be_enabled()
+        expect(authguard_page.get_by_test_id('login-totp')).to_be_visible()
+        expect(authguard_page.get_by_test_id('login-password-source')).to_have_count(0)
+        authguard_meta = authguard_empty()
+        authguard_meta['standalone']['webauthn']['enabled'] = True
+        authguard_current['value'] = authguard_meta
+        authguard_page.goto(authguard_url + '/login', wait_until='domcontentloaded')
+        expect(authguard_page.locator('.authguard-login-card')).to_have_attribute('aria-busy', 'false')
+        expect(authguard_page.get_by_test_id('login-password')).to_have_count(0)
+        authguard_page.get_by_test_id('login-id').fill('passkey-user')
+        expect(authguard_page.get_by_test_id('login-webauthn')).to_be_enabled()
+        self.details.append('Metadata v2 leaf flags independently control password, passkey and each federation provider; group and provider flags must both allow the method. LDAP-only TOTP and passkey-only identifiers render correctly.')

@@ -11,7 +11,9 @@ AuthGuard 在一个业务域内组合 Envoy Gateway、AuthN、AuthZ 与 Web。
 Envoy 负责入口与 edge PEP；AuthN 验证证明、绑定身份并签发 canonical JWT；
 AuthZ 计算接口/资源策略，业务 SDK 根据其 bounded scope 推导并执行 SQL/对象约束。
 
-AuthN 支持 standalone 与 LDAP 密码登录。JIT 在验证身份后解析或创建本地 Principal/binding；
+AuthN 提供统一 `/auth/oidc/token`：USER 使用 Authorization Code + S256 PKCE，WORKLOAD 使用
+client_credentials，并提供[四语言 SDK 取令牌与短期缓存](Authguard-AuthN-AuthZ-Whitepaper_ZH.md#native-oidc)。
+standalone 与 LDAP 密码共用 Principal 级 TOTP 校验。JIT 在验证身份后解析或创建本地 Principal/binding；
 管理员也可先拉取目录候选并物化预授权，后续经 SCIM 更新身份/组事实。详见
 [身份生命周期](Authguard-AuthN-AuthZ-Whitepaper_ZH.md#identity-lifecycle)和
 [术语表](Authguard-AuthN-AuthZ-Whitepaper_ZH.md#terminology)。

@@ -85,9 +85,9 @@ fn shared_business_condition_scenarios_match_gateway_decisions() {
 #[test]
 fn invalid_cidr_is_rejected_when_policy_is_compiled() {
     let policy = condition_policy(vec![IamRoleBindingInfo {
-        id: "invalid-network".to_string(),
-        principal_id: "analyst".to_string(),
-        role_id: "reader".to_string(),
+        id: "01a2347d-6772-73b2-b54d-6ced6275c78c".to_string(),
+        principal_id: "01a2347d-6766-7dc1-8c1e-47f277417783".to_string(),
+        role_id: "01a2347d-6784-76d1-8354-b7e7c4e5781a".to_string(),
         effect: Effect::Allow,
         resource_urn: "urn:iam:prod:customer-growth:global:example-corp:**".to_string(),
         conditions: AuthorizationConditionSpec {
@@ -107,17 +107,17 @@ fn conditional_explicit_deny_only_wins_when_its_network_matches() {
     let urn = "urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights";
     let policy = condition_policy(vec![
         IamRoleBindingInfo {
-            id: "allow-office".to_string(),
-            principal_id: "analyst".to_string(),
-            role_id: "reader".to_string(),
+            id: "01a2347d-6765-716a-a8cd-7199ccc5f1a3".to_string(),
+            principal_id: "01a2347d-6766-7dc1-8c1e-47f277417783".to_string(),
+            role_id: "01a2347d-6784-76d1-8354-b7e7c4e5781a".to_string(),
             effect: Effect::Allow,
             resource_urn: urn.to_string(),
             conditions: AuthorizationConditionSpec::default(),
         },
         IamRoleBindingInfo {
-            id: "deny-quarantined-network".to_string(),
-            principal_id: "analyst".to_string(),
-            role_id: "reader".to_string(),
+            id: "01a2347d-6770-7d2e-b11f-732f46081a63".to_string(),
+            principal_id: "01a2347d-6766-7dc1-8c1e-47f277417783".to_string(),
+            role_id: "01a2347d-6784-76d1-8354-b7e7c4e5781a".to_string(),
             effect: Effect::Deny,
             resource_urn: urn.to_string(),
             conditions: AuthorizationConditionSpec {
@@ -145,7 +145,7 @@ fn condition_policy(role_bindings: Vec<IamRoleBindingInfo>) -> IamPolicyInfo {
             route_matchers: Vec::new(),
         }],
         roles: vec![IamRoleInfo {
-            id: "reader".to_string(),
+            id: "01a2347d-6784-76d1-8354-b7e7c4e5781a".to_string(),
             name: "Reader".to_string(),
             description: String::new(),
             action_ids: vec!["customer-growth.job.read".to_string()],
@@ -161,7 +161,7 @@ fn authorize_from_ip(
     source_ip: &str,
 ) -> authguard_authz::AuthorizationDecision {
     runtime.authorize(&AuthorizationRequest {
-        principal_id: "analyst".to_string(),
+        principal_id: "01a2347d-6766-7dc1-8c1e-47f277417783".to_string(),
         group_principal_ids: Vec::new(),
         action: "customer-growth.job.read".to_string(),
         resource_urn: ResourceUrn::from_str(resource_urn).expect("resource URN"),

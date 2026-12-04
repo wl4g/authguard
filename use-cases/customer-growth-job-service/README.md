@@ -16,14 +16,19 @@ Every `sNN_description.py` exposes `E2ESNNDescriptionVerifier` with
 `deploy(context)`, `init(context)`, and `verifier(context)` in that order.
 Scenario 00 owns the complete deployment; other scenarios reuse it unless they
 explicitly require redeployment or initialization. Scenario 10 still orchestrates
-its protocol sub-scenarios 11–15 with the same prerequisite ordering and assertions.
-The 12 runner groups cover deployment and the real request path. OTEL signals are metrics (40), tracing (41), and logs (42); persistent data is verified inside the AuthN, AuthZ, gateway, or browser scenario that produces it. There is no separate storage/cache scenario. All five business services are checked through HTTP and PostgreSQL; SDK unit tests are outside the E2E runner.
+its protocol sub-scenarios 11–16, including signed Keycloak SAML login through Envoy, with the same prerequisite ordering and assertions.
+The 13 runner groups cover deployment and the real request path. OTEL signals are metrics (40), tracing (41), and logs (42); persistent data is verified inside the AuthN, AuthZ, gateway, or browser scenario that produces it. There is no separate storage/cache scenario. All five business services are checked through HTTP and PostgreSQL; SDK unit tests are outside the E2E runner.
 The architecture boundaries in `docs/architecture/overview_ZH.md` and the two IAM
 whitepapers remain covered by authentication, Principal federation/provisioning,
 SDK scopes, gateway CRUD, browser login and runtime evidence. Planned capabilities
 listed as gaps in `docs/plans/iam-implementation-gaps_ZH.md` are not claimed as implemented tests.
 
 
+
+Scenario 33 additionally starts the real current AuthN/AuthZ processes with disposable SQLite and PostgreSQL, a
+generated TLS CA, real Envoy and Keycloak, and production Web assets; it exercises native user/workload OIDC,
+OIDC/SAML federation, and all four SDKs/five example stacks without simulating authentication or authorization. Run it through
+`runner.py --scenario 33`; reports follow the same standard directory rules.
 
 The suite deploys the complete request path through Kubernetes or Docker Compose:
 Keycloak as an E2E-only external IdP, Envoy Gateway or Envoy, AuthN/AuthZ, Redis,
@@ -67,9 +72,9 @@ customer-growth-job-service/
     context.py                         VerificationContext and shared runtime/result contract
     scenarios.json                     shared verification inputs and expected outcomes
     infra/s00..s02_*.py
-    authn/s10..s15_*.py
+    authn/s10..s16_*.py, s33_oidc_workload.py
     authz/s20_*.py, s26_*.py
-    web/s30..s31_*.py
+    web/s30..s32_*.py
     otel/s40_metrics.py, s41_tracing.py, s42_logs.py
   util/
     process.py                         E2EProcessHelper

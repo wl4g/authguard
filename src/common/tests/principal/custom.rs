@@ -38,7 +38,7 @@ async fn start_server() -> (String, TestState, JoinHandle<()>) {
                         return (AxumStatusCode::UNAUTHORIZED, Json(json!({}))).into_response();
                     }
                     if let Some(id) = params.get("id") {
-                        if id == "missing" {
+                        if id == "01a2347d-6773-791e-b45a-82a641391a27" {
                             return (AxumStatusCode::NOT_FOUND, Json(json!({}))).into_response();
                         }
                         return Json(json!({
@@ -210,7 +210,7 @@ async fn resolve_maps_exact_entry_and_reports_unknown_external_ids() {
         .resolve_principal(&ExternalPrincipalRef {
             provider_id: "dsp-directory".to_string(),
             issuer: "https://dsp.example.com".to_string(),
-            external_id: "missing".to_string(),
+            external_id: "01a2347d-6773-791e-b45a-82a641391a27".to_string(),
         })
         .await
         .unwrap();

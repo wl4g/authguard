@@ -15,7 +15,7 @@ async fn provisions_users_and_groups_with_stable_external_keys() {
     .expect("discovery");
     let user = discovery
         .discover(ScimProvisioningRequest::UpsertUser {
-            principal_id: "principal-user-42".to_string(),
+            principal_id: "01a2347d-6782-77c3-8a02-73156431d0d1".to_string(),
             resource: ScimUserResource {
                 schemas: vec![USER_SCHEMA.to_string()],
                 id: None,
@@ -32,7 +32,7 @@ async fn provisions_users_and_groups_with_stable_external_keys() {
         .expect("user");
     let group = discovery
         .discover(ScimProvisioningRequest::UpsertGroup {
-            principal_id: "principal-group-7".to_string(),
+            principal_id: "01a2347d-6779-7e35-b54d-0e6806cd4fa6".to_string(),
             resource: ScimGroupResource {
                 schemas: vec![GROUP_SCHEMA.to_string()],
                 id: None,

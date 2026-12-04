@@ -1,9 +1,15 @@
 """Shared assertions for protocol-specific AuthN verifier classes."""
+
 from __future__ import annotations
 from util.postgres import E2EPostgresChecker
 from dataclasses import dataclass
 import json
 import time
+import secrets
+import hashlib
+import base64
+from urllib import parse
+from http.cookies import SimpleCookie
 from typing import Any
 from verifier.context import BaseVerifier
 
@@ -33,8 +39,12 @@ class AuthnProtocolVerifier:
         *,
         bearer: str | None = None,
     ) -> tuple[int, dict[str, Any]]:
-        headers = {"Authorization": f"Bearer {bearer}"} if bearer else None
-        status, body = self._http(
+        headers = {"Authorization": f"Bearer {bearer}"} if bearer else {}
+        if bearer and path.startswith("/auth/totp/"):
+            headers["Cookie"] = self.context.state.get("authn_sso_cookies", {}).get(
+                bearer, ""
+            )
+        status, body, response_headers = self._http_response(
             port,
             "e2e-authguard-authn.customer-growth.local",
             path,
@@ -48,7 +58,75 @@ class AuthnProtocolVerifier:
             parsed = {"_raw": body}
         if not isinstance(parsed, dict):
             raise RuntimeError(f"{path}: response JSON is not an object")
+        if status == 200 and parsed.get("principal", {}).get("kind") == "USER":
+            if "accessToken" in parsed or "access_token" in parsed:
+                raise RuntimeError("Credential ceremony issued a business token")
+            parsed["tokenResponse"] = self.exchange_session(port, response_headers)
         return (status, parsed)
+
+    def exchange_session(self, port: int, response_headers) -> dict:
+        cookies = SimpleCookie()
+        for value in response_headers.get_all("Set-Cookie", []):
+            cookies.load(value)
+        if "authguard_sso" not in cookies or "authguard_token" in cookies:
+            raise RuntimeError("Credential proof must establish only an AS session")
+        cookie = "authguard_sso=" + cookies["authguard_sso"].value
+        verifier = secrets.token_urlsafe(48)
+        challenge = (
+            base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+            .decode()
+            .rstrip("=")
+        )
+        state = secrets.token_urlsafe(24)
+        nonce = secrets.token_urlsafe(24)
+        redirect = self.authn_issuer + "/auth/oidc/callback"
+        query = parse.urlencode(
+            {
+                "client_id": "customer-growth",
+                "response_type": "code",
+                "redirect_uri": redirect,
+                "scope": "openid profile api",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "state": state,
+                "nonce": nonce,
+            }
+        )
+        status, _, headers = self._http_response(
+            port,
+            "e2e-authguard-authn.customer-growth.local",
+            "/auth/oidc/authorize?" + query,
+            headers={"Cookie": cookie},
+            follow_redirects=False,
+        )
+        if status != 303:
+            raise RuntimeError(f"OIDC authorization failed: {status}")
+        values = parse.parse_qs(parse.urlsplit(headers["Location"]).query)
+        if values.get("state") != [state] or "code" not in values:
+            raise RuntimeError("OIDC state/code mismatch")
+        status, body, _ = self._http_response(
+            port,
+            "e2e-authguard-authn.customer-growth.local",
+            "/auth/oidc/token",
+            method="POST",
+            headers={"Cookie": cookie},
+            form_body={
+                "grant_type": "authorization_code",
+                "client_id": "customer-growth",
+                "redirect_uri": redirect,
+                "code": values["code"][0],
+                "code_verifier": verifier,
+            },
+        )
+        if status != 200:
+            raise RuntimeError(f"OIDC code exchange failed: {status}")
+        reply = json.loads(body)
+        if self._jwt_claims(reply["id_token"]).get("nonce") != nonce:
+            raise RuntimeError("OIDC nonce mismatch")
+        self.context.state.setdefault("authn_sso_cookies", {})[
+            reply["access_token"]
+        ] = cookie
+        return reply
 
     def expect_error(
         self,
@@ -78,7 +156,7 @@ class AuthnProtocolVerifier:
             raise RuntimeError(
                 f"authentication expected HTTP 200, got {status}: {payload}"
             )
-        token = payload.get("accessToken", "")
+        token = payload.get("tokenResponse", {}).get("access_token", "")
         principal = payload.get("principal") or {}
         principal_id = principal.get("principalId")
         claims = self._jwt_claims(token)
@@ -160,7 +238,7 @@ class AuthnProtocolVerifier:
                     None,
                 ),
                 "credential_count": (
-                    "(SELECT count(*) FROM authguard.iam_standalone_credential)",
+                    "(SELECT count(*) FROM authguard.iam_credential)",
                     3,
                     None,
                 ),
@@ -170,17 +248,17 @@ class AuthnProtocolVerifier:
                     4,
                 ),
                 "active_password_count": (
-                    "(SELECT count(*) FROM authguard.iam_standalone_credential WHERE kind='password' AND revoked_at IS NULL)",
+                    "(SELECT count(*) FROM authguard.iam_credential WHERE kind='password' AND revoked_at IS NULL)",
                     1,
                     None,
                 ),
                 "active_totp_count": (
-                    "(SELECT count(*) FROM authguard.iam_standalone_credential WHERE kind='totp' AND revoked_at IS NULL)",
+                    "(SELECT count(*) FROM authguard.iam_credential WHERE kind='totp' AND revoked_at IS NULL)",
                     1,
                     None,
                 ),
                 "active_webauthn_count": (
-                    "(SELECT count(*) FROM authguard.iam_standalone_credential WHERE kind='webauthn' AND revoked_at IS NULL)",
+                    "(SELECT count(*) FROM authguard.iam_credential WHERE kind='webauthn' AND revoked_at IS NULL)",
                     1,
                     None,
                 ),
@@ -190,7 +268,7 @@ class AuthnProtocolVerifier:
                     3,
                 ),
                 "noncanonical_standalone_subject_count": (
-                    "(SELECT count(*) FROM authguard.iam_principal_identity WHERE provider='standalone' AND subject NOT LIKE 'local\\_%' ESCAPE '\\')",
+                    "(SELECT count(*) FROM authguard.iam_principal_identity WHERE provider='standalone' AND subject !~ '^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')",
                     0,
                     0,
                 ),

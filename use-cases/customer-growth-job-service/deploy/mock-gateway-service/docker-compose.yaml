@@ -51,8 +51,6 @@ services:
     - --config
     - /etc/authguard/authguard.yaml
     - authn
-    - --bind
-    - 0.0.0.0:8082
     environment:
       AUTHGUARD__SERVER__SERVICE_NAME: authguard-authn
       AUTHGUARD__MGMT__OTEL__ENDPOINT: http://jaeger:4317

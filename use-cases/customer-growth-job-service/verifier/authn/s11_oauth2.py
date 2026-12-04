@@ -1,4 +1,5 @@
 """AuthN s11 OAuth2/OAuth2-like protocol verifier."""
+
 from __future__ import annotations
 from verifier.context import VerificationContext
 from util.constant import E2EOtherDefinitions
@@ -70,7 +71,7 @@ class E2ES11Oauth2Verifier(AuthnProtocolVerifier):
         }
 
     def _as_authenticated_login(self, login: dict) -> AuthenticatedLogin:
-        token = login["accessToken"]
+        token = login["tokenResponse"]["access_token"]
         principal_id = login["principal"]["principalId"]
         return AuthenticatedLogin(token, principal_id, self._jwt_claims(token), login)
 
@@ -92,14 +93,20 @@ class E2ES11Oauth2Verifier(AuthnProtocolVerifier):
                 return None
 
         opener = request.build_opener(NoRedirect)
+        flow_cookie = ""
 
         def redirect_location(
             url: str, *, host: str | None = None, headers: dict[str, str] | None = None
         ) -> str:
+            nonlocal flow_cookie
             headers = {**({"Host": host} if host else {}), **(headers or {})}
             outgoing = request.Request(url, headers=headers)
             try:
-                opener.open(outgoing, timeout=15)
+                with opener.open(outgoing, timeout=15) as response:
+                    flow_cookie = response.headers.get("Set-Cookie", "").split(";", 1)[
+                        0
+                    ]
+                    return json.loads(response.read())["authorizationUri"]
             except error.HTTPError as response:
                 if response.code not in (302, 303, 307, 308):
                     raise
@@ -116,7 +123,7 @@ class E2ES11Oauth2Verifier(AuthnProtocolVerifier):
             },
         )
         authorize_location = redirect_location(
-            f"http://127.0.0.1:{authn_gateway_port}/auth/oauth2/{provider}/authorize?return_uri=%2Fcustomer-growth%2Fjobs",
+            f"http://127.0.0.1:{authn_gateway_port}/auth/federation/oauth2/{provider}/connect",
             host=E2EOtherDefinitions.AUTHN_HOST,
             headers={
                 "traceparent": authorize_span.traceparent,
@@ -142,6 +149,7 @@ class E2ES11Oauth2Verifier(AuthnProtocolVerifier):
             + (f"?{callback_url.query}" if callback_url.query else ""),
             headers={
                 "Host": E2EOtherDefinitions.AUTHN_HOST,
+                "Cookie": flow_cookie,
                 "traceparent": callback_span.traceparent,
                 "x-request-id": trace.request_id,
             },
@@ -150,6 +158,9 @@ class E2ES11Oauth2Verifier(AuthnProtocolVerifier):
             if response.status != 200:
                 raise RuntimeError(f"AuthN callback returned HTTP {response.status}")
             login = json.loads(response.read())
+            login["tokenResponse"] = self.exchange_session(
+                authn_gateway_port, response.headers
+            )
         callback_span.finish()
         trace.finish()
         self.authn_traces[provider] = trace

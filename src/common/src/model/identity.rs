@@ -48,6 +48,8 @@ pub enum IdentityError {
     InvalidGroups,
     #[error("identity token exceeds AuthGuard's bounded claim limits")]
     TooLarge,
+    #[error("token is not an API access token")]
+    InvalidTokenUse,
 }
 
 impl AuthenticatedPrincipalContext {
@@ -64,7 +66,21 @@ impl AuthenticatedPrincipalContext {
         groups_claim: &str,
     ) -> Result<Self, IdentityError> {
         let token = gateway_token(headers, token_header).ok_or(IdentityError::Missing)?;
-        Self::from_verified_jwt_with_claims(token, principal_id_claim, kind_claim, groups_claim)
+        let mut context = Self::from_verified_jwt_with_claims(
+            token,
+            principal_id_claim,
+            kind_claim,
+            groups_claim,
+        )?;
+        if context
+            .trusted_claims
+            .remove("authguard_token_use")
+            .is_some_and(|token_use| token_use != "access")
+        {
+            return Err(IdentityError::InvalidTokenUse);
+        }
+        context.trusted_claims.remove("authguard_session_federated");
+        Ok(context)
     }
 
     /// Decodes a JWT whose signature and standard claims were verified upstream.
@@ -131,8 +147,9 @@ impl AuthenticatedPrincipalContext {
         }
         let acr = object.get("acr").and_then(Value::as_str).map(str::to_string);
         let amr = read_string_array(object.get("amr"))?;
-        trusted_claims
-            .insert("mfa".to_string(), amr.iter().any(|value| value == "mfa").to_string());
+        let totp = amr.iter().any(|value| value == "mfa")
+            || amr.iter().any(|value| value == "pwd") && amr.iter().any(|value| value == "otp");
+        trusted_claims.insert("mfa".to_string(), totp.to_string());
         Ok(Self {
             principal_id: principal_id.to_string(),
             kind,
@@ -263,6 +280,8 @@ fn is_boundary_claim(name: &str) -> bool {
             | "acr"
             | "amr"
             | "authguardOrigin"
+            | "client_id"
+            | "scope"
     )
 }
 
@@ -291,6 +310,9 @@ pub struct ExternalIdentity {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthenticationResult {
+    /// Optional upper bound imposed by the authenticating authority on the local session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<DateTime<Utc>>,
     pub external_identity: ExternalIdentity,
     pub amr: Vec<String>,
     pub acr: Option<String>,
@@ -311,7 +333,7 @@ impl AuthenticationResult {
                 amr.push(method);
             }
         }
-        Self { external_identity, amr, acr, authenticated_at }
+        Self { valid_until: None, external_identity, amr, acr, authenticated_at }
     }
 }
 

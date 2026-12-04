@@ -4,6 +4,7 @@ use crate::model::{
     IamRoleBindingInfo, IamRoleInfo,
 };
 use crate::storage::SqliteRepository;
+use crate::utils::{new_uuid, parse_id};
 use anyhow::{bail, Context as _};
 use async_trait::async_trait;
 use serde_json::Value;
@@ -36,6 +37,7 @@ impl StoredAction {
 
 #[derive(Debug, FromRow)]
 struct RoleWithAction {
+    #[sqlx(try_from = "uuid::Uuid")]
     role_id: String,
     role_name: String,
     role_description: String,
@@ -44,8 +46,11 @@ struct RoleWithAction {
 
 #[derive(Debug, FromRow)]
 struct StoredRoleBinding {
+    #[sqlx(try_from = "uuid::Uuid")]
     binding_id: String,
+    #[sqlx(try_from = "uuid::Uuid")]
     principal_id: String,
+    #[sqlx(try_from = "uuid::Uuid")]
     role_id: String,
     effect: String,
     resource_urn: String,
@@ -106,10 +111,10 @@ impl AuthzSqliteRepository {
     async fn load_roles(connection: &mut SqliteConnection) -> anyhow::Result<Vec<IamRoleInfo>> {
         let records = sqlx::query_as::<_, RoleWithAction>(
             "SELECT r.id AS role_id, r.name AS role_name, \
-                    r.description AS role_description, ra.action_identifier \
+                    r.description AS role_description, a.identifier AS action_identifier \
              FROM iam_role r \
-             LEFT JOIN iam_role_action ra ON ra.role_id = r.id \
-             ORDER BY r.id, ra.action_identifier",
+             LEFT JOIN iam_role_action ra ON ra.role_id = r.id LEFT JOIN iam_action a ON a.id = ra.action_id \
+             ORDER BY r.id, a.identifier",
         )
         .fetch_all(connection)
         .await
@@ -154,9 +159,10 @@ impl AuthzSqliteRepository {
         for action in actions {
             sqlx::query(
                 "INSERT INTO iam_action(\
-                    identifier, description, route_matchers\
-                 ) VALUES (?, ?, ?)",
+                    id, identifier, description, route_matchers\
+                 ) VALUES (?, ?, ?, ?)",
             )
+            .bind(new_uuid())
             .bind(&action.identifier)
             .bind(&action.description)
             .bind(serde_json::to_string(&action.route_matchers)?)
@@ -176,7 +182,7 @@ impl AuthzSqliteRepository {
                     id, name, description\
                  ) VALUES (?, ?, ?)",
             )
-            .bind(&role.id)
+            .bind(parse_id(&role.id)?)
             .bind(&role.name)
             .bind(&role.description)
             .execute(&mut *connection)
@@ -184,11 +190,12 @@ impl AuthzSqliteRepository {
             for identifier in &role.action_ids {
                 sqlx::query(
                     "INSERT INTO iam_role_action(\
-                        role_id, action_identifier\
+                        id, role_id, action_id\
                      ) \
-                     VALUES (?, ?)",
+                     VALUES (?, ?, (SELECT id FROM iam_action WHERE identifier = ?))",
                 )
-                .bind(&role.id)
+                .bind(new_uuid())
+                .bind(parse_id(&role.id)?)
                 .bind(identifier)
                 .execute(&mut *connection)
                 .await?;
@@ -207,9 +214,9 @@ impl AuthzSqliteRepository {
                     id, principal_id, role_id, effect, resource_urn, conditions\
                  ) VALUES (?, ?, ?, ?, ?, ?)",
             )
-            .bind(&binding.id)
-            .bind(&binding.principal_id)
-            .bind(&binding.role_id)
+            .bind(parse_id(&binding.id)?)
+            .bind(parse_id(&binding.principal_id)?)
+            .bind(parse_id(&binding.role_id)?)
             .bind(binding.effect.as_str())
             .bind(&binding.resource_urn)
             .bind(serde_json::to_string(&binding.conditions)?)

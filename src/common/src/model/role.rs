@@ -32,6 +32,7 @@ pub struct IamActionInfo {
 /// A role persisted in `iam_role` with its action identifiers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IamRoleInfo {
+    #[serde(default = "crate::utils::new_id", deserialize_with = "crate::utils::deserialize_id")]
     pub id: String,
     pub name: String,
     #[serde(default)]
@@ -43,8 +44,11 @@ pub struct IamRoleInfo {
 /// IamPrincipalInfo-to-role assignment persisted in `iam_role_binding`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IamRoleBindingInfo {
+    #[serde(default = "crate::utils::new_id", deserialize_with = "crate::utils::deserialize_id")]
     pub id: String,
+    #[serde(deserialize_with = "crate::utils::deserialize_id")]
     pub principal_id: String,
+    #[serde(deserialize_with = "crate::utils::deserialize_id")]
     pub role_id: String,
     pub effect: Effect,
     pub resource_urn: String,

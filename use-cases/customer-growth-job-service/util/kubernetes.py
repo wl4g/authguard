@@ -1,4 +1,5 @@
 """Disposable Kubernetes deployment lifecycle for the complete E2E suite."""
+
 from __future__ import annotations
 from util.images import E2EImagesDefinitions
 from util.process import E2EProcessHelper
@@ -729,6 +730,51 @@ class E2EKubernetesCleaner:
 
     def cleanup(self) -> None:
         """Remove the E2E namespace, force-finalizing it only when normal GC stalls."""
+        # Keep the controller alive while deleting its Gateway and cluster-scoped
+        # owner; otherwise a terminating GatewayClass can resurrect proxy resources.
+        self.kubectl(
+            "delete",
+            "gateways.gateway.networking.k8s.io",
+            "--all",
+            "-n",
+            self.namespace,
+            "--ignore-not-found=true",
+            "--wait=true",
+            "--timeout=30s",
+            allowed_codes={0, 1},
+        )
+        gateway_class = self.kubectl(
+            "get",
+            "gatewayclass",
+            self.gateway_class_name,
+            "-o",
+            "json",
+            allowed_codes={0, 1},
+        )
+        if (
+            gateway_class.return_code == 0
+            and json.loads(gateway_class.output)["metadata"]
+            .get("annotations", {})
+            .get("meta.helm.sh/release-namespace")
+            == self.namespace
+        ):
+            self.kubectl(
+                "patch",
+                "gatewayclass",
+                self.gateway_class_name,
+                "--type=merge",
+                "-p",
+                '{"metadata":{"finalizers":[]}}',
+                allowed_codes={0, 1},
+            )
+            self.kubectl(
+                "delete",
+                "gatewayclass",
+                self.gateway_class_name,
+                "--ignore-not-found=true",
+                "--wait=true",
+                "--timeout=30s",
+            )
         for release in self.releases:
             self._run(
                 (

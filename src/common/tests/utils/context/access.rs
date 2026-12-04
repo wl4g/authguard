@@ -6,7 +6,7 @@ fn access_context_round_trips_as_base64url_json() {
     let now = epoch_seconds();
     let expected = AccessContext::new(
         AccessContextInput {
-            principal_id: "principal-user-1".to_string(),
+            principal_id: "01a2347d-6781-7c3e-9656-fdc1c9b51ca8".to_string(),
             action: "job.read".to_string(),
             resource_urn: "urn:iam:prod:customer-growth:global:example-corp:job/1".to_string(),
             allow_resource_urns: vec![
@@ -27,7 +27,7 @@ fn access_context_round_trips_as_base64url_json() {
 fn expired_context_is_rejected() {
     let context = AccessContext::new(
         AccessContextInput {
-            principal_id: "principal-user-1".to_string(),
+            principal_id: "01a2347d-6781-7c3e-9656-fdc1c9b51ca8".to_string(),
             action: "job.read".to_string(),
             resource_urn: "urn:iam:prod:customer-growth:global:example-corp:job/1".to_string(),
             allow_resource_urns: Vec::new(),

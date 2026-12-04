@@ -1,4 +1,5 @@
 //! `PostgreSQL` persistence for the shared canonical Principal aggregate.
+use crate::utils::{new_uuid, parse_id};
 
 use std::ops::Deref;
 
@@ -44,6 +45,15 @@ impl Deref for AuthnPostgresRepository {
 
 #[async_trait]
 impl IdentityBindingRepository for AuthnPostgresRepository {
+    async fn find_principal(
+        &self,
+        id: &str,
+    ) -> Result<Option<IamPrincipalInfo>, IdentityRepositoryError> {
+        postgres_select!(optional &self.pool, IamPrincipalInfo,
+            "SELECT id, kind, display_name, status, authorization_state FROM iam_principal WHERE id = $1",
+            parse_id(id)?,
+        ).map_err(map_identity_error)
+    }
     async fn find_principal_by_identity(
         &self,
         identity: &ExternalIdentityKey,
@@ -76,7 +86,7 @@ impl IdentityBindingRepository for AuthnPostgresRepository {
             &mut *transaction,
             "INSERT INTO iam_principal(id, kind, display_name, status, authorization_state) \
              VALUES ($1, $2, $3, $4, $5)",
-            &principal.id,
+            parse_id(&principal.id)?,
             principal.kind.as_str(),
             &principal.display_name,
             principal.status.as_str(),
@@ -86,9 +96,10 @@ impl IdentityBindingRepository for AuthnPostgresRepository {
         postgres_insert!(
             &mut *transaction,
             "INSERT INTO iam_principal_identity(\
-                principal_id, provider, issuer, subject, claims, last_authenticated_at\
-             ) VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)",
-            &principal.id,
+                id, principal_id, provider, issuer, subject, claims, last_authenticated_at\
+             ) VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)",
+            new_uuid(),
+            parse_id(&principal.id)?,
             &identity.provider,
             &identity.issuer,
             &identity.subject,
@@ -112,16 +123,17 @@ impl IdentityBindingRepository for AuthnPostgresRepository {
             IamPrincipalInfo,
             "SELECT id, kind, display_name, status, authorization_state \
              FROM iam_principal WHERE id = $1",
-            principal_id,
+            parse_id(principal_id)?,
         )
         .map_err(map_identity_error)?
         .ok_or_else(|| IdentityRepositoryError::Backend("missing principal".to_string()))?;
         postgres_insert!(
             &mut *transaction,
             "INSERT INTO iam_principal_identity(\
-                principal_id, provider, issuer, subject, claims, last_authenticated_at\
-             ) VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)",
-            principal_id,
+                id, principal_id, provider, issuer, subject, claims, last_authenticated_at\
+             ) VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)",
+            new_uuid(),
+            parse_id(principal_id)?,
             &identity.provider,
             &identity.issuer,
             &identity.subject,
@@ -143,7 +155,7 @@ impl IdentityBindingRepository for AuthnPostgresRepository {
                 WHERE principal_id = $1 AND provider = $2\
              )",
         )
-        .bind(principal_id)
+        .bind(parse_id(principal_id)?)
         .bind(provider)
         .fetch_one(&self.pool)
         .await
@@ -160,7 +172,7 @@ impl IdentityBindingRepository for AuthnPostgresRepository {
             "DELETE FROM iam_principal_identity \
              WHERE principal_id = $1 AND provider = $2 AND issuer = $3 AND subject = $4",
         )
-        .bind(principal_id)
+        .bind(parse_id(principal_id)?)
         .bind(&identity.provider)
         .bind(&identity.issuer)
         .bind(&identity.subject)
@@ -171,7 +183,7 @@ impl IdentityBindingRepository for AuthnPostgresRepository {
             "DELETE FROM iam_principal p WHERE p.id = $1 \
              AND NOT EXISTS (SELECT 1 FROM iam_principal_identity i WHERE i.principal_id = p.id)",
         )
-        .bind(principal_id)
+        .bind(parse_id(principal_id)?)
         .execute(&mut *transaction)
         .await
         .map_err(map_identity_error)?;
@@ -194,7 +206,7 @@ impl PrincipalRepository for AuthzPostgresRepository {
                 status = EXCLUDED.status, authorization_state = EXCLUDED.authorization_state, \
                 last_seen_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP \
              RETURNING id, kind, display_name, status, authorization_state",
-            &principal.id,
+            parse_id(&principal.id)?,
             principal.kind.as_str(),
             &principal.display_name,
             principal.status.as_str(),
@@ -220,7 +232,7 @@ impl PrincipalRepository for AuthzPostgresRepository {
                 last_seen_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP \
              RETURNING id, kind, display_name, status, authorization_state",
         )
-        .bind(&principal.id)
+        .bind(parse_id(&principal.id)?)
         .bind(principal.kind.as_str())
         .bind(&principal.display_name)
         .bind(principal.status.as_str())
@@ -229,13 +241,14 @@ impl PrincipalRepository for AuthzPostgresRepository {
         .await?;
         let bound = sqlx::query(
             "INSERT INTO iam_principal_identity(\
-                principal_id, provider, issuer, subject, claims, last_authenticated_at\
-             ) VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP) \
+                id, principal_id, provider, issuer, subject, claims, last_authenticated_at\
+             ) VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP) \
              ON CONFLICT(provider, issuer, subject) DO UPDATE SET \
                 claims = EXCLUDED.claims, last_authenticated_at = CURRENT_TIMESTAMP \
              WHERE iam_principal_identity.principal_id = EXCLUDED.principal_id",
         )
-        .bind(&identity.principal_id)
+        .bind(new_uuid())
+        .bind(parse_id(&identity.principal_id)?)
         .bind(&identity.provider)
         .bind(&identity.issuer)
         .bind(&identity.subject)
@@ -255,7 +268,7 @@ impl PrincipalRepository for AuthzPostgresRepository {
             IamPrincipalInfo,
             "SELECT id, kind, display_name, status, authorization_state \
              FROM iam_principal WHERE id = $1",
-            id,
+            parse_id(id)?,
         )?)
     }
 
@@ -287,7 +300,7 @@ impl PrincipalRepository for AuthzPostgresRepository {
             "SELECT principal_id, provider, issuer, subject, claims \
              FROM iam_principal_identity \
              WHERE principal_id = $1 AND provider = $2",
-            principal_id,
+            parse_id(principal_id)?,
             provider,
         )?)
     }
@@ -300,7 +313,7 @@ impl PrincipalRepository for AuthzPostgresRepository {
             "SELECT id, kind, display_name, status, authorization_state \
              FROM iam_principal WHERE id = ANY($1) ORDER BY id",
         )
-        .bind(ids)
+        .bind(ids.iter().map(|id| parse_id(id)).collect::<Result<Vec<_>, _>>()?)
         .fetch_all(&self.pool)
         .await?)
     }
@@ -317,11 +330,11 @@ impl PrincipalRepository for AuthzPostgresRepository {
             IamPrincipalInfo,
             "SELECT id, kind, display_name, status, authorization_state \
              FROM iam_principal \
-             WHERE id > $1 \
+             WHERE ($1::uuid IS NULL OR id > $1) \
                AND ($2 = '%' OR LOWER(display_name) LIKE LOWER($2) ESCAPE '\\' \
-                            OR LOWER(id) LIKE LOWER($2) ESCAPE '\\') \
+                            OR LOWER(id::text) LIKE LOWER($2) ESCAPE '\\') \
              ORDER BY id LIMIT $3",
-            after_id.unwrap_or(""),
+            after_id.map(parse_id).transpose()?,
             pattern,
             i64::from(limit.clamp(1, 100)),
         )
@@ -340,12 +353,13 @@ impl PrincipalRepository for AuthzPostgresRepository {
              WHERE id = $2 \
              RETURNING id, kind, display_name, status, authorization_state",
             status.as_str(),
-            id,
+            parse_id(id)?,
         )?)
     }
 
     async fn delete(&self, id: &str) -> anyhow::Result<bool> {
-        match postgres_delete!(&self.pool, "DELETE FROM iam_principal WHERE id = $1", id) {
+        match postgres_delete!(&self.pool, "DELETE FROM iam_principal WHERE id = $1", parse_id(id)?)
+        {
             Ok(result) => Ok(result.rows_affected() == 1),
             Err(sqlx::Error::Database(error))
                 if error.is_foreign_key_violation() || error.code().as_deref() == Some("23001") =>

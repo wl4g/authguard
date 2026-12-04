@@ -6,6 +6,7 @@ import { PolicyPage } from './dashboard/PolicyPage'
 import { PrincipalPage } from './dashboard/PrincipalPage'
 import { useAuth } from './core/AuthContext'
 import { LoginPage } from './login/LoginPage'
+import { OidcCallback } from './login/oidc'
 
 function Protected() {
   const { authentication, ready } = useAuth()
@@ -25,6 +26,7 @@ function HostedProtected() {
 export function App() {
   return <Routes>
     <Route path="/auth/login" element={<LoginPage/>}/>
+    <Route path="/auth/oidc/callback" element={<OidcCallback/>}/>
     <Route element={<HostedProtected/>}><Route path="/auth/account/security" element={<SecurityPage/>}/></Route>
     <Route path="/login" element={<LoginPage/>}/>
     <Route element={<Protected/>}><Route element={<DashboardLayout/>}>

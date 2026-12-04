@@ -1,11 +1,17 @@
 """Verify that the use case has one cohesive root and five independent projects."""
+
 from __future__ import annotations
 from util.images import E2EImagesDefinitions
 from util.constant import E2EOtherDefinitions
 import ast
 import tarfile
+import tomllib
 import yaml
 import time
+import json
+import hashlib
+import base64
+import re
 from verifier.context import VerificationContext, VerificationResult, BaseVerifier
 
 REQUIRED_PATHS = {
@@ -87,34 +93,43 @@ AUTHGUARD_REQUIRED_PATHS = (
     "src/common/src/principal/custom.rs",
     "src/cmd/src/main.rs",
     "src/authn/src/server.rs",
-    "src/authn/src/route/authentication.rs",
-    "src/authn/src/route/application.rs",
-    "src/authn/src/handler/authentication.rs",
-    "src/authn/src/principal/mod.rs",
-    "src/authn/src/principal/jit.rs",
-    "src/authn/src/handler/oauth2.rs",
-    "src/authn/src/handler/standalone.rs",
-    "src/authn/src/handler/webauthn.rs",
-    "src/authn/src/handler/wallet.rs",
+    "src/authn/src/router/federation/oauth2.rs",
+    "src/authn/src/router/appresolver.rs",
+    "src/authn/src/router/standalone/oidc.rs",
+    "src/authn/src/router/standalone/password.rs",
+    "src/authn/src/router/standalone/webauthn.rs",
+    "src/authn/src/router/standalone/wallet.rs",
+    "src/authn/src/router/federation/oidc.rs",
+    "src/authn/src/router/federation/ldap.rs",
+    "src/authn/src/handler/standalone/oidc/oidc.rs",
+    "src/authn/src/handler/federation/ldap.rs",
+    "src/authn/src/handler/meta.rs",
+    "src/authn/src/provider/principal.rs",
+    "src/authn/src/handler/standalone/oidc/issuer.rs",
+    "src/authn/src/provider/ldap/mod.rs",
+    "src/authn/src/handler/federation/oauth2.rs",
+    "src/authn/src/handler/standalone/password.rs",
+    "src/authn/src/handler/standalone/webauthn.rs",
+    "src/authn/src/handler/standalone/wallet.rs",
     "src/authn/src/provider/mod.rs",
-    "src/authn/src/provider/base/normalization.rs",
-    "src/authn/src/provider/base/oauth2_like.rs",
-    "src/authn/src/provider/standalone/password.rs",
-    "src/authn/src/provider/standalone/totp.rs",
-    "src/authn/src/provider/standalone/webauthn.rs",
+    "src/authn/src/provider/normalization.rs",
+    "src/authn/src/provider/oauth2/oauth2_like.rs",
+    "src/authn/src/provider/password/mod.rs",
+    "src/authn/src/provider/password/totp.rs",
+    "src/authn/src/provider/webauthn/mod.rs",
     "src/authn/src/provider/wallet/caip.rs",
     "src/authn/src/provider/wallet/evm.rs",
     "src/authn/src/provider/wallet/bitcoin.rs",
-    "src/authn/src/provider/github.rs",
-    "src/authn/src/provider/google.rs",
-    "src/authn/src/provider/oidc.rs",
-    "src/authn/src/provider/qq.rs",
-    "src/authn/src/provider/wechat.rs",
+    "src/authn/src/provider/oauth2/github.rs",
+    "src/authn/src/provider/oauth2/google.rs",
+    "src/authn/src/provider/oidc/mod.rs",
+    "src/authn/src/provider/oauth2/qq.rs",
+    "src/authn/src/provider/oauth2/wechat.rs",
     "src/authz/src/server.rs",
-    "src/authz/src/route/authorization.rs",
-    "src/authz/src/route/policy.rs",
-    "src/authz/src/route/principal.rs",
-    "src/authz/src/route/scim.rs",
+    "src/authz/src/router/authorization.rs",
+    "src/authz/src/router/policy.rs",
+    "src/authz/src/router/principal.rs",
+    "src/authz/src/router/scim.rs",
     "src/authz/src/handler/policy/mod.rs",
     "src/authz/src/handler/policy/policy.rs",
     "src/authz/src/handler/authorization.rs",
@@ -144,7 +159,44 @@ AUTHGUARD_REQUIRED_PATHS = (
     ".agents/skills/authguard-chart-integrator/assets/authguard-theme.yaml",
     ".agents/skills/authguard-chart-integrator/assets/theme.css",
 )
+AUTHN_ROLE_TYPES = {
+    "server.rs": "AuthnServer",
+    "router/mod.rs": "AuthnRoutes",
+    "router/standalone/oidc.rs": "OidcStandaloneRouter",
+    "router/standalone/password.rs": "PasswordStandaloneRouter",
+    "router/standalone/wallet.rs": "WalletStandaloneRouter",
+    "router/standalone/webauthn.rs": "WebauthnStandaloneRouter",
+    "router/federation/ldap.rs": "LdapFederationRouter",
+    "router/federation/oauth2.rs": "OAuth2LikeFederationRouter",
+    "router/federation/oidc.rs": "OidcFederationRouter",
+    "router/federation/saml.rs": "SamlFederationRouter",
+    "handler/standalone/oidc/oidc.rs": "OidcStandaloneHandler",
+    "handler/standalone/password.rs": "PasswordStandaloneHandler",
+    "handler/standalone/wallet.rs": "WalletStandaloneHandler",
+    "handler/standalone/webauthn.rs": "WebauthnStandaloneHandler",
+    "handler/federation/ldap.rs": "LdapFederationHandler",
+    "handler/federation/oauth2.rs": "OAuth2LikeFederationHandler",
+    "handler/federation/oidc.rs": "OidcFederationHandler",
+    "handler/federation/saml.rs": "SamlFederationHandler",
+}
+
 AUTHGUARD_FORBIDDEN_PATHS = (
+    "src/authn/src/route",
+    "src/authz/src/route",
+    "src/authn/src/provider/transport.rs",
+    "src/authn/src/provider/base",
+    "src/authn/src/provider/standalone",
+    "src/authn/src/provider/password.rs",
+    "src/authn/src/provider/totp.rs",
+    "src/authn/src/provider/oidc.rs",
+    "src/authn/src/provider/saml.rs",
+    "src/authn/src/provider/ldap.rs",
+    "src/authn/src/provider/github.rs",
+    "src/authn/src/provider/google.rs",
+    "src/authn/src/provider/qq.rs",
+    "src/authn/src/provider/wechat.rs",
+    "src/authn/src/handler/standalone/oidc.rs",
+    "src/authn/src/router/standalone/password",
     "src/common/src/access",
     "src/common/src/security",
     "src/common/src/model/authn",
@@ -161,6 +213,9 @@ AUTHGUARD_FORBIDDEN_PATHS = (
     "src/authn/src/standalone",
     "src/authn/src/wallet",
     "src/authn/src/handler/account_linking.rs",
+    "src/authn/src/handler/authentication.rs",
+    "src/authn/src/authentication",
+    "src/authn/src/principal",
     "src/authz/src/apm",
     "src/authz/src/config",
     "src/authz/src/model",
@@ -168,7 +223,7 @@ AUTHGUARD_FORBIDDEN_PATHS = (
     "src/authz/src/main.rs",
     "src/authz/src/handler/envoy_authz.rs",
     "src/authz/src/handler/management.rs",
-    "src/authz/src/route/scim",
+    "src/authz/src/router/scim",
     "src/authz/src/principal/custom.rs",
     "src/authz/src/principal/resign.rs",
     "web/public/assets/branding/customer-growth.svg",
@@ -181,6 +236,7 @@ AUTHGUARD_FORBIDDEN_PATHS = (
 REAL_E2E_VERIFIERS = (
     "infra/s00_infrastructure.py",
     "authn/s10_authentication.py",
+    "authn/s33_oidc_workload.py",
     "authz/s20_principal_preauthorization.py",
     "authz/s26_gateway_authorization.py",
     "web/s30_authguard_ui.py",
@@ -190,6 +246,7 @@ REAL_E2E_VERIFIERS = (
     "otel/s42_logs.py",
 )
 AUTHN_PROTOCOL_VERIFIERS = (
+    "authn/s16_saml.py",
     "authn/s13_password_totp.py",
     "authn/s14_webauthn.py",
     "authn/s15_wallet.py",
@@ -315,54 +372,156 @@ class E2ES01StructureVerifier(BaseVerifier):
         """Connect CI cache invalidation and restoration to the actual Java builds."""
         authguard_root = E2EOtherDefinitions.PROJECT_ROOT
         authguard_action_path = ".github/actions/authguard-maven-cache/action.yml"
-        authguard_action = yaml.safe_load((authguard_root / authguard_action_path).read_text())
+        authguard_action = yaml.safe_load(
+            (authguard_root / authguard_action_path).read_text()
+        )
         authguard_steps = authguard_action["runs"]["steps"]
         authguard_cache = authguard_steps[0]["with"]
         authguard_injection = authguard_steps[1]["with"]
         for authguard_pattern in (
-            "**/pom.xml", authguard_action_path, ".github/workflows/ci.yml",
+            "**/pom.xml",
+            authguard_action_path,
+            ".github/workflows/ci.yml",
             ".github/workflows/authguard-maven-cache.yml",
             "use-cases/customer-growth-job-service/util/maven/settings.xml",
             "use-cases/customer-growth-job-service/util/images.py",
             "use-cases/customer-growth-job-service/deploy/mock-biz-springboot-*/Dockerfile",
         ):
             if f"'{authguard_pattern}'" not in authguard_cache["key"]:
-                authguard_errors.append(f"Maven cache must invalidate on {authguard_pattern}")
+                authguard_errors.append(
+                    f"Maven cache must invalidate on {authguard_pattern}"
+                )
         if authguard_cache.get("restore-keys"):
-            authguard_errors.append("Maven cache must not restore artifacts from an older POM key")
+            authguard_errors.append(
+                "Maven cache must not restore artifacts from an older POM key"
+            )
         authguard_map = yaml.safe_load(authguard_injection["cache-map"])
-        if set(authguard_map) != {authguard_cache["path"]} or authguard_injection["builder"] != "default":
-            authguard_errors.append("CI must restore the cached repository into the default Docker builder")
+        if (
+            set(authguard_map) != {authguard_cache["path"]}
+            or authguard_injection["builder"] != "default"
+        ):
+            authguard_errors.append(
+                "CI must restore the cached repository into the default Docker builder"
+            )
         authguard_mount = next(iter(authguard_map.values()))
         for authguard_project in ("spring-jdbc", "spring-jpa"):
-            authguard_dockerfile = E2EOtherDefinitions.DEPLOY_DIR / E2EOtherDefinitions.WORKLOAD_DIRECTORIES[authguard_project] / "Dockerfile"
+            authguard_dockerfile = (
+                E2EOtherDefinitions.DEPLOY_DIR
+                / E2EOtherDefinitions.WORKLOAD_DIRECTORIES[authguard_project]
+                / "Dockerfile"
+            )
             authguard_mounts = [
-                dict(authguard_option.split("=", 1) for authguard_option in authguard_line.split("--mount=")[1].split()[0].split(","))
+                dict(
+                    authguard_option.split("=", 1)
+                    for authguard_option in authguard_line.split("--mount=")[1]
+                    .split()[0]
+                    .split(",")
+                )
                 for authguard_line in authguard_dockerfile.read_text().splitlines()
                 if "--mount=type=cache" in authguard_line
             ]
             if not authguard_mounts or any(
-                any(authguard_actual.get(authguard_field) != authguard_mount.get(authguard_field) for authguard_field in ("target", "id", "sharing"))
+                any(
+                    authguard_actual.get(authguard_field)
+                    != authguard_mount.get(authguard_field)
+                    for authguard_field in ("target", "id", "sharing")
+                )
                 for authguard_actual in authguard_mounts
             ):
-                authguard_errors.append(f"{authguard_project}: CI cache must match both Maven build mounts")
-        authguard_workflow = yaml.safe_load((authguard_root / ".github/workflows/ci.yml").read_text())
+                authguard_errors.append(
+                    f"{authguard_project}: CI cache must match both Maven build mounts"
+                )
+        authguard_workflow = yaml.safe_load(
+            (authguard_root / ".github/workflows/ci.yml").read_text()
+        )
         for authguard_job in ("e2e-kubernetes", "e2e-docker"):
-            authguard_uses = [authguard_step.get("uses", "") for authguard_step in authguard_workflow["jobs"][authguard_job]["steps"]]
+            authguard_uses = [
+                authguard_step.get("uses", "")
+                for authguard_step in authguard_workflow["jobs"][authguard_job]["steps"]
+            ]
             if "./.github/actions/authguard-maven-cache" not in authguard_uses:
-                authguard_errors.append(f"{authguard_job}: Maven build cache is missing")
-        authguard_warmer = yaml.safe_load((authguard_root / ".github/workflows/authguard-maven-cache.yml").read_text())
-        authguard_push = authguard_warmer.get("on", authguard_warmer.get(True, {}))["push"]
-        if authguard_push["branches"] != ["main"] or "**/pom.xml" not in authguard_push["paths"]:
-            authguard_errors.append("Main must warm POM changes so later PRs can access the shared cache")
+                authguard_errors.append(
+                    f"{authguard_job}: Maven build cache is missing"
+                )
+        authguard_warmer = yaml.safe_load(
+            (authguard_root / ".github/workflows/authguard-maven-cache.yml").read_text()
+        )
+        authguard_push = authguard_warmer.get("on", authguard_warmer.get(True, {}))[
+            "push"
+        ]
+        if (
+            authguard_push["branches"] != ["main"]
+            or "**/pom.xml" not in authguard_push["paths"]
+        ):
+            authguard_errors.append(
+                "Main must warm POM changes so later PRs can access the shared cache"
+            )
         authguard_warm_steps = authguard_warmer["jobs"]["authguard_warm_maven"]["steps"]
-        if not any(authguard_step.get("uses") == "./.github/actions/authguard-maven-cache" for authguard_step in authguard_warm_steps):
-            authguard_errors.append("Main and PR jobs must use the same Maven cache definition")
+        if not any(
+            authguard_step.get("uses") == "./.github/actions/authguard-maven-cache"
+            for authguard_step in authguard_warm_steps
+        ):
+            authguard_errors.append(
+                "Main and PR jobs must use the same Maven cache definition"
+            )
 
     @staticmethod
     def _verify(_context: VerificationContext) -> VerificationResult:
         started = time.monotonic()
         errors: list[str] = []
+        authguard_project = E2EOtherDefinitions.PROJECT_ROOT
+        keys = json.loads(
+            (
+                E2EOtherDefinitions.AUTHGUARD_JWT_KEYS_DIR / "realm-signing-jwk.json"
+            ).read_text()
+        )["keys"]
+        for key in keys:
+            canonical = json.dumps(
+                {name: key[name] for name in ("e", "kty", "n")},
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+            expected = (
+                base64.urlsafe_b64encode(hashlib.sha256(canonical).digest())
+                .decode()
+                .rstrip("=")
+            )
+            if key.get("kid") != expected:
+                errors.append(
+                    "Envoy canonical JWKS kid must match the AuthN RFC 7638 key thumbprint"
+                )
+
+        authguard_core_manifest = tomllib.loads(
+            (authguard_project / "Cargo.toml").read_text()
+        )
+        authguard_sdk_manifest = tomllib.loads(
+            (authguard_project / "src/sdk/rust/Cargo.toml").read_text()
+        )
+        if set(authguard_core_manifest["workspace"]["members"]) != {
+            "src/cmd",
+            "src/common",
+            "src/authn",
+            "src/authz",
+        }:
+            errors.append(
+                "Service Rust workspace must contain only cmd/common/authn/authz; SDKs are independent projects"
+            )
+        if (
+            "workspace" not in authguard_sdk_manifest
+            or not (authguard_project / "src/sdk/rust/Cargo.lock").is_file()
+        ):
+            errors.append("Rust SDK must own its workspace and lockfile")
+        for authguard_table in ("package", "dependencies", "dev-dependencies", "lints"):
+            if any(
+                isinstance(authguard_value, dict)
+                and authguard_value.get("workspace") is True
+                for authguard_value in authguard_sdk_manifest.get(
+                    authguard_table, {}
+                ).values()
+            ):
+                errors.append(
+                    f"Rust SDK {authguard_table} must not inherit service workspace settings"
+                )
         root = E2EOtherDefinitions.USE_CASE_DIR
         directories = {
             path.name
@@ -509,6 +668,7 @@ class E2ES01StructureVerifier(BaseVerifier):
         shared_modules = {
             "context.py",
             "authn/authn_protocol.py",
+            "authn/oidc_topology.py",
             "otel/otel_contract.py",
             "web/browser_authenticator.py",
         }
@@ -622,7 +782,14 @@ class E2ES01StructureVerifier(BaseVerifier):
             )
         for verifier in REAL_E2E_VERIFIERS:
             source = (verifier_dir / verifier).read_text(encoding="utf-8")
-            if "class " not in source or "(BaseVerifier)" not in source:
+            if not any(
+                isinstance(node, ast.ClassDef)
+                and any(
+                    isinstance(base, ast.Name) and base.id == "BaseVerifier"
+                    for base in node.bases
+                )
+                for node in ast.walk(ast.parse(source))
+            ):
                 errors.append(f"{verifier}: scenario must be a BaseVerifier subclass")
         deployment_sources = "\n".join(
             (
@@ -1094,7 +1261,7 @@ class E2ES01StructureVerifier(BaseVerifier):
                 "envoy.filters.http.ext_authz",
                 "authz_grpc",
                 "remote_jwks",
-                "/.well-known/jwks.json",
+                "/auth/oidc/jwks",
             )
             if missing := [
                 marker
@@ -1204,6 +1371,25 @@ class E2ES01StructureVerifier(BaseVerifier):
             if (E2EOtherDefinitions.PROJECT_ROOT / relative).exists():
                 errors.append(
                     f"AuthGuard source boundary: obsolete path remains: {relative}"
+                )
+        authn_source = E2EOtherDefinitions.PROJECT_ROOT / "src/authn/src"
+        for relative, name in AUTHN_ROLE_TYPES.items():
+            path = authn_source / relative
+            if not path.is_file() or not re.search(
+                r"\bstruct\s+" + name + r"\b", path.read_text()
+            ):
+                errors.append(f"AuthN package role must be {name}: {relative}")
+        for path in authn_source.rglob("*.rs"):
+            source = path.read_text()
+            if re.search(
+                r"^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+", source, re.MULTILINE
+            ):
+                errors.append(
+                    f"AuthN functions must belong to an impl: {path.relative_to(authn_source)}"
+                )
+            if "Pipeline" in source:
+                errors.append(
+                    f"AuthN must use route -> handler -> provider: {path.relative_to(authn_source)}"
                 )
         E2ES01StructureVerifier._verify_mock_chart_dependencies(errors)
         E2ES01StructureVerifier._verify_vendored_authguard_chart(errors)

@@ -17,7 +17,7 @@ use crate::handler::authorization::ResignSigner;
 use crate::handler::{DefaultAuthorizationHandler, PolicyHandler, PrincipalHandler};
 use crate::model::AccessContextSigner;
 use crate::principal::PrincipalDiscoveryComponent;
-use crate::route::{ApiRoutes, EnvoyAuthzRoutes, HttpMetrics};
+use crate::router::{ApiRoutes, EnvoyAuthzRoutes, HttpMetrics};
 use crate::storage;
 use authguard_common::apm::metrics::AuthzMetrics;
 use authguard_common::apm::propagate_http_trace_context;
