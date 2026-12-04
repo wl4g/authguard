@@ -281,7 +281,6 @@ fn is_boundary_claim(name: &str) -> bool {
             | "amr"
             | "authguardOrigin"
             | "client_id"
-            | "scope"
     )
 }
 

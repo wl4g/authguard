@@ -191,7 +191,7 @@ helm upgrade --install business ./business
 its actual name. The Customer Growth reference uses `support.enabled=false`.
 
 The complete executable reference is
-[`use-cases/customer-growth-job-service/deploy/mock-gateway-service/helm`](../../../use-cases/customer-growth-job-service/deploy/mock-gateway-service/helm):
+[`use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/helm`](../../../use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/helm):
 its default business release disables AuthGuard, while a second release enables
 the vendored tgz and packages `files/authguard-theme/`. The real Chromium E2E
 verifies both that ConfigMap mount and the no-theme fallback.
@@ -233,3 +233,9 @@ SAML SP providers use the same `authn.providers` map and Secret injection as oth
 protocols; see the [whitepaper](../../../docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#521-saml-20-federation)
 for metadata trust, signed request/callback configuration and certificate rotation. Public
 capability metadata v2 separates federation providers and standalone leaf enable flags.
+
+When the Chart creates a Gateway, `envoy_gateway.ext_authz.gateway.tls.enabled=true`
+adds an HTTPS listener alongside HTTP. Set `tls.port` and `tls.certificateSecretName`
+to a pre-provisioned `kubernetes.io/tls` Secret in the release namespace. Public and
+protected HTTPRoutes attach to both listeners; an externally managed Gateway retains
+its existing TLS configuration. Workload SDK token endpoints require HTTPS.

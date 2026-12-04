@@ -1,0 +1,6 @@
+apiVersion: v2
+name: mock-biz-growth-job-service-java
+description: Customer Growth E2E mock-biz-growth-job-service-java component
+type: application
+version: 0.1.0
+appVersion: e2e

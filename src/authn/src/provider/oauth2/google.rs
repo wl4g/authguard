@@ -1,25 +1,25 @@
 use crate::provider::oauth2::{
-    IProviderAdapter, OAuthLikeCallback, OAuthLikeProvider, ProviderTransport,
+    IProviderAdapter, OAuth2LikeCallback, OAuth2LikeProvider, ProviderTransport,
 };
 use crate::provider::ProviderError;
 use crate::{config::OAuthProviderProperties, model::ExternalIdentity};
 use async_trait::async_trait;
 
-pub struct GoogleOauth2Provider<T>(OAuthLikeProvider<T>);
+pub struct OAuth2LikeGoogleProvider<T>(OAuth2LikeProvider<T>);
 
-impl<T> GoogleOauth2Provider<T> {
+impl<T> OAuth2LikeGoogleProvider<T> {
     /// Creates the Google adapter.
     ///
     /// # Errors
     ///
     /// Returns an error when the provider configuration is invalid.
     pub fn new(config: OAuthProviderProperties, transport: T) -> Result<Self, ProviderError> {
-        OAuthLikeProvider::new("google", config, transport).map(Self)
+        OAuth2LikeProvider::new("google", config, transport).map(Self)
     }
 }
 
 #[async_trait]
-impl<T: ProviderTransport> IProviderAdapter for GoogleOauth2Provider<T> {
+impl<T: ProviderTransport> IProviderAdapter for OAuth2LikeGoogleProvider<T> {
     fn provider_id(&self) -> &str {
         self.0.provider_id()
     }
@@ -35,7 +35,7 @@ impl<T: ProviderTransport> IProviderAdapter for GoogleOauth2Provider<T> {
 
     async fn authenticate(
         &self,
-        callback: OAuthLikeCallback,
+        callback: OAuth2LikeCallback,
     ) -> Result<ExternalIdentity, ProviderError> {
         self.0.authenticate(callback).await
     }

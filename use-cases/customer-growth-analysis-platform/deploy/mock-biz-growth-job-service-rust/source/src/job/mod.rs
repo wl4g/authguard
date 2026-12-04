@@ -1,0 +1,3 @@
+mod customer_growth_analysis_job;
+
+pub use customer_growth_analysis_job::CustomerGrowthAnalysisJob;

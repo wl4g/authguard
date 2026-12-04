@@ -2,7 +2,7 @@
 
 - 状态：当前已落地契约
 - 范围：`authguard-authn`、`authguard-authz`、四语言 adapters、Envoy Gateway Helm、Redis Cluster、
-  `use-cases/customer-growth-job-service`
+  `use-cases/customer-growth-analysis-platform`
 - 原则：认证与授权解耦；默认拒绝；Principal 状态每次从 repository 校验；请求头不可由客户端伪造；
   direct/token 两种交付使用同一版本化访问上下文。
 
@@ -97,7 +97,7 @@ Java、Go、Python、Rust 统一保留 `access/filter/model/util` 边界，并�
 
 四种 SDK 的 resolver、过期、防伪、gRPC error 与 SQL 场景名称和数量保持一致。
 
-## 6. customer-growth-job-service E2E
+## 6. customer-growth-analysis-platform E2E
 
 1. 保留五实现 CRUD/SQL 共享场景；scenario_data 使用 canonical v3 context。
 2. Go/sqlx、Rust/sqlx、Python/SQLAlchemy、Spring JDBC、Spring JPA 五个项目都提供
@@ -112,7 +112,7 @@ Java、Go、Python、Rust 统一保留 `access/filter/model/util` 边界，并�
    allow/deny、`*`/`**`、action mismatch 以及 CRUD SQL scope。
 6. E2E 不依赖外部 IdP、数据库或 SaaS；所需组件全部由本地 Helm/Kubernetes 启动。
    五个服务共享 `e2e_customer_growth` PostgreSQL database，但使用五个独立 `e2e_` schema
-   和登录角色，支持开发机和 CI，报告继续归档到 `use-cases/customer-growth-job-service/reports/`。
+   和登录角色，支持开发机和 CI，报告继续归档到 `use-cases/customer-growth-analysis-platform/reports/`。
 
 ## 7. 验收门槛
 

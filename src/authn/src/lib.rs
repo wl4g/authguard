@@ -25,9 +25,9 @@ pub use model::{
 };
 
 pub use provider::oauth2::{
-    GithubOauth2Provider, GoogleOauth2Provider, IProviderAdapter, OAuthLikeCallback,
-    OAuthLikeProvider, ProviderTransport, QqOauth2Provider, ReqwestProviderTransport,
-    WechatOauth2Provider,
+    IProviderAdapter, OAuth2LikeCallback, OAuth2LikeGithubProvider, OAuth2LikeGoogleProvider,
+    OAuth2LikeProvider, OAuth2LikeQqProvider, OAuth2LikeWechatProvider, ProviderTransport,
+    ReqwestProviderTransport,
 };
 pub use provider::oidc::OidcProvider;
 pub use provider::ProviderError;

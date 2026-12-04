@@ -8,9 +8,9 @@ on:
       - '.github/maven-settings.xml'
       - '.github/actions/authguard-maven-cache/action.yml'
       - '.github/workflows/authguard-maven-cache.yml'
-      - 'use-cases/customer-growth-job-service/util/maven/settings.xml'
-      - 'use-cases/customer-growth-job-service/util/images.py'
-      - 'use-cases/customer-growth-job-service/deploy/mock-biz-springboot-*/Dockerfile'
+      - 'use-cases/customer-growth-analysis-platform/util/maven/settings.xml'
+      - 'use-cases/customer-growth-analysis-platform/util/images.py'
+      - 'use-cases/customer-growth-analysis-platform/deploy/mock-biz-growth-job-service-java/Dockerfile'
   workflow_dispatch:
 
 env:
@@ -52,8 +52,6 @@ jobs:
       - name: Populate dependencies when definitions change
         if: steps.authguard_maven.outputs.authguard_cache_hit != 'true'
         run: |
-          for authguard_project in jdbc jpa; do
-            python3 use-cases/customer-growth-job-service/util/images.py docker build \
-              --network=host --pull=false --target builder \
-              -f "use-cases/customer-growth-job-service/deploy/mock-biz-springboot-${authguard_project}-service/Dockerfile" .
-          done
+          python3 use-cases/customer-growth-analysis-platform/util/images.py docker build \
+            --network=host --pull=false --target builder \
+            -f use-cases/customer-growth-analysis-platform/deploy/mock-biz-growth-job-service-java/Dockerfile .

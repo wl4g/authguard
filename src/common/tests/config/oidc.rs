@@ -100,7 +100,7 @@ fn lifetimes_scopes_claims_browser_sessions_and_ldap_bindings_are_bounded() {
 
 fn jwks() -> serde_json::Value {
     use base64::Engine as _;
-    let key = crate::utils::jwt::load_signing_key(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-job-service/deploy/mock-gateway-service/config/jwt-keys/resign-jwt-key.pem"))).unwrap();
+    let key = crate::utils::jwt::load_signing_key(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/config/jwt-keys/resign-jwt-key.pem"))).unwrap();
     let (n, e) = crate::utils::jwt::public_key_jwk_components(&key);
     serde_json::json!({"keys":[{"kty":"RSA","kid":"primary","n":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(n),"e":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(e)}]})
 }

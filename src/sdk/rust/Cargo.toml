@@ -30,3 +30,11 @@ unsafe_code = "forbid"
 [lints.clippy]
 all = "warn"
 pedantic = "warn"
+
+[[test]]
+name = "authn"
+path = "tests/authn/mod.rs"
+
+[[test]]
+name = "authz"
+path = "tests/authz/mod.rs"

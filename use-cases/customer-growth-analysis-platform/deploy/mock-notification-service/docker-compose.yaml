@@ -1,0 +1,12 @@
+services:
+  notification:
+    image: ${AUTHGUARD_E2E_NOTIFICATION_IMAGE:?use util/images.py}
+    platform: ${AUTHGUARD_E2E_PLATFORM:-linux/amd64}
+    build:
+      context: ../../../..
+      dockerfile: use-cases/customer-growth-analysis-platform/deploy/mock-notification-service/Dockerfile
+      args: { PYTHON_IMAGE: '${PYTHON_IMAGE:?use util/images.py}' }
+    environment:
+      AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY: e2e-authguard-access-context-hmac-key
+    ports: [127.0.0.1::8080]
+    tmpfs: [/tmp]

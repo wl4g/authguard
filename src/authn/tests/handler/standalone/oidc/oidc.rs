@@ -91,7 +91,7 @@ impl AuthguardFixture {
     fn config() -> AuthnProperties {
         let mut config = AuthnProperties::default();
         config.token.issuer = "https://login.authguard.example".to_string();
-        config.token.private_key = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-job-service/deploy/mock-gateway-service/config/jwt-keys/resign-jwt-key.pem")).to_string();
+        config.token.private_key = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/config/jwt-keys/resign-jwt-key.pem")).to_string();
         config.oidc = OidcAuthnProperties { enabled: true, ..OidcAuthnProperties::default() };
         config.oidc.clients.insert(
             "biz-app".to_string(),
@@ -153,12 +153,12 @@ impl AuthguardFixture {
     }
 
     fn jwks() -> Value {
-        let key = authguard_common::utils::jwt::load_signing_key(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-job-service/deploy/mock-gateway-service/config/jwt-keys/resign-jwt-key.pem"))).unwrap();
+        let key = authguard_common::utils::jwt::load_signing_key(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/config/jwt-keys/resign-jwt-key.pem"))).unwrap();
         let (n, e) = authguard_common::utils::jwt::public_key_jwk_components(&key);
         json!({"keys":[{"kty":"RSA", "kid":KEY_ID,"n":URL_SAFE_NO_PAD.encode(n),"e":URL_SAFE_NO_PAD.encode(e)}]})
     }
     fn assertion(id: &str, kid: &str, overrides: Value) -> String {
-        let key = authguard_common::utils::jwt::load_signing_key(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-job-service/deploy/mock-gateway-service/config/jwt-keys/resign-jwt-key.pem"))).unwrap();
+        let key = authguard_common::utils::jwt::load_signing_key(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/config/jwt-keys/resign-jwt-key.pem"))).unwrap();
         let now = authguard_common::epoch_seconds();
         let mut claims = json!({"iss":id,"sub":id,"aud":"https://login.authguard.example/auth/oidc/token", "iat":now,"exp":now+60,"jti":authguard_common::utils::new_id()});
         if let Value::Object(overrides) = overrides {

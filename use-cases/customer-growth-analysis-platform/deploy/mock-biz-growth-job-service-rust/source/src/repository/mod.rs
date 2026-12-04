@@ -1,0 +1,3 @@
+mod sqlx_customer_growth_job_repository;
+
+pub use sqlx_customer_growth_job_repository::CustomerGrowthJobRepository;

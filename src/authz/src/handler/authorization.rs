@@ -804,12 +804,13 @@ impl DefaultAuthorizationHandler {
             authguard.policy_revision = catalog.policy().revision,
             "resolved HTTP request to authorization resource"
         );
-        let context = EvaluationContext {
+        let mut context = EvaluationContext {
             source_ip: request.source_ip,
             request_method: Some(request.method.clone()),
             secure_transport: Some(request.secure_transport),
             claims: identity.trusted_claims.clone().into_iter().collect(),
         };
+        context.claims.insert("principal_kind".into(), identity.kind.as_str().into());
         let decision = catalog.authorize(&AuthorizationRequest {
             principal_id: resolved.principal_id.clone(),
             group_principal_ids: resolved.group_principal_ids.clone(),

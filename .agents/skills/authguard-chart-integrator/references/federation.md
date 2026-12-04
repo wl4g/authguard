@@ -140,5 +140,5 @@ menus must not fetch the session or management APIs. Test dropdown outside-click
 focus return across shadow boundaries, plus independent standalone settings. Report measured
 switch latency and test evidence; never claim full backend E2E from mocked browser fixtures.
 
-Use the repository standard runner (`runner.py --scenario 32`) for local production-bundle browser
+Use the repository standard runner (`runner.py --scenario 42`) for local production-bundle browser
 acceptance. Preserve its round report/evidence paths; never write screenshots to a separate root.

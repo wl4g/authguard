@@ -1,14 +1,17 @@
 mod github;
 mod google;
-mod oauth2_like;
+#[allow(clippy::module_inception)]
+mod oauth2;
 mod qq;
 mod wechat;
+mod wecom;
 
-pub use github::GithubOauth2Provider;
-pub use google::GoogleOauth2Provider;
-pub use oauth2_like::OAuthLikeProvider;
-pub use qq::QqOauth2Provider;
-pub use wechat::WechatOauth2Provider;
+pub use github::OAuth2LikeGithubProvider;
+pub use google::OAuth2LikeGoogleProvider;
+pub use oauth2::OAuth2LikeProvider;
+pub use qq::OAuth2LikeQqProvider;
+pub use wechat::OAuth2LikeWechatProvider;
+pub use wecom::OAuth2LikeWecomProvider;
 
 use std::collections::BTreeMap;
 
@@ -23,7 +26,7 @@ use crate::provider::ProviderError;
 
 /// Validated values received from an OAuth/OAuth-like callback.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OAuthLikeCallback {
+pub struct OAuth2LikeCallback {
     pub authorization_code: String,
     pub redirect_uri: String,
     pub client_id: String,
@@ -67,7 +70,7 @@ pub trait IProviderAdapter: Send + Sync {
     }
     async fn authenticate(
         &self,
-        callback: OAuthLikeCallback,
+        callback: OAuth2LikeCallback,
     ) -> Result<ExternalIdentity, ProviderError>;
 
     /// Normalizes a bearer token issued by the configured OIDC provider.
@@ -124,7 +127,7 @@ impl ReqwestProviderTransport {
             .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|error| ProviderError::Transport(error.to_string()))?;
+            .map_err(|error| ProviderError::Transport(error.without_url().to_string()))?;
         Ok(Self { client })
     }
 }
@@ -143,12 +146,17 @@ impl ProviderTransport for ReqwestProviderTransport {
         if request.method == HttpMethod::Post {
             builder = builder.form(&request.body);
         }
-        let response =
-            builder.send().await.map_err(|error| ProviderError::Transport(error.to_string()))?;
+        let response = builder
+            .send()
+            .await
+            .map_err(|error| ProviderError::Transport(error.without_url().to_string()))?;
         if !response.status().is_success() {
             return Err(ProviderError::ProviderRejected(response.status().as_u16()));
         }
-        response.json().await.map_err(|error| ProviderError::Transport(error.to_string()))
+        response
+            .json()
+            .await
+            .map_err(|error| ProviderError::Transport(error.without_url().to_string()))
     }
 
     async fn lookup_identity(
@@ -161,11 +169,16 @@ impl ProviderTransport for ReqwestProviderTransport {
         } else {
             builder = builder.bearer_auth(request.access_token);
         }
-        let response =
-            builder.send().await.map_err(|error| ProviderError::Transport(error.to_string()))?;
+        let response = builder
+            .send()
+            .await
+            .map_err(|error| ProviderError::Transport(error.without_url().to_string()))?;
         if !response.status().is_success() {
             return Err(ProviderError::ProviderRejected(response.status().as_u16()));
         }
-        response.json().await.map_err(|error| ProviderError::Transport(error.to_string()))
+        response
+            .json()
+            .await
+            .map_err(|error| ProviderError::Transport(error.without_url().to_string()))
     }
 }

@@ -92,7 +92,7 @@ HTTPS_PROXY=http://127.0.0.1:8800 make e2e-docker
 ```
 
 The reproducible application and verifier suite lives in
-[`use-cases/customer-growth-job-service`](use-cases/customer-growth-job-service).
+[`use-cases/customer-growth-analysis-platform`](use-cases/customer-growth-analysis-platform).
 
 ## Deployment
 
@@ -202,7 +202,7 @@ Alternatively, exchange an enterprise OAuth2 token after pre-binding its WORKLOA
 EXTERNAL_TOKEN=$(curl -fsS https://idp.example.com/oauth2/token \
   -u "${CLIENT_ID}:${CLIENT_SECRET}" \
   -d grant_type=client_credentials \
-  -d audience=customer-growth-job-service | jq -r .access_token)
+  -d audience=customer-growth-analysis-platform | jq -r .access_token)
 
 WORKLOAD_TOKEN=$(curl -fsS \
   https://app.example.com/auth/oauth2/corporate-oidc/token-exchange \
@@ -230,7 +230,7 @@ Repository-aware agents can use the
 - [AuthN/AuthZ specification](docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md) · [中文](docs/architecture/Authguard-AuthN-AuthZ-Whitepaper_ZH.md)
 - [Helm deployment](deploy/helm/authguard/README.md) · [Docker Compose](deploy/docker/README.md)
 - [SDK integration](src/sdk/README.md)
-- [Customer Growth reference application](use-cases/customer-growth-job-service/README.md)
+- [Customer Growth reference application](use-cases/customer-growth-analysis-platform/README.md)
 - [Protocol references](docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#references)
 
 ## License

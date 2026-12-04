@@ -202,6 +202,8 @@ OIDC 浏览器登录 MUST 使用发现的受信 issuer、Authorization Code + PK
 
 OAuth2-like Adapter MUST 按实际协议校验 token 和稳定身份接口；GitHub `/user` 不是 OIDC UserInfo，access token 本身也不能被当成已验证的用户身份。配置可以覆盖有限的 GET/POST、credential placement、JSON 字段路径与 identity API 差异；不能表达的 DSP 签名或 token translation 通过 Provider SPI 实现。Adapter MUST NOT 修改 RoleBinding 或自行签发旁路 Principal token。
 
+企业微信内置 Adapter 使用网页授权 code 和 `agentid`，先 GET `/cgi-bin/gettoken`（`corpid`/`corpsecret`），再 GET `/cgi-bin/auth/getuserinfo` 交换绑定 code 的稳定身份；非零 `errcode` 或缺失身份必须拒绝。完整字段见[平台配置](../../use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/config/authguard.yaml)，其角色仍为上游 OAuth2-like client。通知接口在 PDP 中使用独立 Action/Resource grant，并要求 canonical WORKLOAD 类别与 OAuth scope；用户数据仍走 URN→SQL 行权限。
+
 USER 使用交互登录，WORKLOAD 使用机器身份：SA 使用原生 client_credentials，或经 DSP/获准的身份联邦取得令牌后由 AuthN 转换为 `WORKLOAD` canonical token，不走浏览器 SSO 或 standalone 用户密码/TOTP 流程。用户委托需显式传递，不能把 USER 与 SA 合并为一个 Principal。
 
 工作负载令牌转换 MUST 验证受信 issuer、audience、有效状态/期限及服务主体类型。Kubernetes SA token 只有在 DSP 或已配置的身份联邦明确信任其 issuer/audience 后才能使用；“来自集群”或请求体中的 `kind=WORKLOAD` 不是认证证据。当前 AuthGuard 转换 API 是产品 JSON 接口，不得宣称是完整 RFC 8693 Server。
@@ -256,7 +258,7 @@ issuer 必须是公开 HTTPS origin；Gateway 策略另行配置可信 JWKS 与�
 
 在 `authn.oidc.clients.<id>.jwks.keys` 注册 workload 公钥：RS256 RSA、至少 2048 位、不同 `kid`，最多八个公钥。workload 向 `/auth/oidc/token` 提交 `grant_type=client_credentials`、`client_id`、`client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer` 与签名后的 `client_assertion`。服务端校验 `iss=sub=client_id`、audience 精确匹配 token endpoint、`iat/exp`（最多 120s）及共享 Redis 中一次性 `jti`；SDK assertion 有效期为 60s。轮换时先注册双公钥，再切换挂载的 PKCS#8 私钥和 key ID，最后移除旧公钥；已签发 access token 仍受 expiry 限制。workload 不使用密码 secret 或 LDAP bind 认证；LDAP/OIDC 联邦验证用户并建立 AS session。所有凭据验证仅返回身份和 `authguard_sso` cookie，业务 access token 只能由标准 token endpoint 签发。
 
-[四语言 SDK](../../src/sdk/README.md#workload-authentication) 按身份复用一个 token provider，Java 共用于 JDBC/JPA。`AUTHGUARD__SDK__AUTHN__*` 对应 `sdk.authn.*`（如 `TOKEN_ENDPOINT`、`CLIENT_ID`、`PRIVATE_KEY_FILE` / `KEY_ID`、`SCOPE`、`TLS_CA_FILE`；PKCS#8 私钥仅保存在 workload Pod）。SDK 校验 TLS、刷新时重读 secret file、以可配置的 600s 默认为缓存上限、提前 `min(60s, TTL/10)` 刷新并合并并发请求；失败不返回旧 token，迟到的 401 不能清除新 token，403 不触发重认证，不自动重放业务请求。runner 场景 33 验证真实 AuthN/AuthZ、SQLite/PostgreSQL、TLS、SPA 与 SDK 链路，与部署的 Envoy/PDP 场景 00/20/26 互补。
+[四语言 SDK](../../src/sdk/README.md#workload-authentication) 按身份复用一个 token provider，Java 共用于 JDBC/JPA。`AUTHGUARD__SDK__AUTHN__*` 对应 `sdk.authn.*`（如 `TOKEN_ENDPOINT`、`CLIENT_ID`、`PRIVATE_KEY_FILE` / `KEY_ID`、`SCOPE`、`TLS_CA_FILE`；PKCS#8 私钥仅保存在 workload Pod）。SDK 校验 TLS、刷新时重读 secret file、以可配置的 600s 默认为缓存上限、提前 `min(60s, TTL/10)` 刷新并合并并发请求；失败不返回旧 token，迟到的 401 不能清除新 token，403 不触发重认证，不自动重放业务请求。runner 场景 04 验证真实 AuthN/AuthZ、SQLite/PostgreSQL、TLS、SPA 与 SDK 链路，与部署的 Envoy/PDP 场景 00/30/31 互补。
 
 #### 5.2 LDAP/AD 用户认证
 
@@ -478,16 +480,16 @@ P1 表示会破坏本企业治理/撤权/一致性要求的优先事项；P2 表
 
 ### 可执行覆盖与边界
 
-全部 E2E（包括 API fixture 场景）均从 [`runner.py`](../../use-cases/customer-growth-job-service/runner.py) 执行，证据遵循 `reports/round-XX/evidence/NN/`。以下按已实现能力映射纵向场景，未完成的架构要求不得标记为已通过。
+全部 E2E（包括 API fixture 场景）均从 [`runner.py`](../../use-cases/customer-growth-analysis-platform/runner.py) 执行，证据遵循 `reports/round-XX/evidence/NN/`。以下按已实现能力映射纵向场景，未完成的架构要求不得标记为已通过。
 
 | 边界 | 纵向场景证据 | 限制 |
 |---|---|---|
-| User/workload OIDC 签发 | `authn/s33_oidc_workload.py`：发现、code/PKCE、私钥断言、重放/非法参数、密钥轮换、禁用 Principal、SQLite/PostgreSQL 重启、真实 TLS Envoy/PDP 与四语言 SDK | 不提供 password grant、共享密码 workload 登录、implicit 或 refresh token |
-| 外部认证 | `authn/s10_authentication.py` 及 `s11`–`s16`、`s33`：真实 Keycloak OIDC/SAML、LDAP user bind、密码/TOTP、WebAuthn、钱包；各 OAuth2 Provider 使用明确的 mock IdP | 专有 DSP/custom SPI 注册和直接 SPNEGO 仍属 R6 |
-| 身份预授权 / SCIM | `authz/s20_principal_preauthorization.py`：精确身份收敛、幂等物化、禁用/恢复与授权持久化 | SCIM 存储不能证明组成员撤权或集团准入已生效（R1/R2） |
-| API/数据执行 | `authz/s26_gateway_authorization.py`：真实 Envoy JWT/ext_authz、USER/WORKLOAD 区分、五个栈、SQL scope、CRUD 拒绝、header/token 篡改与种子数据不变 | 未验收所有外部业务的批量/后台/对象存储路径 |
-| 管理与 UI | `web/s30_authguard_ui.py`、`s31_hosted_login.py`、`s32_module_federation.py`：revision 感知编辑、安全回跳、浏览器导航、独立/MF 页面隔离及菜单按需导入 | `s32` 明确使用管理 API fixture；单进程 revision 检查不等于 R3/R4 已完成 |
-| 运行证据 | `otel/s40_metrics.py`、`s41_tracing.py`、`s42_logs.py` | 证明所执行拓扑的可观测性，不证明多副本一致性 |
+| User/workload OIDC 签发 | `authn/standalone/s04_oidc_server.py`：发现、code/PKCE、私钥断言、重放/非法参数、密钥轮换、禁用 Principal、SQLite/PostgreSQL 重启、真实 TLS Envoy/PDP 与四语言 SDK | 不提供 password grant、共享密码 workload 登录、implicit 或 refresh token |
+| 外部认证 | `authn/federation/s10`–`s17`、`authn/standalone/s18`–`s23` 及 `s04`：真实 Keycloak OIDC/SAML、LDAP user bind、密码/TOTP、WebAuthn、钱包；各 OAuth2 Provider 使用明确的 mock IdP | 专有 DSP/custom SPI 注册和直接 SPNEGO 仍属 R6 |
+| 身份预授权 / SCIM | `authz/s30_principal_preauthorization.py`：精确身份收敛、幂等物化、禁用/恢复与授权持久化 | SCIM 存储不能证明组成员撤权或集团准入已生效（R1/R2） |
+| API/数据执行 | `authz/s31_gateway_authorization.py`：真实 Envoy JWT/ext_authz、USER/WORKLOAD 区分、五个栈、SQL scope、CRUD 拒绝、header/token 篡改与种子数据不变 | 未验收所有外部业务的批量/后台/对象存储路径 |
+| 管理与 UI | `web/s40_authguard_ui.py`、`s41_hosted_login.py`、`s42_module_federation.py`：revision 感知编辑、安全回跳、浏览器导航、独立/MF 页面隔离及菜单按需导入 | `s32` 明确使用管理 API fixture；单进程 revision 检查不等于 R3/R4 已完成 |
+| 运行证据 | `otel/s50_metrics.py`、`s51_tracing.py`、`s52_logs.py` | 证明所执行拓扑的可观测性，不证明多副本一致性 |
 | 产物生命周期 | `infra/s03_release_lifecycle.py`：真实 Git/Helm 配合明确的 GitHub/GHCR API fixture；Release 校验真实发布的 platform descriptor 和 Chart 拉取 | fixture 不代替真实合并后的 Release 执行 |
 
 集团 gate 绕过防护、旧 JWT 的当前组成员撤权、并发多 PDP 策略更新/重启、provisioner/admin 隔离，仍需先补实现，再增加验收场景，才能称企业模式完整。原生 Kafka/云 IAM/Terraform 和直接 Kerberos 的验收由对应部署环境承载。
@@ -533,7 +535,7 @@ P1 表示会破坏本企业治理/撤权/一致性要求的优先事项；P2 表
 | 2C token 进入 2B 栈，或单域 DSP/DB/Redis 故障 | 跨域 token 被拒绝；故障影响符合已定义的隔离边界 |
 | 仅有 SCIM provisioning 权限的调用者修改 RoleBinding | 拒绝并记录可审计事件 |
 
-现有契约位于 [`src/authn/tests`](../../src/authn/tests)、[`src/authz/tests`](../../src/authz/tests)、[`src/sdk`](../../src/sdk) 与 [`customer-growth reference`](../../use-cases/customer-growth-job-service)。R5 的真实目录测试已执行；企业符合性仍需补齐其余未完成项和跨组件用例。
+现有契约位于 [`src/authn/tests`](../../src/authn/tests)、[`src/authz/tests`](../../src/authz/tests)、[`src/sdk`](../../src/sdk) 与 [`customer-growth reference`](../../use-cases/customer-growth-analysis-platform)。R5 的真实目录测试已执行；企业符合性仍需补齐其余未完成项和跨组件用例。
 
 <a id="references"></a>
 ## References（参考资料）

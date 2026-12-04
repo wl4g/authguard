@@ -1,0 +1,14 @@
+include:
+- path:
+  - ../../deploy/docker/docker-compose.yaml
+  - deploy/mock-gateway-service/docker-compose.yaml
+- deploy/keycloak/docker-compose.yaml
+- deploy/ldap/docker-compose.yaml
+- deploy/mock-external-idp-service/docker-compose.yaml
+- deploy/anvil/docker-compose.yaml
+- deploy/solana/docker-compose.yaml
+- deploy/mock-biz-growth-job-service-golang/docker-compose.yaml
+- deploy/mock-biz-growth-job-service-rust/docker-compose.yaml
+- deploy/mock-biz-growth-job-service-python/docker-compose.yaml
+- deploy/mock-biz-growth-job-service-java/docker-compose.yaml
+- deploy/mock-notification-service/docker-compose.yaml

@@ -12,7 +12,6 @@ metadata:
 spec:
   parentRefs:
     - name: {{ $ext.gateway.name }}
-      sectionName: http
   {{- with $route.hostnames }}
   hostnames:
     {{- toYaml . | nindent 4 }}

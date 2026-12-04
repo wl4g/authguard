@@ -145,7 +145,7 @@ SDK configuration belongs to `sdk.authn.*`: use the shared `AUTHGUARD__` prefix,
 double underscores between levels, and single underscores within leaf names.
 Inject `AUTHGUARD__SDK__AUTHN__TOKEN_ENDPOINT`, `AUTHGUARD__SDK__AUTHN__CLIENT_ID`,
 `AUTHGUARD__SDK__AUTHN__PRIVATE_KEY_FILE`, `AUTHGUARD__SDK__AUTHN__KEY_ID`, optional `AUTHGUARD__SDK__AUTHN__SCOPE`/`AUTHGUARD__SDK__AUTHN__TLS_CA_FILE`
-into each business Pod and construct one `AuthguardAuthnClient` per identity. The four SDK languages
+into each business Pod and construct one `AuthguardWorkloadSAClient` per identity. The four SDK languages
 (Rust/Go/Java/Python; Java serves JDBC and JPA) refresh and cache in memory with single-flight.
 Use HTTPS and mounted credentials. A 401 may conditionally invalidate the token used; a 403 does
 not trigger reauthentication, and the SDK never replays business writes.
@@ -155,7 +155,7 @@ an issuer on literal loopback/localhost development. Principal-owned `authn.totp
 apply equally to local and LDAP user passwords, using the single `authn.totp.credentialEncryptionKey` Secret value. All internal IAM IDs
 and configured workload `principalId` values must be UUID v7, obtained from Principal creation/materialization. Do not create a second credential store or compatibility aliases. Validate discovery, PKCE/nonce/single-use
 codes, SDK TLS/cache/rotation, disabled Principals and absence of browser cookies on workload
-responses through the unified E2E runner (scenario 33); retain deployed Envoy/PDP cases as well.
+responses through the unified E2E runner (scenario 04); retain the deployed workload/notification (23) and user row-policy (31) cases as well.
 
 Capability discovery uses metadata v2: `bizApp`, `federation.{ldap,oauth2,oidc,saml}.{enabled,providers}`,
 and the leaf `enabled` flags in `standalone.{password,webauthn,wallet,oidc}`. UI integrations must

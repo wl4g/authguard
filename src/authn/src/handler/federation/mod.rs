@@ -4,7 +4,7 @@ pub(crate) mod oidc;
 
 use crate::handler::standalone::oidc::OidcIssuer;
 use crate::handler::{ApiError, LoginResponse};
-use crate::OAuthLikeCallback;
+use crate::OAuth2LikeCallback;
 use axum::{
     http::HeaderMap,
     response::{IntoResponse, Response},
@@ -20,8 +20,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::provider::oauth2::{
-    GithubOauth2Provider, GoogleOauth2Provider, IProviderAdapter, OAuthLikeProvider,
-    QqOauth2Provider, ReqwestProviderTransport, WechatOauth2Provider,
+    IProviderAdapter, OAuth2LikeGithubProvider, OAuth2LikeGoogleProvider, OAuth2LikeProvider,
+    OAuth2LikeQqProvider, OAuth2LikeWechatProvider, OAuth2LikeWecomProvider,
+    ReqwestProviderTransport,
 };
 use crate::{AuthnProperties, ProviderProperties};
 
@@ -125,17 +126,26 @@ impl ProviderRegistration {
                         );
                     }
                     let adapter: Arc<dyn IProviderAdapter> = match provider.as_str() {
-                        "github" => {
-                            Arc::new(GithubOauth2Provider::new(oauth.clone(), transport.clone())?)
+                        "github" => Arc::new(OAuth2LikeGithubProvider::new(
+                            oauth.clone(),
+                            transport.clone(),
+                        )?),
+                        "google" => Arc::new(OAuth2LikeGoogleProvider::new(
+                            oauth.clone(),
+                            transport.clone(),
+                        )?),
+                        "qq" => {
+                            Arc::new(OAuth2LikeQqProvider::new(oauth.clone(), transport.clone())?)
                         }
-                        "google" => {
-                            Arc::new(GoogleOauth2Provider::new(oauth.clone(), transport.clone())?)
-                        }
-                        "qq" => Arc::new(QqOauth2Provider::new(oauth.clone(), transport.clone())?),
-                        "wechat" => {
-                            Arc::new(WechatOauth2Provider::new(oauth.clone(), transport.clone())?)
-                        }
-                        _ => Arc::new(OAuthLikeProvider::new(
+                        "wecom" => Arc::new(OAuth2LikeWecomProvider::new(
+                            oauth.clone(),
+                            transport.clone(),
+                        )?),
+                        "wechat" => Arc::new(OAuth2LikeWechatProvider::new(
+                            oauth.clone(),
+                            transport.clone(),
+                        )?),
+                        _ => Arc::new(OAuth2LikeProvider::new(
                             provider.clone(),
                             oauth.clone(),
                             transport.clone(),
@@ -277,7 +287,7 @@ impl ProviderRegistration {
     ) -> Result<AuthenticationResult, ApiError> {
         let identity = self
             .adapter
-            .authenticate(OAuthLikeCallback {
+            .authenticate(OAuth2LikeCallback {
                 authorization_code: code,
                 redirect_uri: self.callback_url.clone(),
                 client_id: self.client_id.clone(),

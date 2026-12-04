@@ -1,0 +1,91 @@
+services:
+  spring-jdbc:
+    environment:
+      PORT: '8080'
+      AUTHGUARD_GRPC_TARGET: authz:8081
+      AUTHGUARD_GRPC_TLS: 'false'
+      AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY: e2e-authguard-access-context-hmac-key
+      OTEL_TRACES_SAMPLER: always_on
+      OTEL_TRACING_ENABLED: 'true'
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+      AUTHGUARD_OTEL_GRPC_ENDPOINT: http://jaeger:4317
+      OTEL_SERVICE_NAME: spring-jdbc
+      DATABASE_URL: jdbc:postgresql://postgresql:5432/e2e_authguard_customer_growth?sslmode=disable&currentSchema=e2e_authguard_customer_growth_spring_jdbc
+      DATABASE_USERNAME: e2e_authguard_customer_growth_spring_jdbc
+      DATABASE_PASSWORD: e2e-authguard-customer-growth-spring-jdbc-password
+      DATABASE_SCHEMA: e2e_authguard_customer_growth_spring_jdbc
+      SPRING_PROFILES_ACTIVE: jdbc
+      AUTHGUARD__SDK__AUTHN__TOKEN_ENDPOINT: https://e2e-authguard-authn.customer-growth.local:8082/auth/oidc/token
+      AUTHGUARD__SDK__AUTHN__CLIENT_ID: growth-job-service-java-jdbc
+      AUTHGUARD__SDK__AUTHN__KEY_ID: spring-jdbc-key
+      AUTHGUARD__SDK__AUTHN__PRIVATE_KEY_FILE: /etc/workload/private-key.pem
+      AUTHGUARD__SDK__AUTHN__TLS_CA_FILE: /etc/workload/ca.pem
+      NOTIFICATION_URL: https://e2e-authguard-notification.customer-growth.local:8082/notifications/customer-growth
+    ports:
+    - 127.0.0.1::8080
+    tmpfs:
+    - /tmp
+    image: ${AUTHGUARD_E2E_SPRING_JDBC_IMAGE:?use util/images.py}
+    platform: ${AUTHGUARD_E2E_PLATFORM:-linux/amd64}
+    build:
+      context: ../../../..
+      dockerfile: use-cases/customer-growth-analysis-platform/deploy/mock-biz-growth-job-service-java/Dockerfile
+      args:
+        MAVEN_IMAGE: ${MAVEN_IMAGE:?use util/images.py}
+        JAVA_IMAGE: ${JAVA_IMAGE:?use util/images.py}
+    depends_on:
+      postgresql:
+        condition: service_healthy
+      authz:
+        condition: service_started
+      jaeger:
+        condition: service_started
+    volumes:
+    - ${AUTHGUARD_E2E_RUNTIME_DIR}/spring-jdbc-workload.pem:/etc/workload/private-key.pem:ro
+    - ${AUTHGUARD_E2E_RUNTIME_DIR}/ca.pem:/etc/workload/ca.pem:ro
+  spring-jpa:
+    environment:
+      PORT: '8080'
+      AUTHGUARD_GRPC_TARGET: authz:8081
+      AUTHGUARD_GRPC_TLS: 'false'
+      AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY: e2e-authguard-access-context-hmac-key
+      OTEL_TRACES_SAMPLER: always_on
+      OTEL_TRACING_ENABLED: 'true'
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+      AUTHGUARD_OTEL_GRPC_ENDPOINT: http://jaeger:4317
+      OTEL_SERVICE_NAME: spring-jpa
+      DATABASE_URL: jdbc:postgresql://postgresql:5432/e2e_authguard_customer_growth?sslmode=disable&currentSchema=e2e_authguard_customer_growth_spring_jpa
+      DATABASE_USERNAME: e2e_authguard_customer_growth_spring_jpa
+      DATABASE_PASSWORD: e2e-authguard-customer-growth-spring-jpa-password
+      DATABASE_SCHEMA: e2e_authguard_customer_growth_spring_jpa
+      SPRING_PROFILES_ACTIVE: jpa
+      AUTHGUARD__SDK__AUTHN__TOKEN_ENDPOINT: https://e2e-authguard-authn.customer-growth.local:8082/auth/oidc/token
+      AUTHGUARD__SDK__AUTHN__CLIENT_ID: growth-job-service-java-jpa
+      AUTHGUARD__SDK__AUTHN__KEY_ID: spring-jpa-key
+      AUTHGUARD__SDK__AUTHN__PRIVATE_KEY_FILE: /etc/workload/private-key.pem
+      AUTHGUARD__SDK__AUTHN__TLS_CA_FILE: /etc/workload/ca.pem
+      NOTIFICATION_URL: https://e2e-authguard-notification.customer-growth.local:8082/notifications/customer-growth
+    ports:
+    - 127.0.0.1::8080
+    tmpfs:
+    - /tmp
+    image: ${AUTHGUARD_E2E_SPRING_JPA_IMAGE:?use util/images.py}
+    platform: ${AUTHGUARD_E2E_PLATFORM:-linux/amd64}
+    build:
+      context: ../../../..
+      dockerfile: use-cases/customer-growth-analysis-platform/deploy/mock-biz-growth-job-service-java/Dockerfile
+      args:
+        MAVEN_IMAGE: ${MAVEN_IMAGE:?use util/images.py}
+        JAVA_IMAGE: ${JAVA_IMAGE:?use util/images.py}
+    depends_on:
+      postgresql:
+        condition: service_healthy
+      authz:
+        condition: service_started
+      jaeger:
+        condition: service_started
+    volumes:
+    - ${AUTHGUARD_E2E_RUNTIME_DIR}/spring-jpa-workload.pem:/etc/workload/private-key.pem:ro
+    - ${AUTHGUARD_E2E_RUNTIME_DIR}/ca.pem:/etc/workload/ca.pem:ro

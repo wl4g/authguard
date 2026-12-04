@@ -14,6 +14,10 @@ web
 deploy/helm/authguard/charts
 use-cases/**/node_modules
 use-cases/**/helm
-use-cases/customer-growth-job-service/reports
+use-cases/customer-growth-analysis-platform/reports
 
-use-cases/customer-growth-job-service/deploy/mock-gateway-service/config/jwt-keys
+use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/config/jwt-keys
+
+.authguard-oidc-e2e-*
+src/sdk/python/build
+**/*.egg-info

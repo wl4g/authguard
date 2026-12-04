@@ -35,7 +35,7 @@ impl ProviderTransport for StubTransport {
 async fn uses_qq_get_exchange_and_query_token_for_openid() {
     let token = Arc::new(Mutex::new(None));
     let identity = Arc::new(Mutex::new(None));
-    let adapter = QqOauth2Provider::new(
+    let adapter = OAuth2LikeQqProvider::new(
         OAuthProviderProperties {
             issuer: "https://graph.qq.com".to_string(),
             client_id: String::new(),
@@ -72,7 +72,7 @@ async fn uses_qq_get_exchange_and_query_token_for_openid() {
     );
 
     let external = adapter
-        .authenticate(OAuthLikeCallback {
+        .authenticate(OAuth2LikeCallback {
             authorization_code: "code".to_string(),
             redirect_uri: "https://app.example/callback".to_string(),
             client_id: "qq-app".to_string(),
