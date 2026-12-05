@@ -113,9 +113,7 @@ class BaseVerifier:
     @contextmanager
     def _forward_service(self, service: str, remote_port: int):
         with self.infrastructure._forward_service(service, remote_port) as port:
-            gateway_tls = (
-                remote_port == 8082 and service != self.authguard_authn_service
-            )
+            gateway_tls = self.infrastructure.tls_service(service, remote_port)
             already_https = port in self._https_ports
             if gateway_tls:
                 self._https_ports.add(port)

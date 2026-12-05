@@ -44,9 +44,9 @@ Chart. Jaeger stores bounded traces in memory.
 
 ## 3. Use
 
-- Same-origin Dashboard/Hosted Login/AuthN/AuthZ API and protected demonstrator: `http://localhost:8080`
+- Same-origin Dashboard/Hosted Login/AuthN/AuthZ API and protected demonstrator: `https://localhost:8080`
 
-Hosted Login is available at `http://localhost:8080/auth/login`; authenticated
+Hosted Login is available at `https://localhost:8080/auth/login`; authenticated
 credential enrollment is at `/auth/account/security`. For a real
 application host, add its `authn.applications` entry to
 [`config/authguard.yaml`](config/authguard.yaml) and route only
@@ -77,3 +77,18 @@ definitions as this stack.
 
 Native OIDC user/workload configuration is documented in
 [the protocol guide](../../docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#native-oidc).
+
+All application hops use server-authenticated TLS. Set `AUTHGUARD_TLS_DIR` to a directory
+containing `gateway/`, `authn/`, `authz/` and `web/` identity directories before starting
+Compose. Each contains `tls.crt`, `tls.key` and `ca.crt`. Use one issuing CA and independent
+server keys. Gateway SANs cover the public route hostnames; backend SANs cover their Docker
+Service DNS names. Protected business services follow the same pattern. Both the gateway and native product listeners require this
+identity; Envoy verifies every upstream against `ca.crt` and its expected DNS SAN. A wrong CA
+or hostname fails closed. This enables TLS on the gRPC ext_authz and scope listeners as well;
+set `AUTHGUARD_GRPC_TLS=true` and `AUTHGUARD_GRPC_TLS_CA_FILE` in scope-token clients.
+No client certificates are required. Internal, unrouted health/metrics also use TLS on separate ports.
+
+The additional HTTP listener (localhost:8081 by default) only returns 308 redirects to
+HTTPS on localhost:8080. It preserves the requested host/path/query and POST method; it
+has no upstream routes or authentication filters. Configure `AUTHGUARD_GATEWAY_HTTP_BIND`
+and `AUTHGUARD_GATEWAY_HTTP_PORT` when changing its published/internal port.

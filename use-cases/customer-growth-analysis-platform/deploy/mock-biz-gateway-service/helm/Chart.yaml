@@ -1,5 +1,5 @@
 apiVersion: v2
-name: mock-gateway-service
+name: mock-biz-gateway-service
 description: Customer Growth mock platform gateway, AuthGuard customization and mock
   services
 type: application

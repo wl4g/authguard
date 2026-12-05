@@ -19,7 +19,7 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class NotificationClient {
-  private final WorkloadIdentityClient authnClient = AuthguardAuthnClient.forWorkloadIdentity();
+  private final WorkloadIdentityClient authnClient = AuthguardAuthnClient.fromEnv().forWorkloadIdentity();
   private final ObjectMapper mapper = new ObjectMapper();
   private final HttpClient http;
   private final URI endpoint = URI.create(System.getenv("NOTIFICATION_URL"));

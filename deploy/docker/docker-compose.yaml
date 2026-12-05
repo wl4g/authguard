@@ -32,6 +32,7 @@ services:
       AUTHGUARD__MGMT__OTEL__ENABLED: ${AUTHGUARD_OTEL_ENABLED:-true}
       AUTHGUARD__MGMT__OTEL__ENDPOINT: ${AUTHGUARD_OTEL_ENDPOINT:-http://jaeger:4317}
     volumes:
+    - ${AUTHGUARD_TLS_DIR:?set AUTHGUARD_TLS_DIR}/authn:/etc/authguard/tls:ro
     - ${AUTHGUARD_CONFIG_FILE:-./config/authguard.yaml}:/etc/authguard/authguard.yaml:ro
     depends_on:
       redis:
@@ -56,6 +57,7 @@ services:
       AUTHGUARD__MGMT__OTEL__ENABLED: ${AUTHGUARD_OTEL_ENABLED:-true}
       AUTHGUARD__MGMT__OTEL__ENDPOINT: ${AUTHGUARD_OTEL_ENDPOINT:-http://jaeger:4317}
     volumes:
+    - ${AUTHGUARD_TLS_DIR:?set AUTHGUARD_TLS_DIR}/authz:/etc/authguard/tls:ro
     - ${AUTHGUARD_CONFIG_FILE:-./config/authguard.yaml}:/etc/authguard/authguard.yaml:ro
     depends_on:
       redis:
@@ -78,6 +80,8 @@ services:
         condition: service_started
     expose:
     - '8080'
+    volumes:
+    - ${AUTHGUARD_TLS_DIR:?set AUTHGUARD_TLS_DIR}/web:/etc/authguard/tls:ro
   envoy:
     image: ${AUTHGUARD_ENVOY_IMAGE:-registry.cn-shenzhen.aliyuncs.com/wl4g/envoyproxy_envoy:distroless-v1.36.4}
     command:
@@ -87,7 +91,9 @@ services:
     - info
     ports:
     - ${AUTHGUARD_GATEWAY_BIND:-127.0.0.1:8080}:${AUTHGUARD_GATEWAY_PORT:-8080}
+    - ${AUTHGUARD_GATEWAY_HTTP_BIND:-127.0.0.1:8081}:${AUTHGUARD_GATEWAY_HTTP_PORT:-8081}
     volumes:
+    - ${AUTHGUARD_TLS_DIR:?set AUTHGUARD_TLS_DIR}/gateway:/etc/envoy/tls:ro
     - ${AUTHGUARD_ENVOY_CONFIG_FILE:-./config/envoy.yaml}:/etc/envoy/source/envoy.yaml:ro
     depends_on:
       authn:

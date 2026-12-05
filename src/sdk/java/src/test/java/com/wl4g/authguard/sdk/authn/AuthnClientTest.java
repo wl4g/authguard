@@ -56,7 +56,9 @@ class AuthnClientTest {
   private WorkloadIdentityClient.WorkloadIdentityBuilder builder() { return WorkloadIdentityClient.builder(endpoint, "workload:中").keyId("primary").privateKeyFile(java.nio.file.Path.of("../testdata/workload-key.pem")).allowInsecureLoopback(true); }
 
   @Test void singleflightBasicEncodingAndConditionalInvalidation() throws Exception {
-    var client = AuthguardAuthnClient.forWorkloadIdentity(builder());
+    var authnClient = new AuthguardAuthnClient(builder());
+    var client = authnClient.forWorkloadIdentity();
+    assertSame(client, authnClient.forWorkloadIdentity());
     var pool = Executors.newFixedThreadPool(16);
     try {
       var tasks = new ArrayList<java.util.concurrent.Future<String>>();
@@ -106,10 +108,10 @@ class AuthnClientTest {
   @Test void malformedResponsesRedirectsAndBoundedStreamDeadline() {
     for (String value : new String[]{"null", "[]", "{}", "{\"access_token\":\"x\",\"token_type\":\"Bearer\",\"expires_in\":true}", "{\"access_token\":\"x\",\"token_type\":\"Bearer\",\"expires_in\":0}", "{\"access_token\":\"x\\nsecret\",\"token_type\":\"Bearer\",\"expires_in\":600}"}) {
       reply = value;
-      assertThrows(WorkloadIdentityClient.WorkloadIdentityException.class, AuthguardAuthnClient.forWorkloadIdentity(builder())::getAccessToken);
+      assertThrows(WorkloadIdentityClient.WorkloadIdentityException.class, new AuthguardAuthnClient(builder()).forWorkloadIdentity()::getAccessToken);
     }
     status = 302;
-    assertThrows(WorkloadIdentityClient.WorkloadIdentityException.class, AuthguardAuthnClient.forWorkloadIdentity(builder())::getAccessToken);
+    assertThrows(WorkloadIdentityClient.WorkloadIdentityException.class, new AuthguardAuthnClient(builder()).forWorkloadIdentity()::getAccessToken);
     status = 200; slowBody = true;
     var client = builder().timeout(Duration.ofMillis(60)).build();
     long started = System.nanoTime();
@@ -127,7 +129,9 @@ class AuthnClientTest {
   @Test @Tag("e2e")
   void testAuthguardAuthnClientExample() {
     Assumptions.assumeTrue("true".equals(System.getenv("AUTHGUARD_E2E_SDK_EXAMPLE")), "Invoked by the platform E2E runner");
-    var client = AuthguardAuthnClient.forWorkloadIdentity();
+    var authnClient = AuthguardAuthnClient.fromEnv();
+    var client = authnClient.forWorkloadIdentity();
+    assertSame(client, authnClient.forWorkloadIdentity());
     var first = client.getAccessToken();
     if (!first.equals(client.getAccessToken())) throw new IllegalStateException("Authguard cache check failed");
     client.invalidateAccessToken(first);

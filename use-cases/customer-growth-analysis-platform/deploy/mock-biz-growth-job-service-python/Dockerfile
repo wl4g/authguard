@@ -11,4 +11,4 @@ ENV PYTHONPATH=/app:/app/service
 RUN useradd --system --uid 65532 --no-create-home e2e-authguard-python
 USER 65532:65532
 EXPOSE 8080
-ENTRYPOINT ["gunicorn", "--bind=0.0.0.0:8080", "--workers=2", "--threads=4", "--access-logfile=-", "app.server:app"]
+ENTRYPOINT ["gunicorn", "--bind=0.0.0.0:8080", "--certfile=/etc/authguard/tls/tls.crt", "--keyfile=/etc/authguard/tls/tls.key", "--workers=2", "--threads=4", "--access-logfile=-", "app.server:app"]

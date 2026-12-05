@@ -13,6 +13,9 @@ server:
   host: 0.0.0.0
   port: 8080
   scope_port: 8081
+  tls:
+    certificate_file: /etc/authguard/tls/tls.crt
+    private_key_file: /etc/authguard/tls/tls.key
   shutdown_timeout: 15s
   request:
     max_message_bytes: 1048576 # 1 MiB; extAuth normally sends headers only

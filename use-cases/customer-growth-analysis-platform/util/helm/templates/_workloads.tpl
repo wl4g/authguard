@@ -18,7 +18,17 @@ spec:
     app.kubernetes.io/instance: {{ $root.Release.Name }}
     app.kubernetes.io/component: {{ $component }}
   ports:
-    - { name: http, port: 8080, targetPort: http }
+    - { name: http, port: 8080, targetPort: http, appProtocol: https }
+---
+apiVersion: gateway.networking.k8s.io/v1alpha3
+kind: BackendTLSPolicy
+metadata:
+  name: {{ $name }}
+spec:
+  targetRefs: [{ group: "", kind: Service, name: {{ $name }} }]
+  validation:
+    hostname: {{ printf "%s.%s.svc" $name $root.Release.Namespace | quote }}
+    caCertificateRefs: [{ group: "", kind: Secret, name: authguard-ca }]
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -61,6 +71,9 @@ spec:
             allowPrivilegeEscalation: false
             capabilities: { drop: ["ALL"] }
           env:
+            - { name: TLS_CERTIFICATE_FILE, value: /etc/authguard/tls/tls.crt }
+            - { name: TLS_PRIVATE_KEY_FILE, value: /etc/authguard/tls/tls.key }
+            - { name: AUTHGUARD_GRPC_TLS_CA_FILE, value: /etc/authguard/tls/ca.crt }
             - { name: OTEL_TRACES_SAMPLER, value: always_on }
             - { name: DATABASE_USERNAME, valueFrom: { secretKeyRef: { name: {{ $postgresqlName }}-credentials, key: {{ $component }}-username } } }
       containers:
@@ -72,6 +85,9 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
           env:
+            - { name: TLS_CERTIFICATE_FILE, value: /etc/authguard/tls/tls.crt }
+            - { name: TLS_PRIVATE_KEY_FILE, value: /etc/authguard/tls/tls.key }
+            - { name: AUTHGUARD_GRPC_TLS_CA_FILE, value: /etc/authguard/tls/ca.crt }
             {{- if $workload.springProfile }}
             - { name: SPRING_PROFILES_ACTIVE, value: {{ $workload.springProfile | quote }} }
             {{- end }}
@@ -111,16 +127,17 @@ spec:
           ports:
             - { name: http, containerPort: 8080 }
           startupProbe:
-            httpGet: { path: /healthz, port: http }
+            httpGet: { path: /healthz, port: http, scheme: HTTPS }
             periodSeconds: 2
             failureThreshold: 60
           readinessProbe:
-            httpGet: { path: /healthz, port: http }
+            httpGet: { path: /healthz, port: http, scheme: HTTPS }
             periodSeconds: 5
             timeoutSeconds: 2
           resources:
             {{- toYaml $workload.resources | nindent 12 }}
           volumeMounts:
+            - { name: tls, mountPath: /etc/authguard/tls, readOnly: true }
             {{- if $workload.authn }}
             - { name: workload-identity, mountPath: /etc/workload, readOnly: true }
             {{- end }}
@@ -132,6 +149,8 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        - name: tls
+          secret: { secretName: {{ $component }}-tls }
         {{- if $workload.authn }}
         - name: workload-identity
           secret: { secretName: {{ $workload.authn.secretName | quote }}, defaultMode: 0440 }
@@ -154,6 +173,7 @@ metadata:
 spec:
   parentRefs:
     - name: {{ required "gateway.name is required" $root.Values.gateway.name }}
+      sectionName: https
   hostnames:
     - {{ $workload.host | quote }}
   rules:
@@ -177,6 +197,7 @@ metadata:
 spec:
   parentRefs:
     - name: {{ required "gateway.name is required" .Values.gateway.name }}
+      sectionName: https
   hostnames:
     {{- toYaml $customerGrowth.hosts | nindent 4 }}
   rules:

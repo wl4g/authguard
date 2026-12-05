@@ -3,7 +3,7 @@ services:
     environment:
       PORT: '8080'
       AUTHGUARD_GRPC_TARGET: authz:8081
-      AUTHGUARD_GRPC_TLS: 'false'
+      AUTHGUARD_GRPC_TLS: 'true'
       AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY: e2e-authguard-access-context-hmac-key
       OTEL_TRACES_SAMPLER: always_on
       OTEL_TRACING_ENABLED: 'true'
@@ -22,6 +22,9 @@ services:
       AUTHGUARD__SDK__AUTHN__PRIVATE_KEY_FILE: /etc/workload/private-key.pem
       AUTHGUARD__SDK__AUTHN__TLS_CA_FILE: /etc/workload/ca.pem
       NOTIFICATION_URL: https://e2e-authguard-notification.customer-growth.local:8082/notifications/customer-growth
+      TLS_CERTIFICATE_FILE: /etc/authguard/tls/tls.crt
+      TLS_PRIVATE_KEY_FILE: /etc/authguard/tls/tls.key
+      AUTHGUARD_GRPC_TLS_CA_FILE: /etc/authguard/tls/ca.crt
     ports:
     - 127.0.0.1::8080
     tmpfs:
@@ -44,11 +47,12 @@ services:
     volumes:
     - ${AUTHGUARD_E2E_RUNTIME_DIR}/spring-jdbc-workload.pem:/etc/workload/private-key.pem:ro
     - ${AUTHGUARD_E2E_RUNTIME_DIR}/ca.pem:/etc/workload/ca.pem:ro
+    - ${AUTHGUARD_E2E_RUNTIME_DIR}/tls/spring-jdbc:/etc/authguard/tls:ro
   spring-jpa:
     environment:
       PORT: '8080'
       AUTHGUARD_GRPC_TARGET: authz:8081
-      AUTHGUARD_GRPC_TLS: 'false'
+      AUTHGUARD_GRPC_TLS: 'true'
       AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY: e2e-authguard-access-context-hmac-key
       OTEL_TRACES_SAMPLER: always_on
       OTEL_TRACING_ENABLED: 'true'
@@ -67,6 +71,9 @@ services:
       AUTHGUARD__SDK__AUTHN__PRIVATE_KEY_FILE: /etc/workload/private-key.pem
       AUTHGUARD__SDK__AUTHN__TLS_CA_FILE: /etc/workload/ca.pem
       NOTIFICATION_URL: https://e2e-authguard-notification.customer-growth.local:8082/notifications/customer-growth
+      TLS_CERTIFICATE_FILE: /etc/authguard/tls/tls.crt
+      TLS_PRIVATE_KEY_FILE: /etc/authguard/tls/tls.key
+      AUTHGUARD_GRPC_TLS_CA_FILE: /etc/authguard/tls/ca.crt
     ports:
     - 127.0.0.1::8080
     tmpfs:
@@ -89,3 +96,4 @@ services:
     volumes:
     - ${AUTHGUARD_E2E_RUNTIME_DIR}/spring-jpa-workload.pem:/etc/workload/private-key.pem:ro
     - ${AUTHGUARD_E2E_RUNTIME_DIR}/ca.pem:/etc/workload/ca.pem:ro
+    - ${AUTHGUARD_E2E_RUNTIME_DIR}/tls/spring-jpa:/etc/authguard/tls:ro

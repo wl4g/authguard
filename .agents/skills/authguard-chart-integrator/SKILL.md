@@ -44,7 +44,9 @@ use Authorization Code + S256 PKCE for users, and configure the existing four-la
    that map; never add a parallel AuthGuard root. Configure only required components and runtime
    dependencies, reuse the service's secret mechanism, and never commit secret values. Prefix
    child overrides accordingly, for example `authguard-middleware.authguard.authz.enabled`.
-6. Configure host-derived `authn.applications`, safe HTTPS return URIs, Gateway routes, protected
+6. Follow the TLS transport contract: HTTPS-only application routes plus HTTP-to-HTTPS redirects, verified TLS to all application backends,
+   backend certificate/CA mounts, and TLS for gRPC ext_authz/scope resolution; no mTLS.
+   Configure host-derived `authn.applications`, safe HTTPS return URIs, Gateway routes, protected
    route labels, and namespace grants from the actual service topology. Route the browser-facing
    business Web workload through the same Gateway origin as `/auth/*`; never validate UI behavior
    through its NodePort, port-forward, or direct Service address. Keep the normal service release

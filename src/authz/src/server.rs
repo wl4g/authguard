@@ -24,6 +24,7 @@ use authguard_common::apm::propagate_http_trace_context;
 use authguard_common::apm::{init_telemetry, TelemetryConfig};
 use authguard_common::route::management::{self, ManagementState, ReadinessProbe};
 use authguard_common::utils::jwt as resign;
+use authguard_common::utils::tls::TlsServer;
 
 #[derive(Default)]
 pub struct AuthguardServer;
@@ -66,6 +67,7 @@ impl AuthguardServer {
     ///
     /// Returns an error when telemetry, storage, cache, listener binding, or serving fails.
     pub async fn run(self) -> anyhow::Result<()> {
+        TlsServer::init_crypto();
         let config = AppConfig::get();
         let telemetry = init_telemetry(&TelemetryConfig::from_settings(
             &config.server.service_name,
@@ -87,8 +89,8 @@ impl AuthguardServer {
         }
 
         let mut supervisor = ServerSupervisor::new(config.server.shutdown_timeout);
-        Self::spawn_authorization_plane(&mut supervisor, runtime.authorization.clone());
-        Self::spawn_access_context_plane(&mut supervisor, runtime.authorization);
+        Self::spawn_authorization_plane(&mut supervisor, runtime.authorization.clone())?;
+        Self::spawn_access_context_plane(&mut supervisor, runtime.authorization)?;
         Self::spawn_api_plane(
             &mut supervisor,
             runtime.policy.clone(),
@@ -167,7 +169,7 @@ impl AuthguardServer {
     fn spawn_authorization_plane(
         supervisor: &mut ServerSupervisor,
         authorization_handler: DefaultAuthorizationHandler,
-    ) {
+    ) -> anyhow::Result<()> {
         let config = AppConfig::get();
         let routes = EnvoyAuthzRoutes::new(authorization_handler, config.get_server());
         let authorization = routes.authorization_service();
@@ -175,8 +177,9 @@ impl AuthguardServer {
         let request_timeout = config.server.request.timeout;
         let max_in_flight = config.server.performance.max_in_flight_requests;
         let shutdown = supervisor.shutdown_signal();
+        let server = Server::builder().tls_config(TlsServer::grpc(&config.server.tls)?)?;
         supervisor.spawn(async move {
-            Server::builder()
+            server
                 .timeout(request_timeout)
                 .concurrency_limit_per_connection(max_in_flight)
                 .add_service(authorization)
@@ -185,12 +188,13 @@ impl AuthguardServer {
                 .context("serve Envoy authorization gRPC API")
         });
         tracing::info!(server.address = %address, "Authguard Envoy authorization gRPC server listening");
+        Ok(())
     }
 
     fn spawn_access_context_plane(
         supervisor: &mut ServerSupervisor,
         authorization_handler: DefaultAuthorizationHandler,
-    ) {
+    ) -> anyhow::Result<()> {
         let config = AppConfig::get();
         let routes = EnvoyAuthzRoutes::new(authorization_handler, config.get_server());
         let access_context = routes.access_context_service();
@@ -198,8 +202,9 @@ impl AuthguardServer {
         let request_timeout = config.server.request.timeout;
         let max_in_flight = config.server.performance.max_in_flight_requests;
         let shutdown = supervisor.shutdown_signal();
+        let server = Server::builder().tls_config(TlsServer::grpc(&config.server.tls)?)?;
         supervisor.spawn(async move {
-            Server::builder()
+            server
                 .timeout(request_timeout)
                 .concurrency_limit_per_connection(max_in_flight)
                 .add_service(access_context)
@@ -208,6 +213,7 @@ impl AuthguardServer {
                 .context("serve workload access-context gRPC API")
         });
         tracing::info!(server.address = %address, "Authguard workload access-context gRPC server listening");
+        Ok(())
     }
 
     async fn spawn_api_plane(
@@ -226,9 +232,9 @@ impl AuthguardServer {
             .with_context(|| format!("bind AuthGuard API listener {address}"))?;
         let routes = Self::api_router(policy, principals, metrics, &config);
         let shutdown = supervisor.shutdown_signal();
+        let tls = config.server.tls.clone();
         supervisor.spawn(async move {
-            axum::serve(listener, routes)
-                .with_graceful_shutdown(shutdown.wait())
+            TlsServer::serve(listener, routes, &tls, shutdown.wait())
                 .await
                 .context("serve AuthGuard API")
         });
@@ -252,9 +258,9 @@ impl AuthguardServer {
             .with_context(|| format!("bind management listener {address}"))?;
         let routes = Self::management_router(policy, cache, metrics, &config);
         let shutdown = supervisor.shutdown_signal();
+        let tls = config.server.tls.clone();
         supervisor.spawn(async move {
-            axum::serve(listener, routes)
-                .with_graceful_shutdown(shutdown.wait())
+            TlsServer::serve(listener, routes, &tls, shutdown.wait())
                 .await
                 .context("serve process management endpoints")
         });

@@ -236,6 +236,29 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def validate_tls_routes(rendered: str) -> None:
+    """Application routes bind HTTPS; HTTP parents may only redirect to HTTPS."""
+    documents = re.split(r"(?m)^---\s*$", rendered)
+    for document in documents:
+        if not re.search(r"(?m)^kind: HTTPRoute\s*$", document):
+            continue
+        parents = re.search(r"(?ms)^  parentRefs:(.*?)(?=^  \S|\Z)", document)
+        if parents is None:
+            raise ValidationError("HTTPRoute must explicitly select its HTTPS listener")
+        block = parents.group(1)
+        names = re.findall(r"\bname\s*:", block)
+        sections = re.findall(r"\bsectionName\s*:\s*['\"]?([\w-]+)", block)
+        if len(names) != len(sections) or not names:
+            raise ValidationError("every HTTPRoute parent must select its listener")
+        if all(section == "https" for section in sections):
+            continue
+        if not all(section == "http" for section in sections) or "backendRefs:" in document:
+            raise ValidationError("HTTP listeners cannot forward application API requests")
+        for pattern in (r"type:\s*RequestRedirect\b", r"scheme:\s*https\b", r"statusCode:\s*308\b"):
+            if not re.search(pattern, document):
+                raise ValidationError("HTTP routes must only issue 308 HTTPS redirects")
+
+
 def main() -> int:
     args = parse_args()
     validate_application_hosts(args.application_id, args.application_host)
@@ -346,6 +369,7 @@ def main() -> int:
         raise ValidationError("normal business service render must keep the theme disabled")
 
     enabled = render(chart, f"{args.release}-authguard", args.values, args.set_values, True)
+    validate_tls_routes(enabled)
     if not dependency_source.search(enabled):
         raise ValidationError("opt-in render did not include the AuthGuard dependency")
     if theme_configured:

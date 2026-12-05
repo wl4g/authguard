@@ -8,11 +8,14 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, fields
+from functools import cache
+from urllib import error, request
 from pathlib import Path
 
 
 class E2EImagesDefinitions:
     DEFAULT_PLATFORM = "linux/amd64"
+    CERT_MANAGER_VERSION = "v1.21.3"
     WORKLOADS = (
         "go-sqlx",
         "rust-sqlx",
@@ -33,6 +36,10 @@ class E2EImagesDefinitions:
     }
     MATRIX = {
         "aliyun": {
+            "cert_manager_controller": f"registry.cn-shenzhen.aliyuncs.com/wl4g/quay.io_jetstack_cert-manager-controller:{CERT_MANAGER_VERSION}",
+            "cert_manager_webhook": f"registry.cn-shenzhen.aliyuncs.com/wl4g/quay.io_jetstack_cert-manager-webhook:{CERT_MANAGER_VERSION}",
+            "cert_manager_cainjector": f"registry.cn-shenzhen.aliyuncs.com/wl4g/quay.io_jetstack_cert-manager-cainjector:{CERT_MANAGER_VERSION}",
+            "cert_manager_startupapicheck": f"registry.cn-shenzhen.aliyuncs.com/wl4g/quay.io_jetstack_cert-manager-startupapicheck:{CERT_MANAGER_VERSION}",
             "envoy": "registry.cn-shenzhen.aliyuncs.com/wl4g/envoyproxy_envoy:distroless-v1.36.4",
             "envoy_gateway": "registry.cn-shenzhen.aliyuncs.com/wl4g/envoyproxy_gateway:v1.9.0",
             "redis": "registry.cn-shenzhen.aliyuncs.com/wl4g-k8s/bitnami_redis-cluster:7.0.14",
@@ -54,6 +61,10 @@ class E2EImagesDefinitions:
             "debian": "registry.cn-shenzhen.aliyuncs.com/wl4g/debian:trixie-slim",
         },
         "global": {
+            "cert_manager_controller": f"quay.io/jetstack/cert-manager-controller:{CERT_MANAGER_VERSION}",
+            "cert_manager_webhook": f"quay.io/jetstack/cert-manager-webhook:{CERT_MANAGER_VERSION}",
+            "cert_manager_cainjector": f"quay.io/jetstack/cert-manager-cainjector:{CERT_MANAGER_VERSION}",
+            "cert_manager_startupapicheck": f"quay.io/jetstack/cert-manager-startupapicheck:{CERT_MANAGER_VERSION}",
             "envoy": "docker.io/envoyproxy/envoy:distroless-v1.36.4",
             "envoy_gateway": "docker.io/envoyproxy/gateway:v1.9.0",
             "redis": "docker.io/bitnamilegacy/redis-cluster:7.0.14",
@@ -149,6 +160,7 @@ class E2EImagesDefinitions:
                 )
             return names[network]
         for variable, inverse in (
+            ("IS_GFW", False),
             ("IN_GFW", False),
             ("IN_CN_GFW", False),
             ("NON_GFW", True),
@@ -162,7 +174,20 @@ class E2EImagesDefinitions:
                 return "aliyun" if value == "in_gfw" else "global"
             enabled = value in {"true", "1"}
             return "global" if enabled == inverse else "aliyun"
-        return "aliyun"
+        return E2EImagesDefinitions.detect_source()
+
+    @staticmethod
+    @cache
+    def detect_source() -> str:
+        """Probe direct official registry access once, independent of local proxies."""
+        opener = request.build_opener(request.ProxyHandler({}))
+        try:
+            with opener.open("https://registry-1.docker.io/v2/", timeout=5):
+                return "global"
+        except error.HTTPError as failure:
+            return "global" if failure.code in (401, 429) else "aliyun"
+        except (OSError, error.URLError):
+            return "aliyun"
 
     @classmethod
     def references(cls, environment):
@@ -170,7 +195,11 @@ class E2EImagesDefinitions:
         cls.image_platform("solana", environment)
         images = {
             **cls.MATRIX[cls.source(environment)],
-            **cls.HOST_OVERRIDES.get(cls.host_system(), {}),
+            **(
+                cls.HOST_OVERRIDES.get(cls.host_system(), {})
+                if cls.source(environment) == "aliyun"
+                else {}
+            ),
         }
         for key, variable in cls.COMPONENT_ENV.items():
             images[key] = environment.get(variable, images[key])
@@ -235,6 +264,17 @@ class E2EImagesDefinitions:
             values[
                 f"authguard-middleware.envoy_gateway.global.images.{key}.image"
             ] = images[image]
+        for component in ("controller", "webhook", "cainjector", "startupapicheck"):
+            image = images["cert_manager_" + component]
+            prefix = "authguard-middleware.certmanager."
+            if component != "controller":
+                prefix += component + "."
+            values.update(
+                {
+                    prefix + "image.repository": image.rsplit(":", 1)[0],
+                    prefix + "image.tag": image.rsplit(":", 1)[1],
+                }
+            )
         return values
 
     @classmethod
@@ -251,6 +291,9 @@ class E2EImagesDefinitions:
 
     @classmethod
     def main(cls):
+        if sys.argv[1:] == ["--source"]:
+            print(cls.source(os.environ))
+            return 0
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from util.constant import E2EOtherDefinitions
 
@@ -342,7 +385,7 @@ class E2EImagesDefinitions:
             )
             if component != "authguard":
                 raise ValueError(
-                    "use deploy/mock-gateway-service/helm as the Helm entry; mock services share its library scope"
+                    "use deploy/mock-biz-gateway-service/helm as the Helm entry; mock services share its library scope"
                 )
             with tempfile.NamedTemporaryFile(mode="w", suffix=".json") as values:
                 json.dump(
@@ -389,7 +432,9 @@ class E2EImagesDefinitions:
         debian: str
 
         @classmethod
-        def from_environment(cls, environment=None) -> "E2EImagesDefinitions.E2EImageCatalog":
+        def from_environment(
+            cls, environment=None
+        ) -> "E2EImagesDefinitions.E2EImageCatalog":
             environment = os.environ if environment is None else environment
             images = E2EImagesDefinitions.references(environment)
             names = {field.name for field in fields(cls)} - {"source"}
@@ -443,7 +488,9 @@ class E2EImagesDefinitions:
             )
         expected = (
             "linux/arm64"
-            if component == "solana" and cls.host_system() == "Darwin"
+            if component == "solana"
+            and cls.host_system() == "Darwin"
+            and cls.source(environment) == "aliyun"
             else cls.DEFAULT_PLATFORM
         )
         if (

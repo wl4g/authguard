@@ -1,36 +1,45 @@
-//! Stateless factories for authentication features.
+//! Unified authentication entry point.
 
 use super::workloadidentity::{
     WorkloadIdentityClient, WorkloadIdentityError, WorkloadIdentityOptions,
 };
+use std::sync::Arc;
 
-/// A factory namespace with no constructible instance or global token cache.
-pub enum AuthguardAuthnClient {}
+pub struct AuthguardAuthnClient {
+    workload_identity: Arc<WorkloadIdentityClient>,
+}
 
 impl AuthguardAuthnClient {
-    /// Loads the configured workload identity.
+    /// Creates the authentication entry from explicit workload options.
     ///
     /// # Errors
     /// Rejects invalid identity, endpoint or TLS configuration.
-    pub fn from_env() -> Result<WorkloadIdentityClient, WorkloadIdentityError> {
-        WorkloadIdentityClient::from_env()
+    pub fn new(options: WorkloadIdentityOptions) -> Result<Self, WorkloadIdentityError> {
+        Ok(Self { workload_identity: Arc::new(WorkloadIdentityClient::new(options)?) })
     }
 
-    /// Creates the environment-configured workload feature.
+    /// Loads the authentication entry and its environment-configured feature.
     ///
     /// # Errors
     /// Rejects invalid identity, endpoint or TLS configuration.
-    pub fn for_workload_identity() -> Result<WorkloadIdentityClient, WorkloadIdentityError> {
-        Self::from_env()
+    pub fn from_env() -> Result<Self, WorkloadIdentityError> {
+        Ok(Self { workload_identity: Arc::new(WorkloadIdentityClient::from_env()?) })
     }
 
-    /// Creates a workload feature from explicit options.
+    /// Reuses the configured workload feature and its token cache.
+    #[must_use]
+    pub fn for_workload_identity(&self) -> Arc<WorkloadIdentityClient> {
+        self.workload_identity.clone()
+    }
+
+    /// Creates an independent workload feature from explicit options.
     ///
     /// # Errors
     /// Rejects invalid identity, endpoint or TLS configuration.
     pub fn for_workload_identity_with(
+        &self,
         options: WorkloadIdentityOptions,
-    ) -> Result<WorkloadIdentityClient, WorkloadIdentityError> {
-        WorkloadIdentityClient::new(options)
+    ) -> Result<Arc<WorkloadIdentityClient>, WorkloadIdentityError> {
+        WorkloadIdentityClient::new(options).map(Arc::new)
     }
 }

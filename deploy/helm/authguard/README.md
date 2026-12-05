@@ -191,7 +191,7 @@ helm upgrade --install business ./business
 its actual name. The Customer Growth reference uses `support.enabled=false`.
 
 The complete executable reference is
-[`use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/helm`](../../../use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/helm):
+[`use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/helm`](../../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/helm):
 its default business release disables AuthGuard, while a second release enables
 the vendored tgz and packages `files/authguard-theme/`. The real Chromium E2E
 verifies both that ConfigMap mount and the no-theme fallback.
@@ -213,7 +213,7 @@ AuthN HTTPRoute owns `/.well-known/*` and the remaining `/auth/*`. This leaves
 an application's `/api/*` and `/*` routes to its own chart. Enable
 `authguard-middleware.authguard.web.route.dashboard` only on a dedicated AuthGuard Dashboard hostname.
 
-The Gateway has one listener, so Hosted Login remains on the application's
+Application routes attach to the HTTPS listener, so Hosted Login remains on the application's
 browser origin. Label each protected business `HTTPRoute` with
 `authguard.io/protected: "true"`; the chart's route-scoped SecurityPolicy then
 applies canonical JWT validation and fail-closed `ext_authz` only there. The
@@ -234,8 +234,63 @@ protocols; see the [whitepaper](../../../docs/architecture/Authguard-AuthN-AuthZ
 for metadata trust, signed request/callback configuration and certificate rotation. Public
 capability metadata v2 separates federation providers and standalone leaf enable flags.
 
-When the Chart creates a Gateway, `envoy_gateway.ext_authz.gateway.tls.enabled=true`
-adds an HTTPS listener alongside HTTP. Set `tls.port` and `tls.certificateSecretName`
-to a pre-provisioned `kubernetes.io/tls` Secret in the release namespace. Public and
-protected HTTPRoutes attach to both listeners; an externally managed Gateway retains
-its existing TLS configuration. Workload SDK token endpoints require HTTPS.
+The managed Gateway forwards application requests only on HTTPS at `envoy_gateway.ext_authz.gateway.tls.port`
+(default 443), using the existing TLS Secret named by `tls.certificateSecretName`.
+The certificate must cover the public application/AuthN hostnames. HTTP on `gateway.httpPort`
+(default 80) returns 308 redirects to HTTPS, preserving Host, path, query and method. A shared
+redirect HTTPRoute handles all paths on the `http` listener. Authguard and business routes
+attach exclusively to `parentRefs.sectionName: https`, including on externally managed Gateways.
+
+Each AuthN/AuthZ/Web server mounts its own `authguard.<component>.tls.certificateSecretName`
+at `/etc/authguard/tls`. BackendTLSPolicy reads `authguard.tls.caCertificateRefs` (Secret or
+ConfigMap) and verifies the corresponding `<service>.<namespace>.svc` DNS SAN. AuthZ's
+HTTP, gRPC and private management listeners share its identity. Health and metrics also use
+HTTPS, stay on their separate internal ports, and are never exposed as business routes.
+Opaque scope clients use `AUTHGUARD_GRPC_TLS=true` and `AUTHGUARD_GRPC_TLS_CA_FILE`.
+
+`certmanager.enabled` controls the optional, pinned upstream controller dependency and defaults
+to `false`. Reuse the platform controller when available. For a new cluster, install the vendored
+`charts/certmanager-v1.21.3.tgz` controller first and wait for its webhook before enabling project
+certificates. E2E uses a controller-only bootstrap release of this Chart, then the application release.
+Install one controller per cluster; application releases leave this switch disabled.
+
+The templates under `templates/certs/` manage project certificates through that controller. Enable `certs.enabled` to issue enabled Authguard components'
+certificates and the managed Gateway certificate. Gateway DNS names come from the configured
+Applications and Authguard routes. Include any additional business-route hostnames in
+`certs.certificates.gateway.dnsNames`, using the actual domains or approved wildcard.
+No certificate is needed per API or HTTPRoute; one server identity covers all its API ports.
+
+Reuse an enterprise `certs.issuerRef` by default. For an isolated private PKI,
+`certs.createIssuer=true` creates a SelfSigned bootstrap Issuer, one root CA Certificate,
+and a CA Issuer backed by its Secret. Set `authguard.tls.caCertificateRefs` to that CA Secret.
+The CA Secret uses `certs.issuerRef.name`; no separate `selfSignCaSecret` setting is needed.
+The CA private key stays with the issuer; application Pods mount only their own identity.
+Distribute the public CA to browsers, SDKs and external clients that do not already trust it.
+
+```yaml
+certmanager:
+  enabled: false  # use the already installed platform controller
+certs:
+  enabled: true
+  createIssuer: true
+  issuerRef: { name: authguard-ca, kind: Issuer, group: cert-manager.io }
+  certificates:
+    notification:
+      serviceName: notification
+authguard:
+  tls:
+    caCertificateRefs: [{ group: "", kind: Secret, name: authguard-ca }]
+```
+
+For an internal service, `serviceName` adds its short/namespace/FQDN Service DNS names;
+`secretName` defaults to `<entry-name>-tls`. Use explicit `dnsNames` for other endpoints.
+Business certificates use the same map and issuer. A certificate may override `issuerRef`,
+for example to use a public issuer for the edge while retaining the enterprise issuer internally.
+Default leaf lifetimes are 90 days, renewal starts 15 days before expiry, and private keys rotate
+on renewal. Roll the workloads after their Secrets renew so file-loaded server identities reload;
+plan CA rollover separately with overlapping trust. cert-manager does not restart applications.
+
+The analysis-platform E2E has one CA and ten server identities: Gateway, AuthN, AuthZ, Web,
+five business instances (including separate JDBC/JPA profiles), and notification. SA JWT assertion
+keys and AuthN token-signing keys are separate from TLS identities. Scenario 05 validates this
+inventory, distinct keys, 308 redirects, trust rejection, and recovery through the real Gateway.

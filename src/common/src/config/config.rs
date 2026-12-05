@@ -47,12 +47,30 @@ pub struct ServerProperties {
     pub authn_port: u16,
     /// Workload SDK opaque scope-token resolver listener.
     pub scope_port: u16,
+    pub tls: TlsProperties,
     #[serde(with = "humantime_serde")]
     pub shutdown_timeout: Duration,
     pub request: RequestProperties,
     pub response: ResponseProperties,
     pub performance: PerformanceProperties,
     pub deployment: DeploymentProperties,
+}
+
+/// Server identity used by HTTPS and TLS-protected gRPC listeners.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TlsProperties {
+    pub certificate_file: String,
+    pub private_key_file: String,
+}
+
+impl Default for TlsProperties {
+    fn default() -> Self {
+        Self {
+            certificate_file: "/etc/authguard/tls/tls.crt".into(),
+            private_key_file: "/etc/authguard/tls/tls.key".into(),
+        }
+    }
 }
 
 /// Deployment topology values consumed by a running process.
@@ -822,6 +840,7 @@ impl Default for ServerProperties {
             port: 8080,
             authn_port: 8082,
             scope_port: 8081,
+            tls: TlsProperties::default(),
             shutdown_timeout: Duration::from_secs(15),
             request: RequestProperties::default(),
             response: ResponseProperties::default(),

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextvars import ContextVar, Token
 import os
+from pathlib import Path
 import time
 from typing import Protocol
 
@@ -12,7 +13,9 @@ from sdk.authz.model import AccessContext, AccessGrantSet, RequestAccess
 
 GRPC_TARGET_ENV = "AUTHGUARD_GRPC_TARGET"
 GRPC_TLS_ENV = "AUTHGUARD_GRPC_TLS"
-ACCESS_CONTEXT_HMAC_KEY_ENV = "AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY"
+ACCESS_CONTEXT_HMAC_KEY_ENV = (
+    "AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY"
+)
 
 
 class AccessContextUnavailable(RuntimeError):
@@ -37,9 +40,16 @@ class ScopeTokenClient(Protocol):
 class GrpcScopeTokenClient:
     _METHOD = "/authguard.access.v1.AccessContextService/ResolveScope"
 
-    def __init__(self, target: str, *, secure: bool = False) -> None:
+    def __init__(
+        self, target: str, *, secure: bool = False, ca_file: str | None = None
+    ) -> None:
         self._channel = (
-            grpc.secure_channel(target, grpc.ssl_channel_credentials())
+            grpc.secure_channel(
+                target,
+                grpc.ssl_channel_credentials(
+                    root_certificates=Path(ca_file).read_bytes() if ca_file else None
+                ),
+            )
             if secure
             else grpc.insecure_channel(target)
         )
@@ -87,7 +97,9 @@ class GrpcScopeTokenClient:
         if not target:
             raise ValueError(f"{GRPC_TARGET_ENV} is required")
         secure = _parse_bool(os.getenv(GRPC_TLS_ENV, "false"), GRPC_TLS_ENV)
-        return cls(target, secure=secure)
+        return cls(
+            target, secure=secure, ca_file=os.getenv("AUTHGUARD_GRPC_TLS_CA_FILE")
+        )
 
 
 class HeaderAccessContextResolver:
@@ -171,7 +183,9 @@ class GrpcAccessContextResolver:
             close()
 
 
-_current_access: ContextVar[RequestAccess | None] = ContextVar("authguard_current_access", default=None)
+_current_access: ContextVar[RequestAccess | None] = ContextVar(
+    "authguard_current_access", default=None
+)
 
 
 def set_current(grants: AccessGrantSet) -> Token[RequestAccess | None]:

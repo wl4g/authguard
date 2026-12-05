@@ -23,7 +23,7 @@ spec:
     - name: api
       port: {{ .Values.authguard.authz.service.apiPort }}
       targetPort: api
-      appProtocol: http
+      appProtocol: https
     {{- end }}
     {{- if .Values.authguard.mgmt.enabled }}
     - name: mgmt

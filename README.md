@@ -70,7 +70,7 @@ The unauthenticated metadata endpoint lets clients render only enabled login
 methods:
 
 ```bash
-curl -fsS http://127.0.0.1:8082/.well-known/authn.json | jq
+curl --cacert /etc/authguard/tls/ca.crt -fsS https://127.0.0.1:8082/.well-known/authn.json | jq
 ```
 
 ### Test

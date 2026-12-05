@@ -202,7 +202,7 @@ OIDC 浏览器登录 MUST 使用发现的受信 issuer、Authorization Code + PK
 
 OAuth2-like Adapter MUST 按实际协议校验 token 和稳定身份接口；GitHub `/user` 不是 OIDC UserInfo，access token 本身也不能被当成已验证的用户身份。配置可以覆盖有限的 GET/POST、credential placement、JSON 字段路径与 identity API 差异；不能表达的 DSP 签名或 token translation 通过 Provider SPI 实现。Adapter MUST NOT 修改 RoleBinding 或自行签发旁路 Principal token。
 
-企业微信内置 Adapter 使用网页授权 code 和 `agentid`，先 GET `/cgi-bin/gettoken`（`corpid`/`corpsecret`），再 GET `/cgi-bin/auth/getuserinfo` 交换绑定 code 的稳定身份；非零 `errcode` 或缺失身份必须拒绝。完整字段见[平台配置](../../use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/config/authguard.yaml)，其角色仍为上游 OAuth2-like client。通知接口在 PDP 中使用独立 Action/Resource grant，并要求 canonical WORKLOAD 类别与 OAuth scope；用户数据仍走 URN→SQL 行权限。
+企业微信内置 Adapter 使用网页授权 code 和 `agentid`，先 GET `/cgi-bin/gettoken`（`corpid`/`corpsecret`），再 GET `/cgi-bin/auth/getuserinfo` 交换绑定 code 的稳定身份；非零 `errcode` 或缺失身份必须拒绝。完整字段见[平台配置](../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/authguard.yaml)，其角色仍为上游 OAuth2-like client。通知接口在 PDP 中使用独立 Action/Resource grant，并要求 canonical WORKLOAD 类别与 OAuth scope；用户数据仍走 URN→SQL 行权限。
 
 USER 使用交互登录，WORKLOAD 使用机器身份：SA 使用原生 client_credentials，或经 DSP/获准的身份联邦取得令牌后由 AuthN 转换为 `WORKLOAD` canonical token，不走浏览器 SSO 或 standalone 用户密码/TOTP 流程。用户委托需显式传递，不能把 USER 与 SA 合并为一个 Principal。
 
@@ -311,6 +311,21 @@ AuthN 作为企业 IdP 的 SAML Service Provider：`/auth/federation/saml/{provi
 
 OAuth state、MFA enrollment、WebAuthn ceremony 与 SIWX nonce MUST 有短 TTL、原子单次消费与协议/domain 绑定。EOA、Solana、Bitcoin 证明本地验证；只有 ERC-1271/6492 合约验证按需使用服务端受信 RPC。客户端不得指定 RPC 或声明 `signatureValid`。Wallet 依赖由 Cargo `web3` feature 控制；Reown/WalletConnect 只属于浏览器发现与签名传输。
 
+网关仅通过 HTTPS 转发业务请求，HTTP 入口统一返回保留 Host/路径/查询参数的 308
+重定向；所有业务 HTTPRoute 仅绑定 HTTPS listener。AuthN HTTPS、AuthZ HTTPS/gRPC（含 ext_authz 与 scope
+解析）、Web 和业务后端均原生终止 TLS。BackendTLSPolicy 按配置的 CA 校验 Service DNS
+SAN，Compose 使用等价的 Envoy UpstreamTlsContext。产品监听器从
+`server.tls.certificate_file` 和 `server.tls.private_key_file` 加载身份；不要求客户端证书。
+不经网关路由的进程健康检查与指标也使用 TLS，继续隔离在独立内网管理监听器。场景 05 验证错误 CA/SAN、
+明文拒绝、上游证书错误时拒绝转发及配置恢复。
+
+证书签发复用平台的 cert-manager 控制器。`certs.enabled` 按逻辑服务创建证书，
+并通过统一 Issuer/ClusterIssuer 为任意业务服务签发；只有显式 `createIssuer` 才自建隔离
+环境的私有 CA。分析平台示例使用 1 个 CA 和 10 张服务端证书：网关、AuthN/AuthZ/Web、
+五个业务实例及通知服务。API/端口与同服务副本复用服务身份，纯调用方只需信任 CA；
+SA 的 JWT 断言签名私钥另计。CA 签名私钥不挂载到业务 Pod。cert-manager 续签更新 Secret，
+文件加载型工作负载需要滚动重启加载新身份；CA 轮换需要重叠信任。
+
 ### 6. 集团准入上限与部门细粒度策略
 
 企业模式下，对每个受保护操作，PDP 的目标判定为：
@@ -396,7 +411,7 @@ SA 直接访问原生资源时，AuthGuard 不接管 AuthN 或 AuthZ：
 
 AuthN 与 AuthZ 默认共享一个逻辑 IAM schema。`iam_principal` 为 canonical 投影；AuthN 拥有 `iam_principal_identity` 与 `iam_credential`；AuthZ 拥有 `iam_action`、`iam_role`、`iam_role_action` 与 `iam_role_binding`。业务资源不复制到 IAM；瞬态证明和 challenge 不持久化为 IAM 实体。企业准入与成员关系投影是目标契约，需要实现差距中说明的数据模型补齐。
 
-两个进程读取同一份 `authguard.yaml`，各自解析职责范围；配置优先级为 `defaults < YAML < AUTHGUARD__... environment`。共享 `authguard-common` 不得造成 AuthN 依赖 AuthZ 策略实现。四语言 SDK 独立定义协议模型，Rust SDK 不依赖服务端包。`AuthguardAuthnClient` 只提供静态工厂，创建并复用 `authn/workloadidentity/` 下的 `WorkloadIdentityClient`；`AuthguardAuthzClient` 统一提供框架适配与 action 绑定的 SQL scope，内部按 `authz/{access,filter,model,util}` 分包。PostgreSQL 用于多副本持久化，Redis 用于跨副本瞬态数据；仅配置这两者不等于已经具备策略一致性。
+两个进程读取同一份 `authguard.yaml`，各自解析职责范围；配置优先级为 `defaults < YAML < AUTHGUARD__... environment`。共享 `authguard-common` 不得造成 AuthN 依赖 AuthZ 策略实现。四语言 SDK 独立定义协议模型，Rust SDK 不依赖服务端包。`AuthguardAuthnClient.fromEnv()` 创建认证总入口，与 AuthZ 入口一致；再通过实例方法 `forWorkloadIdentity()` 获取并复用 `authn/workloadidentity/` 下的 `WorkloadIdentityClient`；`AuthguardAuthzClient` 统一提供框架适配与 action 绑定的 SQL scope，内部按 `authz/{access,filter,model,util}` 分包。PostgreSQL 用于多副本持久化，Redis 用于跨副本瞬态数据；仅配置这两者不等于已经具备策略一致性。
 
 服务 CLI 仅以 `--config` / `-c` 指定配置；AuthN 监听 `server.host:server.authn_port`，console 从 `authz.api.host/port/token` 读取目标与凭据。metadata v2 使用 `federation.{ldap,oauth2,oidc,saml}.{enabled,providers}` 与 `standalone.{password,webauthn,wallet,oidc}` 叶级开关，品牌信息为 `bizApp`，原生 RP 信息为 `standalone.oidc`，不保留扁平兼容字段。OIDC 不支持的参数、类型、认证方式和端点均明确拒绝并记录 `warn`，不记录凭据值；UserInfo 仅支持 Authorization bearer。
 

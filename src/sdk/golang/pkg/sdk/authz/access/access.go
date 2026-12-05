@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"os"
@@ -74,7 +75,21 @@ func NewGRPCScopeTokenClientFromEnv() (*GRPCScopeTokenClient, error) {
 	}
 	transportCredentials := credentials.TransportCredentials(insecure.NewCredentials())
 	if tlsEnabled {
-		transportCredentials = credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
+		config := &tls.Config{MinVersion: tls.VersionTLS12}
+		if path := os.Getenv("AUTHGUARD_GRPC_TLS_CA_FILE"); path != "" {
+			pem, err := os.ReadFile(path)
+			if err != nil {
+				return nil, fmt.Errorf("read gRPC CA: %w", err)
+			}
+			config.RootCAs, err = x509.SystemCertPool()
+			if err != nil {
+				return nil, fmt.Errorf("load gRPC roots: %w", err)
+			}
+			if !config.RootCAs.AppendCertsFromPEM(pem) {
+				return nil, fmt.Errorf("invalid gRPC CA certificate")
+			}
+		}
+		transportCredentials = credentials.NewTLS(config)
 	}
 	util.LogDebug(context.Background(), "authguard.scope_token.grpc.configured",
 		"resolver_mode", "grpc", "tls", tlsEnabled)

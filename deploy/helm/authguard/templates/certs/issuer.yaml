@@ -1,0 +1,44 @@
+{{- $certs := .Values.certs -}}
+{{- if and $certs.enabled $certs.createIssuer }}
+{{- if or (ne $certs.issuerRef.kind "Issuer") (ne $certs.issuerRef.group "cert-manager.io") }}{{- fail "certs.createIssuer requires a namespaced Issuer" }}{{- end }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $certs.issuerRef.name }}-selfsigned
+  labels:
+    {{- include "authguard.labels" . | nindent 4 }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $certs.issuerRef.name }}
+  labels:
+    {{- include "authguard.labels" . | nindent 4 }}
+spec:
+  isCA: true
+  commonName: {{ printf "%s Root CA" .Release.Namespace | trunc 64 | quote }}
+  secretName: {{ $certs.issuerRef.name }}
+  duration: 87600h
+  renewBefore: 8760h
+  privateKey:
+    algorithm: RSA
+    size: 2048
+    encoding: PKCS8
+    rotationPolicy: Never
+  issuerRef:
+    name: {{ $certs.issuerRef.name }}-selfsigned
+    kind: Issuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $certs.issuerRef.name }}
+  labels:
+    {{- include "authguard.labels" . | nindent 4 }}
+spec:
+  ca:
+    secretName: {{ $certs.issuerRef.name }}
+{{- end }}

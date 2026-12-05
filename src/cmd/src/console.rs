@@ -158,8 +158,15 @@ impl ConsoleOptions {
         } else {
             api.host
         };
-        let endpoint = format!("http://{}", std::net::SocketAddr::new(host, api.port));
-        let client = ConsoleClient::new(&endpoint, api.token.clone())?;
+        let endpoint = format!("https://{}", std::net::SocketAddr::new(host, api.port));
+        let mut client = ConsoleClient::new(&endpoint, api.token.clone())?;
+        let mut http = reqwest::Client::builder();
+        let chain = std::fs::read(&config.server.tls.certificate_file)
+            .context("read console TLS trust chain")?;
+        for certificate in reqwest::Certificate::from_pem_bundle(&chain)? {
+            http = http.add_root_certificate(certificate);
+        }
+        client.http = http.build()?;
         match self.operation {
             Some(operation) => client.execute(operation).await,
             None if io::stdin().is_terminal() => client.repl().await,

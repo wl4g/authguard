@@ -14,7 +14,7 @@ class NoRedirect(request.HTTPRedirectHandler):
 
 class NotificationClient:
     def __init__(self):
-        self.authn_client = AuthguardAuthnClient.for_workload_identity()
+        self.authn_client = AuthguardAuthnClient.from_env().for_workload_identity()
         self.endpoint = os.environ["NOTIFICATION_URL"]
         context = ssl.create_default_context(
             cafile=os.environ["AUTHGUARD__SDK__AUTHN__TLS_CA_FILE"]

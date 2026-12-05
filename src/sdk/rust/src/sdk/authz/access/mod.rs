@@ -148,7 +148,7 @@ impl GrpcScopeTokenClient {
             resolver_mode = "grpc",
             tls,
         );
-        Self::new(&target, tls)
+        Self::with_ca(&target, tls, env::var("AUTHGUARD_GRPC_TLS_CA_FILE").ok().as_deref())
     }
 
     /// Creates a reusable lazy gRPC channel for an explicit target.
@@ -157,12 +157,22 @@ impl GrpcScopeTokenClient {
     ///
     /// Returns an error when the target cannot be represented as a tonic endpoint.
     pub fn new(target: &str, tls: bool) -> Result<Self, AccessError> {
+        Self::with_ca(target, tls, None)
+    }
+
+    fn with_ca(target: &str, tls: bool, ca_file: Option<&str>) -> Result<Self, AccessError> {
         let endpoint_uri = normalize_target(target, tls);
         let mut endpoint = Endpoint::from_shared(endpoint_uri)
             .map_err(|error| AccessError::Resolver(error.to_string()))?;
         if tls {
+            let mut config = ClientTlsConfig::new().with_webpki_roots();
+            if let Some(path) = ca_file {
+                let pem = std::fs::read(path)
+                    .map_err(|error| AccessError::Resolver(error.to_string()))?;
+                config = config.ca_certificate(tonic::transport::Certificate::from_pem(pem));
+            }
             endpoint = endpoint
-                .tls_config(ClientTlsConfig::new().with_webpki_roots())
+                .tls_config(config)
                 .map_err(|error| AccessError::Resolver(error.to_string()))?;
         }
         Ok(Self { client: tonic::client::Grpc::new(endpoint.connect_lazy()) })

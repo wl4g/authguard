@@ -16,7 +16,7 @@ use-cases/**/node_modules
 use-cases/**/helm
 use-cases/customer-growth-analysis-platform/reports
 
-use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/config/jwt-keys
+use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/jwt-keys
 
 .authguard-oidc-e2e-*
 src/sdk/python/build

@@ -17,7 +17,7 @@ caller -> Envoy JWT authentication -> AuthGuard AuthZ (ext_authz)
 
 Every `sNN_description.py` exposes `E2ESNNDescriptionVerifier` with
 `deploy(context)`, `init(context)`, and `verifier(context)` in that order.
-Scenario 00 owns the full deployment. The 27 registered groups run independent
+Scenario 00 owns the full deployment. The 28 registered groups run independent
 structure/data/release/MF/native-OIDC fixtures first, then deploy the real topology,
 publish administrator grants (30), and execute each authentication protocol (10–23),
 gateway CRUD (31), browser journeys (40/41), and observability (50–52). Each protocol
@@ -54,7 +54,7 @@ resign-JWT Authguard-origin boundary inside a business microservice.
 Middleware definitions live in [`deploy/helm/authguard`](../../deploy/helm/authguard)
 and [`deploy/docker/docker-compose.yaml`](../../deploy/docker/docker-compose.yaml).
 The use case supplies test overrides instead of reimplementing those services.
-`mock-gateway-service` is the simulated platform's unified authentication and
+`mock-biz-gateway-service` is the simulated platform's unified authentication and
 authorization gateway: the production AuthGuard middleware with this platform's
 Hosted Login theme, routes and configuration. Its `helm/` is the E2E Helm entry.
 The mock identity sources, notification service and four `mock-biz-growth-job-service-*` projects are subcharts;
@@ -63,7 +63,7 @@ shared labels and workload templates.
 
 Each language's `CustomerGrowthAnalysisJob.execute()` logs a simulated 25% customer
 growth result, then asks its long-lived NotificationClient to deliver it. That client uses
-the SDK's static `AuthguardAuthnClient.forWorkloadIdentity()` factory (language-equivalent
+the SDK's `AuthguardAuthnClient.fromEnv().forWorkloadIdentity()` entry and feature (language-equivalent
 function) to create a reusable cached `WorkloadIdentityClient` from `authn/workloadidentity/` and acquire
 an OIDC access token using the service's mounted RSA key. Both token issuance and notification invocation use the real HTTPS
 Envoy gateway. Scenario 23 checks canonical WORKLOAD claims, ten deliveries across five
@@ -86,7 +86,7 @@ customer-growth-analysis-platform/
       docker-compose.yaml              component-owned Compose service
       helm/                            component-owned Chart, values and templates
     mock-notification-service/         SA-only notification API; no SQL row filtering
-    mock-gateway-service/              customized AuthGuard gateway and platform Helm entry
+    mock-biz-gateway-service/              customized AuthGuard gateway and platform Helm entry
       config/                          runtime config, init.sql and E2E signing keys
       Dockerfile                       link to the production server Dockerfile
       web/Dockerfile                   link to the production Web Dockerfile
@@ -127,9 +127,9 @@ same dependency graph without overriding imported resources.
 
 Each mock business service keeps its implementation in `source/`, beside its
 Dockerfile, Compose definition and child Chart. Render the child Charts through
-`deploy/mock-gateway-service/helm`; the parent owns the shared library package.
+`deploy/mock-biz-gateway-service/helm`; the parent owns the shared library package.
 Configuration-only middleware keeps its custom input under `source/`; AuthGuard
-deployment overrides and test signing keys live under `deploy/mock-gateway-service/config/`.
+deployment overrides and test signing keys live under `deploy/mock-biz-gateway-service/config/`.
 The server and Web Dockerfiles, including their Docker ignore files, link to the
 production build recipes. Web builds use the repository's `web/` as their context.
 
@@ -214,18 +214,16 @@ only selected when the active Kubernetes node resolves to the local host.
 
 The image policy is centralized in `util/images.py`. macOS, Linux and Windows
 use Linux container engines and select **`linux/amd64` for every normal service**,
-including on ARM64 nodes with instruction translation enabled. Solana on macOS is
-the sole native ARM64 exception. The loader never changes the default platform
+including on ARM64 nodes with instruction translation enabled. Solana on macOS uses the native ARM64 mirror only in the mainland profile. The loader never changes the default platform
 back to the Kubernetes node architecture.
 
 | Host | Network | Solana reference | Solana platform | Other images |
 | --- | --- | --- | --- | --- |
-| macOS | IN_GFW / NON_GFW | `registry.cn-shenzhen.aliyuncs.com/wl4g/anza_solana:3.1.14-arm64` | `linux/arm64` | `linux/amd64` |
+| macOS | IN_GFW | `registry.cn-shenzhen.aliyuncs.com/wl4g/anza_solana:3.1.14-arm64` | `linux/arm64` | `linux/amd64` |
 | Linux / Windows | IN_GFW | `registry.cn-shenzhen.aliyuncs.com/wl4g/anza_solana:3.1.14` | `linux/amd64` | `linux/amd64` |
-| Linux / Windows | NON_GFW | `docker.io/anzaxyz/agave:v3.1.14` | `linux/amd64` | `linux/amd64` |
+| macOS / Linux / Windows | NON_GFW | `docker.io/anzaxyz/agave:v3.1.14` | `linux/amd64` | `linux/amd64` |
 
-The macOS Solana mirror is the explicit exception in both regions, matching the
-AgentVault audited image policy. To use the already-loaded short tag instead,
+The macOS Solana mirror is used only in the mainland profile; overseas uses the official AMD64 image. To use the already-loaded short tag instead,
 set `AUTHGUARD_E2E_SOLANA_IMAGE=solana:3.1.14-arm64`. This is a local alias; the
 runner requires it to be preloaded and does not try to download a nonexistent
 Docker Hub `library/solana` image. `AUTHGUARD_E2E_SOLANA_PLATFORM` is exported by
@@ -303,15 +301,15 @@ From `use-cases/customer-growth-analysis-platform/`, use the gateway Chart for H
 commands and each service Dockerfile for image builds:
 
 ```bash
-util/.venv/bin/python util/images.py -- helm template customer-growth deploy/mock-gateway-service/helm --set mockSources.enabled=true --set mockBusiness.enabled=true
+util/.venv/bin/python util/images.py -- helm template customer-growth deploy/mock-biz-gateway-service/helm --set mockSources.enabled=true --set mockBusiness.enabled=true
 util/.venv/bin/python util/images.py -- docker build -f deploy/mock-biz-growth-job-service-rust/Dockerfile ../..
-util/.venv/bin/python util/images.py -- docker build -f deploy/mock-gateway-service/web/Dockerfile ../../web
+util/.venv/bin/python util/images.py -- docker build -f deploy/mock-biz-gateway-service/web/Dockerfile ../../web
 ```
 
 The production Chart owns middleware resources. The use-case integration Chart
 owns only test credentials, PostgreSQL seed/bootstrap inputs, and theme assets. The runner supplies
 those integration values to dependent services. The gateway parent loads one shared Helm library for all mock subcharts. Run
-`helm dependency update deploy/mock-gateway-service/helm` after changing a mock
+`helm dependency update deploy/mock-biz-gateway-service/helm` after changing a mock
 Chart; the structure verifier checks that its packaged copy is current. The Kubernetes topology uses the bundled Envoy Gateway controller; Compose
 uses the native Envoy service from the production Compose stack.
 The E2E signing test data are test-only, not production secrets.
@@ -358,7 +356,7 @@ assertions, but never bearer tokens, client secrets, or LDAP bind credentials.
 
 ### Deterministic realm signing key
 
-The realm imports a fixed RSA key pair (see `deploy/mock-gateway-service/config/jwt-keys/`) through the
+The realm imports a fixed RSA key pair (see `deploy/mock-biz-gateway-service/config/jwt-keys/`) through the
 realm `keys[]` signing data instead of letting Keycloak generate one at first start.
 The paired public JWKS is rendered as a ConfigMap by the support chart, and the
 Authguard SecurityPolicy consumes it through `localJWKS.existingConfigMap`, so
@@ -411,8 +409,13 @@ by the protected request to Envoy;
 Authguard's Check span must be an Envoy descendant. The report records the trace
 ID and a local Jaeger UI command for independent review.
 
-Runtime and build images default to the Aliyun mirror. Exact versions for both
-Aliyun and global sources are maintained only in `util/images.py`.
+Runtime and build images use one source selection in `util/images.py`. Set `IS_GFW=true`
+for Aliyun or `IS_GFW=false` for official repositories. When unset, Make and the runner probe
+Docker Hub directly without local proxy settings; reachable responses (including authentication
+or rate limiting) select official repositories, while blocked/unreachable access selects Aliyun.
+Exact versions for both profiles are pinned in the matrix, including cert-manager, PostgreSQL,
+Redis Cluster, Envoy Gateway and Solana. The optional cert-manager controller is bootstrapped
+from the vendored production dependency only when a platform controller is absent.
 
 Portable-mode prerequisites are the same local toolchains used by the
 repository: Rust/Cargo, Go, Python 3 with SQLAlchemy, Java 17/Maven, and their
@@ -453,7 +456,7 @@ service topology and backend specializations. `verifier/context.py` contains
 shared verification state/results and evidence clients, not deployment recipes.
 The process helper owns the common subprocess/runtime contract.
 
-Both `IN_GFW=true|false` and `NON_GFW=true|false` are accepted by the runner/image
+`IS_GFW=true|false`, `IN_GFW=true|false` and `NON_GFW=true|false` are accepted by the runner/image
 matrix and Make entry points; `E2E_IMAGE_NETWORK=IN_GFW|NON_GFW` is also accepted;
 `AUTHGUARD_E2E_IMAGE_SOURCE=aliyun|global` remains the explicit override. Each deployment resolves its image catalog from the current
 environment, rather than freezing a catalog during module import.
@@ -504,3 +507,9 @@ and session recovery. Standalone Dashboard/account menus exercise the same imple
 For a custom local runtime, `AUTHGUARD_E2E_HOST_GATEWAY` selects the host address
 used by the native OIDC fixture and loopback build proxies. Scope `DOCKER_CONTEXT`
 and `KUBECONFIG` to the disposable Authguard environment; do not change shared defaults.
+
+Scenario 05 verifies method-preserving HTTP-to-HTTPS redirects and TLS-only application listeners and the real Envoy upstream TLS
+configuration. It deliberately replaces the AuthN backend CA and hostname, checks that
+requests fail with 503, and restores trust before continuing. It also checks untrusted CA,
+wrong SAN and plaintext rejection without supplying any client certificate. The CA/identity
+are short-lived E2E fixtures; production deployments supply their own certificate Secrets.

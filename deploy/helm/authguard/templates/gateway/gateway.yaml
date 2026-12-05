@@ -66,16 +66,12 @@ spec:
       kind: EnvoyProxy
       name: {{ printf "%s-authguard" $gateway.name | trunc 63 | trimSuffix "-" }}
   listeners:
-    # Authentication endpoints and business routes deliberately share one
-    # listener. SecurityPolicy is attached to labelled HTTPRoutes instead of
-    # this listener, so Hosted Login remains same-origin and pre-auth public.
     - name: http
       protocol: HTTP
-      port: {{ $gateway.listenerPort }}
+      port: {{ $gateway.httpPort }}
       allowedRoutes:
         namespaces:
-          from: All
-    {{- if $gateway.tls.enabled }}
+          from: Same
     - name: https
       protocol: HTTPS
       port: {{ $gateway.tls.port }}
@@ -87,5 +83,4 @@ spec:
       allowedRoutes:
         namespaces:
           from: All
-    {{- end }}
 {{- end }}

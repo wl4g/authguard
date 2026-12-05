@@ -43,18 +43,24 @@ spec:
           ports:
             - { name: http, containerPort: {{ $web.service.port }} }
           livenessProbe:
-            httpGet: { path: /, port: http }
+            httpGet: { path: /, port: http, scheme: HTTPS }
           readinessProbe:
-            httpGet: { path: /, port: http }
+            httpGet: { path: /, port: http, scheme: HTTPS }
           resources:
             {{- toYaml $web.resources | nindent 12 }}
           volumeMounts:
+            - name: tls
+              mountPath: /etc/authguard/tls
+              readOnly: true
             - { name: tmp, mountPath: /tmp }
             - { name: nginx-cache, mountPath: /var/cache/nginx }
             {{- if $themeConfigMap }}
             - { name: custom-themes, mountPath: /usr/share/nginx/html/assets/themes/custom, readOnly: true }
             {{- end }}
       volumes:
+        - name: tls
+          secret:
+            secretName: {{ required "authguard.web.tls.certificateSecretName is required" .Values.authguard.web.tls.certificateSecretName }}
         - name: tmp
           emptyDir: {}
         - name: nginx-cache

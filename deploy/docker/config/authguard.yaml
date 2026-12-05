@@ -41,7 +41,7 @@ authn:
       authguard:
         grantTypes: [authorization_code]
         tokenEndpointAuthMethod: none
-        redirectUris: [http://localhost:8080/auth/oidc/callback]
+        redirectUris: [https://localhost:8080/auth/oidc/callback]
         scopes: [openid, profile, api]
         browserSession: true
   totp: { enabled: false, issuer: AuthGuard, digits: 6, stepSeconds: 30, skew: 1 , credentialEncryptionKey: "" }
@@ -62,7 +62,7 @@ authn:
     authoritativeProviders: []
     allowLink: {}
   token:
-    issuer: http://localhost:8080
+    issuer: https://localhost:8080
     audience: authguard
     ttl: 5m
     privateKey: ""

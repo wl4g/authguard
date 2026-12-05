@@ -47,13 +47,11 @@ envoy_gateway:
     gateway:
       create: true
       name: authguard
-      # A single listener keeps Hosted Login and the relying application on the
-      # same browser origin. E2E may override this to 8082 for port-forwarding.
-      listenerPort: 80
+      # HTTP redirects only; application routes attach exclusively to HTTPS.
+      httpPort: 80
       tls:
-        enabled: false
-        port: 8443
-        certificateSecretName: ""
+        port: 443
+        certificateSecretName: authguard-gateway-tls
       className: authguard
       # Optional stable name for the Envoy data-plane Deployment/Service.
       # This avoids Envoy Gateway's namespace/gateway-derived long name.
@@ -97,9 +95,35 @@ envoy_gateway:
       namespaces:
         from: Same
 
+# Optional platform controller bootstrap; leave disabled when one is already installed.
+# Install this component before enabling certs certificate resources.
+certmanager:
+  enabled: false
+  nameOverride: cert-manager
+  crds:
+    enabled: true
+    keep: true
+
+# cert-manager is a platform controller. Enable issuance to manage this release's
+# TLS identities; reuse an enterprise Issuer or explicitly bootstrap a private CA.
+certs:
+  enabled: false
+  createIssuer: false
+  issuerRef:
+    name: authguard-ca
+    kind: Issuer
+    group: cert-manager.io
+  # Overrides for built-ins (gateway/authn/authz/web), plus arbitrary business certificates.
+  certificates: {}
+
 # AuthN and AuthZ deployment knobs share one product root. Runtime settings
 # remain in the single authguard-config payload below.
 authguard:
+  tls:
+    caCertificateRefs:
+      - group: ""
+        kind: Secret
+        name: authguard-ca
   # Process-level diagnostics shared by AuthN and AuthZ. These endpoints are
   # internal and never routed through the public Gateway.
   mgmt:
@@ -114,6 +138,8 @@ authguard:
 
   # AuthN owns provider callbacks, normalization, token issuance, and account linking.
   authn:
+    tls:
+      certificateSecretName: authguard-authn-tls
     enabled: true
     replicaCount: 2
     # Trusted relying applications rendered into the default authguard.yaml.
@@ -148,6 +174,8 @@ authguard:
   # Static React Dashboard. The public Gateway still routes authentication
   # proofs to AuthN and product API calls to AuthZ; this container serves assets only.
   web:
+    tls:
+      certificateSecretName: authguard-web-tls
     enabled: true
     replicaCount: 2
     imagePullSecrets: []
@@ -188,6 +216,8 @@ authguard:
   # injection mechanism selected by the top-level `secrets` block.
   # ───────────────────────────────────────────────────────────────────
   authz:
+    tls:
+      certificateSecretName: authguard-authz-tls
     # Disable for authentication-only 2C applications that do not need
     # resource-level authorization; also set envoy_gateway.ext_authz.enabled=false.
     enabled: true
@@ -257,6 +287,9 @@ authguard:
       host: 0.0.0.0
       port: {{ .Values.authguard.authz.service.grpcPort }}
       scope_port: {{ .Values.authguard.authz.service.scopeGrpcPort }}
+      tls:
+        certificate_file: /etc/authguard/tls/tls.crt
+        private_key_file: /etc/authguard/tls/tls.key
       shutdown_timeout: 15s
       request:
         max_message_bytes: 1048576

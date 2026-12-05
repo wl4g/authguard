@@ -1,6 +1,11 @@
 server:
   port: ${PORT:8080}
   shutdown: graceful
+  ssl:
+    enabled: true
+    certificate: ${TLS_CERTIFICATE_FILE}
+    certificate-private-key: ${TLS_PRIVATE_KEY_FILE}
+    enabled-protocols: TLSv1.2,TLSv1.3
 spring:
   profiles:
     default: jdbc

@@ -86,6 +86,7 @@ spec:
             httpGet:
               path: {{ .Values.authguard.mgmt.livenessPath }}
               port: mgmt
+              scheme: HTTPS
             periodSeconds: 10
             timeoutSeconds: 2
             failureThreshold: 3
@@ -93,6 +94,7 @@ spec:
             httpGet:
               path: {{ .Values.authguard.mgmt.readinessPath }}
               port: mgmt
+              scheme: HTTPS
             periodSeconds: 5
             timeoutSeconds: 2
             failureThreshold: 3
@@ -100,12 +102,16 @@ spec:
             httpGet:
               path: {{ .Values.authguard.mgmt.livenessPath }}
               port: mgmt
+              scheme: HTTPS
             periodSeconds: 2
             failureThreshold: 30
           {{- end }}
           resources:
             {{- toYaml .Values.authguard.authz.resources | nindent 12 }}
           volumeMounts:
+            - name: tls
+              mountPath: /etc/authguard/tls
+              readOnly: true
             - name: config
               mountPath: /etc/authguard
               readOnly: true
@@ -117,6 +123,9 @@ spec:
             - name: tmp
               mountPath: /tmp
       volumes:
+        - name: tls
+          secret:
+            secretName: {{ required "authguard.authz.tls.certificateSecretName is required" .Values.authguard.authz.tls.certificateSecretName }}
         - name: config
           configMap:
             name: {{ include "authguard.fullname" . }}-config

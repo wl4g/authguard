@@ -23,7 +23,11 @@ type NotificationClient struct {
 }
 
 func NewNotificationClient() (*NotificationClient, error) {
-	client, err := authn.AuthguardAuthnClient.ForWorkloadIdentity()
+	entry, err := authn.NewAuthguardAuthnClientFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	client, err := entry.ForWorkloadIdentity()
 	if err != nil {
 		return nil, err
 	}

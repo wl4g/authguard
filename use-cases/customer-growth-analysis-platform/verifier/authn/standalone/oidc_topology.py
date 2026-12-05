@@ -135,7 +135,7 @@ class OidcTopology:
         if size > 20 * 1024 * 1024:
             self.command(("cargo", "clean"))
         self.command(
-            ("cargo", "build", "-p", "authguard-cmd"),
+            ("cargo", "build", "-p", "authguard-cmd", "--features", "web3"),
             environment={"CARGO_BUILD_JOBS": "2"},
         )
         manifest = self.root / "src/sdk/rust/Cargo.toml"
@@ -164,7 +164,7 @@ class OidcTopology:
             self.command(("cargo", "clean", "--manifest-path", manifest))
             if not (self.root / "target/debug/authguard").is_file():
                 self.command(
-                    ("cargo", "build", "-p", "authguard-cmd"),
+                    ("cargo", "build", "-p", "authguard-cmd", "--features", "web3"),
                     environment={"CARGO_BUILD_JOBS": "2"},
                 )
         artifacts = self.command(
@@ -364,9 +364,12 @@ class OidcTopology:
         raise RuntimeError("AuthZ did not become ready")
 
     def tls(self, stack):
-        material = E2ETls(self.directory, ["localhost"])
+        material = E2ETls(self.directory, ["localhost", "authn", "authz", "web"])
         self.ca = material.ca_file
         server = ThreadingHTTPServer(("0.0.0.0", 0), WebHandler)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(material.certificate_file, material.private_key_file)
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
         self.web_port = server.server_port
         self.edge_port = self.edge_ports[self.backend]
         server.case = self
@@ -497,7 +500,7 @@ class OidcTopology:
         )
         self.idp_origin = f"http://localhost:{port}"
         opener = request.build_opener(request.ProxyHandler({}))
-        deadline = time.monotonic() + 240
+        deadline = time.monotonic() + min(self.context.timeout_seconds, 600)
         while time.monotonic() < deadline:
             try:
                 with opener.open(
@@ -594,7 +597,13 @@ class OidcTopology:
         self.pdp_port = self.free_port()
         self.admin_token = secrets.token_urlsafe(32)
         config["server"].update(
-            host="0.0.0.0", port=self.free_port(), scope_port=self.free_port()
+            host="0.0.0.0",
+            port=self.free_port(),
+            scope_port=self.free_port(),
+            tls={
+                "certificate_file": str(self.directory / "server.pem"),
+                "private_key_file": str(self.directory / "tls.key"),
+            },
         )
         config["authz"]["api"].update(
             host="0.0.0.0", port=self.pdp_port, token=self.admin_token
@@ -917,11 +926,12 @@ class OidcTopology:
         )
         jwt = manager["http_filters"][0]["typed_config"]["providers"]["authguard_authn"]
         jwt["issuer"] = self.origin
-        jwt["remote_jwks"]["http_uri"]["uri"] = "http://authn/auth/oidc/jwks"
+        jwt["remote_jwks"]["http_uri"]["uri"] = "https://authn/auth/oidc/jwks"
         edge = self.directory / "edge"
         edge.mkdir(exist_ok=True)
         shutil.copy2(self.directory / "server.pem", edge / "server.pem")
         shutil.copy2(self.directory / "tls.key", edge / "tls.key")
+        shutil.copy2(self.ca, edge / "ca.crt")
         self.access_log = edge / "envoy-access.jsonl"
         manager["access_log"] = [
             {
@@ -955,6 +965,9 @@ class OidcTopology:
             address = cluster["load_assignment"]["endpoints"][0]["lb_endpoints"][0][
                 "endpoint"
             ]["address"]["socket_address"]
+            cluster["transport_socket"]["typed_config"]["common_tls_context"][
+                "validation_context"
+            ]["trusted_ca"]["filename"] = "/work/ca.crt"
             address.update(address=gateway, port_value=ports[cluster["name"]])
         (edge / "envoy.yaml").write_text(yaml.safe_dump(config))
         name = "authguard-oidc-envoy-" + secrets.token_hex(6)

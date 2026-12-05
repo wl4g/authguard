@@ -86,6 +86,46 @@ alone does not create a policy or prove that requests are protected. Never attac
 Dashboard catch-all to a business service domain. Resolve Applications from the
 Gateway-preserved `Host`, never query parameters or `X-Forwarded-Host`.
 
+### TLS transport
+
+Both transport legs require TLS: clients to Gateway, and Gateway to AuthN, AuthZ
+(including gRPC ext_authz), Web and every business backend. The managed Gateway
+forwards application requests only on HTTPS; its HTTP listener only returns 308 redirects. Provision `envoy_gateway.ext_authz.gateway.tls.certificateSecretName`
+in the Gateway namespace with the public hostname certificate. Bind every application
+HTTPRoute to `parentRefs.sectionName: https`; the shared redirect route binds only to `http`,
+preserves Host/path/query and redirects to the configured HTTPS port. Existing Gateways must
+provide the same listener names and redirect-only HTTP routing; there is no plaintext fallback.
+
+Mount each backend identity through `authguard.<component>.tls.certificateSecretName`.
+Its SANs must include its Service DNS (`<service>.<namespace>.svc`). Configure the common
+issuer CA through `authguard.tls.caCertificateRefs`; Envoy Gateway accepts cert-manager Secrets
+directly, so no extra CA-copying Job or trust-controller is required. The Chart renders
+BackendTLSPolicy for each Authguard Service. Business charts must similarly configure
+native HTTPS listeners, mounts and BackendTLSPolicy on their own Services. An existing
+Gateway needs the same HTTPS and backend trust settings. Do not use verification bypasses
+or client certificates: this contract requires ordinary server-authenticated TLS, not mTLS.
+
+For opaque scopes, set `AUTHGUARD_GRPC_TLS=true` and mount the CA specified by
+`AUTHGUARD_GRPC_TLS_CA_FILE` in all business Pods. Authguard product listeners read
+`server.tls.certificate_file` and `server.tls.private_key_file`; missing or invalid identities
+fail startup. Internal health/metrics also use TLS on the separate, unrouted management listener.
+Keep `certmanager.enabled=false` when the platform controller exists. The optional vendored
+controller is for platform bootstrap; wait for its webhook before issuing project certificates.
+`certs.enabled=true` issues the Gateway and
+enabled Authguard component certificates; add business identities under
+`certs.certificates` using `serviceName` (automatic Service DNS SANs), or explicit
+`dnsNames`. `secretName` defaults to `<entry-name>-tls`; `issuerRef` may be overridden.
+Reuse the enterprise `certs.issuerRef`; only set `createIssuer=true` when explicitly
+creating a namespaced private CA is intended. One common CA may sign all server identities,
+but use independent keys per service. AuthZ API/gRPC/management ports share one identity.
+Ensure the Gateway certificate covers every business HTTPRoute hostname as well as Authguard
+hosts; add actual extra domains to `certs.certificates.gateway.dnsNames`. Clients must
+trust the root CA. Pure callers need no TLS client certificates; replicas share a service identity. Roll workloads after Secret renewal to load file-based identities;
+CA rollover needs overlapping trust. Neither a Certificate nor cert-manager restarts applications.
+
+Validate successful TLS requests and rejected plaintext, wrong CA/SAN and upstream trust
+failures through runner scenario 05 as well as the existing authentication/business scenarios.
+
 ## 4. Optional Hosted Login theme
 
 When requested, merge `theme.files: files/authguard-theme/*` into the existing top-level
@@ -145,9 +185,11 @@ SDK configuration belongs to `sdk.authn.*`: use the shared `AUTHGUARD__` prefix,
 double underscores between levels, and single underscores within leaf names.
 Inject `AUTHGUARD__SDK__AUTHN__TOKEN_ENDPOINT`, `AUTHGUARD__SDK__AUTHN__CLIENT_ID`,
 `AUTHGUARD__SDK__AUTHN__PRIVATE_KEY_FILE`, `AUTHGUARD__SDK__AUTHN__KEY_ID`, optional `AUTHGUARD__SDK__AUTHN__SCOPE`/`AUTHGUARD__SDK__AUTHN__TLS_CA_FILE`
-into each business Pod. `AuthguardAuthnClient` is a static factory, never instantiated.
-Call `forWorkloadIdentity()` (`for_workload_identity()` in Rust/Python,
-`AuthguardAuthnClient.ForWorkloadIdentity()` in Go) once per identity, and reuse the returned
+into each business Pod. Create the total authentication entry with
+`AuthguardAuthnClient.fromEnv()` (`from_env()` in Rust/Python,
+`NewAuthguardAuthnClientFromEnv()` in Go), then call its instance `forWorkloadIdentity()`
+(`for_workload_identity()` in Rust/Python, `ForWorkloadIdentity()` in Go). Repeated
+default calls reuse the configured feature and its cache. Reuse the returned
 `WorkloadIdentityClient` feature from `authn/workloadidentity/`; related options, builders and
 errors use the `WorkloadIdentity` prefix. Rust/Go/Java/Python (Java serves JDBC and JPA)
 refresh and cache in memory with single-flight.

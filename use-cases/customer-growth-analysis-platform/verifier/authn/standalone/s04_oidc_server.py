@@ -88,7 +88,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                             "Real LDAP verification, shared TOTP and cross-authority replay rejection",
                             self.verify_totp,
                         ),
-                        ("Four SDKs, five example clients and verified TLS", self.sdks),
+                        ("Four SDK entries, reusable workload features and verified TLS", self.sdks),
                         (
                             "Real policy API, all table UUID v7 types and references",
                             self.uuid_storage,
@@ -117,6 +117,18 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
 
     def uuid_storage(self):
         headers = {"Authorization": "Bearer " + self.admin_token}
+
+        output = self.command(
+            (
+                self.root / "target/debug/authguard",
+                "--config",
+                self.config_path,
+                "console",
+                "policy",
+                "get",
+            )
+        )
+        assert '"actions"' in output, "console must use the verified HTTPS API"
 
         def create(path, body):
             revision = self.http("/auth/management/api/v1/policy", headers=headers)[1][
@@ -804,7 +816,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
             self.commands.append(result)
             assert not result.passed and self.token_requests == before
         self.details.append(
-            "All SDK factories loaded sdk.authn.* via AUTHGUARD__SDK__AUTHN__*: endpoint, client ID, scope, verified CA, private signing key and key ID; missing signing configuration failed before any token request. All five example stacks retained cache/invalidation behavior."
+            "All SDK total entries loaded sdk.authn.* via fromEnv (language equivalents), then reused their workload features: endpoint, client ID, scope, verified CA, private signing key and key ID; missing signing configuration failed before any token request. All five example stacks retained cache/invalidation behavior."
         )
 
     def browser(self):

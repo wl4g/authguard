@@ -3,6 +3,7 @@
 use anyhow::Context as _;
 use authguard_common::apm::{init_telemetry, AuthnMetrics, TelemetryConfig};
 use authguard_common::config::AppConfig;
+use authguard_common::utils::tls::TlsServer;
 
 use crate::handler::standalone::oidc::OidcIssuer;
 use crate::provider::password::totp::TotpService;
@@ -26,6 +27,7 @@ impl AuthnServer {
     ///
     /// Returns an error for invalid configuration, telemetry, storage, or listener startup.
     pub async fn run() -> anyhow::Result<()> {
+        TlsServer::init_crypto();
         let config = AppConfig::get();
         let bind = config.authn_api_addr();
         let telemetry = init_telemetry(&TelemetryConfig::from_settings(
@@ -56,22 +58,24 @@ impl AuthnServer {
             tracing::info!(server.address = %management_address, "AuthGuard AuthN management endpoints listening");
             tokio::try_join!(
                 async {
-                    axum::serve(listener, app)
-                        .with_graceful_shutdown(Self::shutdown_signal())
+                    TlsServer::serve(listener, app, &config.server.tls, Self::shutdown_signal())
                         .await
                         .context("serve AuthN API")
                 },
                 async {
-                    axum::serve(management_listener, management)
-                        .with_graceful_shutdown(Self::shutdown_signal())
-                        .await
-                        .context("serve AuthN management endpoints")
+                    TlsServer::serve(
+                        management_listener,
+                        management,
+                        &config.server.tls,
+                        Self::shutdown_signal(),
+                    )
+                    .await
+                    .context("serve AuthN management endpoints")
                 }
             )
             .map(|_| ())
         } else {
-            axum::serve(listener, app)
-                .with_graceful_shutdown(Self::shutdown_signal())
+            TlsServer::serve(listener, app, &config.server.tls, Self::shutdown_signal())
                 .await
                 .context("serve AuthN API")
         };

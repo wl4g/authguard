@@ -1,0 +1,23 @@
+{{- $root := . -}}
+{{- range $component := list "authn" "authz" "web" }}
+{{- if (index $root.Values.authguard $component).enabled }}
+{{- $name := include "authguard.fullname" $root -}}
+{{- if ne $component "authz" }}{{- $name = printf "%s-%s" $name $component -}}{{- end }}
+---
+apiVersion: gateway.networking.k8s.io/v1alpha3
+kind: BackendTLSPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "authguard.labels" $root | nindent 4 }}
+spec:
+  targetRefs:
+    - group: ""
+      kind: Service
+      name: {{ $name }}
+  validation:
+    hostname: {{ printf "%s.%s.svc" $name $root.Release.Namespace | quote }}
+    caCertificateRefs:
+      {{- toYaml (required "authguard.tls.caCertificateRefs is required" $root.Values.authguard.tls.caCertificateRefs) | nindent 6 }}
+{{- end }}
+{{- end }}

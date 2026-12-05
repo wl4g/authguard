@@ -51,7 +51,7 @@ impl Fixture {
         let mut authn = AuthnProperties { ldap: config.clone(), ..AuthnProperties::default() };
         authn.account_linking.authoritative_providers.insert(config.provider_id.clone());
         authn.token.private_key = include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
-            "/../../use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/config/jwt-keys/resign-jwt-key.pem")).into();
+            "/../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/jwt-keys/resign-jwt-key.pem")).into();
         let principals =
             Arc::new(PrincipalProvider::new(authn.account_linking.clone(), repository.clone()));
         (

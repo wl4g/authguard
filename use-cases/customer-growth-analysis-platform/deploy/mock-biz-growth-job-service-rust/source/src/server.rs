@@ -35,6 +35,13 @@ pub async fn run() -> anyhow::Result<()> {
         CustomerGrowthAnalysisJob::new(NotificationClient::from_env()?),
     );
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", properties.port)).await?;
-    axum::serve(listener, app).await?;
+    let tls = authguard_common::config::TlsProperties {
+        certificate_file: std::env::var("TLS_CERTIFICATE_FILE")?,
+        private_key_file: std::env::var("TLS_PRIVATE_KEY_FILE")?,
+    };
+    authguard_common::utils::tls::TlsServer::serve(listener, app, &tls, async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await?;
     Ok(())
 }

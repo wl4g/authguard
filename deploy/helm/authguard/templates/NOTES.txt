@@ -4,11 +4,12 @@ Authguard is installed as the external authorization backend for Gateway
 {{ $ext.gateway.name }}.
 
 The generated SecurityPolicy sends checks to:
-  grpc://{{ include "authguard.fullname" . }}:{{ .Values.authguard.authz.service.grpcPort }}/envoy.service.auth.v3.Authorization/Check
+  grpcs://{{ include "authguard.fullname" . }}:{{ .Values.authguard.authz.service.grpcPort }}/envoy.service.auth.v3.Authorization/Check
 
 Protected workloads resolve x-authguard-scope-token with:
   AUTHGUARD_GRPC_TARGET={{ include "authguard.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.authguard.authz.service.scopeGrpcPort }}
-  AUTHGUARD_GRPC_TLS=false
+  AUTHGUARD_GRPC_TLS=true
+  AUTHGUARD_GRPC_TLS_CA_FILE=<mounted backend CA PEM file>
 
 AuthGuard product APIs are available on Service port {{ .Values.authguard.authz.service.apiPort }}.
 Process management endpoints (health, metrics, and profiling) are internal on

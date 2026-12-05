@@ -9,8 +9,8 @@ use gamlastan::profiles::sso::idp::create_signed_response;
 use gamlastan::profiles::sso::web_browser::{ResponseOptions, ResponseTimes};
 use std::fmt::Write as _;
 
-const KEY: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/config/jwt-keys/realm-signing-key.pem"));
-const OTHER_KEY: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/config/jwt-keys/resign-jwt-key.pem"));
+const KEY: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/jwt-keys/realm-signing-key.pem"));
+const OTHER_KEY: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/jwt-keys/resign-jwt-key.pem"));
 const IDP: &str = "https://idp.example/realm";
 const SP: &str = "urn:authguard:test:sp";
 const ACS: &str = "https://login.example/auth/federation/saml/corporate/callback";

@@ -840,7 +840,9 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
             self.authguard_authz_service, self.management_port
         ) as port:
             with request.urlopen(
-                f"http://127.0.0.1:{port}/metrics", timeout=15
+                f"https://127.0.0.1:{port}/metrics",
+                timeout=15,
+                context=self.tls_context(),
             ) as response:
                 metrics = response.read().decode()
         total = 0
@@ -896,7 +898,9 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
             self.authguard_authz_service, self.management_port
         ) as port:
             with request.urlopen(
-                f"http://127.0.0.1:{port}/metrics", timeout=15
+                f"https://127.0.0.1:{port}/metrics",
+                timeout=15,
+                context=self.tls_context(),
             ) as response:
                 metrics = response.read().decode()
         reasons: dict[str, int] = {}

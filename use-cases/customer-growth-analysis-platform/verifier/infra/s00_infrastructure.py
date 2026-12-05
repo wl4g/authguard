@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import yaml
+import ssl
 import time
 import re
 import os
@@ -20,6 +21,7 @@ from contextlib import contextmanager
 from util.images import E2EImagesDefinitions
 from util.constant import E2EOtherDefinitions
 from util.tls import E2ETls
+from util.certificates import E2ECertificates
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from verifier.context import VerificationContext, VerificationResult, BaseVerifier
@@ -63,13 +65,39 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 )
             return self.context.state["platform_tls"]
 
+        def backend_tls(self, service):
+            identities = self.context.state.setdefault("backend_tls", {})
+            if service not in identities:
+                issuer = self._transport_tls()
+                identities[service] = E2ETls(
+                    issuer.ca_file.parent / service,
+                    ["localhost", service],
+                    issuer=issuer,
+                )
+            return identities[service]
+
+        def tls_service(self, service, port):
+            return (
+                service
+                in {
+                    self.authguard_authn_service,
+                    self.authguard_authz_service,
+                    self.authguard_web_service,
+                    "notification",
+                    *self.workload_images,
+                }
+                and port in {8080, 8081, 8082, 9090, self.management_port}
+            ) or port == 8082
+
         @property
         def tls_ca_file(self):
-            return self._transport_tls().ca_file
+            return (
+                self.context.state.get("tls_ca_file") or self._transport_tls().ca_file
+            )
 
         @property
         def tls_spki(self):
-            return self._transport_tls().spki
+            return self.context.state.get("tls_spki") or self._transport_tls().spki
 
         def workload_credentials(self):
             if "workload_keys" not in self.context.state:
@@ -138,6 +166,10 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             }
             path = E2EOtherDefinitions.AUTHGUARD_CONFIG_DIR / "authguard.yaml"
             config = yaml.safe_load(Template(path.read_text()).safe_substitute(values))
+            config["server"]["tls"] = {
+                "certificate_file": "/etc/authguard/tls/tls.crt",
+                "private_key_file": "/etc/authguard/tls/tls.key",
+            }
             clients = config["authn"]["oidc"]["clients"]
             for component, identity in self.workload_credentials().items():
                 clients[identity["clientId"]] = {
@@ -208,6 +240,10 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                     "--build-arg",
                     "no_proxy=mirrors.aliyun.com,mirrors.cloud.aliyuncs.com,goproxy.cn",
                 )
+            build_args += (
+                "--build-arg",
+                "CARGO_BUILD_JOBS=" + os.getenv("CARGO_BUILD_JOBS", "2"),
+            )
             use_prebuilt_images = os.getenv(
                 "AUTHGUARD_E2E_USE_PREBUILT_IMAGES", "false"
             ).lower() in {"1", "true", "yes"}
@@ -364,7 +400,12 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             self.post_renderer = self.support_chart / "post_renderer.py"
             self._image_loader: E2EKubernetesDeployer._LocalImageLoader | None = None
             self.deploy_dir = E2EOtherDefinitions.DEPLOY_DIR
-            self.releases = (self.authguard_release, self.support_release)
+            self.cert_manager_release = self.namespace + "-cert-manager"
+            self.releases = (
+                self.authguard_release,
+                self.support_release,
+                self.cert_manager_release,
+            )
 
         def verify_prerequisites(self) -> None:
             super().verify_prerequisites()
@@ -427,8 +468,9 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             self._import_image(self.image_references["authguard"])
             self._import_image(self.image_references["web"])
             self._import_image(self.images.redis)
-            self._install_gateway_tls_secret()
+            E2ECertificates.install(self)
             self._install_authguard()
+            E2ECertificates.load_trust(self)
             self._install_business_services()
             self._wait_for_resources()
 
@@ -481,6 +523,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             values["authguard"][
                 "grpcTarget"
             ] = f"{self.authguard_release}.{self.namespace}.svc.cluster.local:8081"
+            values["authguard"]["grpcTLS"] = True
             values["gateway"]["name"] = self.gateway_name
             values["mockSources"]["enabled"] = True
             values["mockBusiness"]["enabled"] = business_enabled
@@ -563,30 +606,6 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                     file.flush()
                     self.kubectl("apply", "-f", file.name)
 
-        def _install_gateway_tls_secret(self):
-            material = self._transport_tls()
-            resource = {
-                "apiVersion": "v1",
-                "kind": "Secret",
-                "metadata": {
-                    "name": "authguard-e2e-gateway-tls",
-                    "namespace": self.namespace,
-                },
-                "type": "kubernetes.io/tls",
-                "data": {
-                    "tls.crt": base64.b64encode(
-                        material.certificate_file.read_bytes()
-                    ).decode(),
-                    "tls.key": base64.b64encode(
-                        material.private_key_file.read_bytes()
-                    ).decode(),
-                },
-            }
-            with tempfile.NamedTemporaryFile(mode="w", suffix=".json") as file:
-                json.dump(resource, file)
-                file.flush()
-                self.kubectl("apply", "-f", file.name)
-
         def _install_authguard(self) -> None:
             authguard_values = self._authguard_values()
             authguard_values["enabled"] = True
@@ -619,6 +638,37 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             postgres = values["postgresql"]
             pg_image = values["authguard-middleware"]["postgresql"]["image"]
             return {
+                "certs": {
+                    "enabled": True,
+                    "createIssuer": True,
+                    "issuerRef": {
+                        "name": "authguard-ca",
+                        "kind": "Issuer",
+                        "group": "cert-manager.io",
+                    },
+                    "certificates": {
+                        "gateway": {
+                            "dnsNames": [
+                                "localhost",
+                                "customer-growth.local",
+                                "customer-growth-default.local",
+                                "*.customer-growth.local",
+                            ],
+                            "ipAddresses": ["127.0.0.1"],
+                        },
+                        **{
+                            name: {"ipAddresses": ["127.0.0.1"]}
+                            for name in ("authn", "authz", "web")
+                        },
+                        **{
+                            name: {
+                                "serviceName": name,
+                                "ipAddresses": ["127.0.0.1"],
+                            }
+                            for name in (*self.workload_images, "notification")
+                        },
+                    },
+                },
                 "theme": {"files": "files/authguard-theme/*"},
                 "envoy_gateway": {
                     "enabled": True,
@@ -647,11 +697,10 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                             "create": True,
                             "className": self.gateway_class_name,
                             "name": self.gateway_name,
-                            "listenerPort": 8080,
+                            "httpPort": 8080,
                             "tls": {
-                                "enabled": True,
                                 "port": 8082,
-                                "certificateSecretName": "authguard-e2e-gateway-tls",
+                                "certificateSecretName": "authguard-gateway-tls",
                             },
                             "envoyDeploymentName": self.envoy_proxy_deployment,
                             "controllerName": self.gateway_controller_name,
@@ -1015,9 +1064,12 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                     "COMPOSE_PROFILES": "postgresql,redis,jaeger,envoy",
                     "AUTHGUARD_ENV_FILE": str(self.runtime_dir / "authguard.env"),
                     "AUTHGUARD_CONFIG_FILE": str(self.runtime_dir / "authguard.yaml"),
+                    "AUTHGUARD_TLS_DIR": str(self.runtime_dir / "tls"),
                     "AUTHGUARD_ENVOY_CONFIG_FILE": str(self.runtime_dir / "envoy.yaml"),
                     "AUTHGUARD_GATEWAY_BIND": "127.0.0.1:",
                     "AUTHGUARD_GATEWAY_PORT": "8082",
+                    "AUTHGUARD_GATEWAY_HTTP_BIND": "127.0.0.1:",
+                    "AUTHGUARD_GATEWAY_HTTP_PORT": "8080",
                     "AUTHGUARD__STORAGE__POSTGRES__PASSWORD": "e2e-authguard-postgres-password",
                     "AUTHGUARD__CACHE__REDIS__PASSWORD": "e2e-authguard-redis-password",
                 }
@@ -1066,12 +1118,16 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 "anvil",
                 "solana",
             )
-            self._compose("up", "-d", *support_services)
+            self._compose(
+                "up", "-d", "--no-build", "--pull", "never", *support_services
+            )
             self._wait_for_support_services()
             (self.runtime_dir / "authguard.yaml").write_text(
                 self._authguard_runtime_config() + "\n", encoding="utf-8"
             )
-            self._compose("up", "-d", "--remove-orphans")
+            self._compose(
+                "up", "-d", "--no-build", "--pull", "never", "--remove-orphans"
+            )
             self._wait_for_runtime_services()
 
         @contextmanager
@@ -1189,8 +1245,30 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 ("tls.crt", material.certificate_file),
                 ("tls.key", material.private_key_file),
                 ("ca.pem", material.ca_file),
+                ("ca.crt", material.ca_file),
             ):
                 (self.runtime_dir / name).write_bytes(source.read_bytes())
+            tls_dir = self.runtime_dir / "tls"
+            tls_dir.mkdir(exist_ok=True)
+            for service in (
+                "gateway",
+                "authn",
+                "authz",
+                "web",
+                "notification",
+                *self.workload_images,
+            ):
+                identity = (
+                    material if service == "gateway" else self.backend_tls(service)
+                )
+                directory = tls_dir / service
+                directory.mkdir(exist_ok=True)
+                for name, source in (
+                    ("tls.crt", identity.certificate_file),
+                    ("tls.key", identity.private_key_file),
+                    ("ca.crt", identity.ca_file),
+                ):
+                    (directory / name).write_bytes(source.read_bytes())
             for component, identity in self.workload_credentials().items():
                 (self.runtime_dir / (component + "-workload.pem")).write_bytes(
                     identity["keyFile"].read_bytes()
@@ -1628,6 +1706,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             f"{self.solana_service}-",
             f"{self.redis_service}-",
             "notification-",
+            self.cert_manager_release + "-",
             *[
                 f"{self.workload_service(component)}-"
                 for component in self.workload_images

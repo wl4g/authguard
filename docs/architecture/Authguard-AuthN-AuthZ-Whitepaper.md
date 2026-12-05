@@ -202,7 +202,7 @@ OIDC browser login MUST use trusted issuer discovery, Authorization Code + PKCE,
 
 An OAuth2-like adapter MUST validate tokens and stable identity APIs according to its actual protocol. GitHub `/user` is not OIDC UserInfo, and an access token alone is not a verified user identity. Configuration MAY express bounded GET/POST, credential-placement, JSON-path, and identity-API differences. Proprietary DSP signatures or token translation that cannot be configured belong in a Provider SPI. An adapter MUST NOT change RoleBindings or issue a parallel Principal token.
 
-The built-in WeCom adapter uses the corporate web authorization code, `agentid`, GET `/cgi-bin/gettoken` (`corpid`/`corpsecret`), and code-bound GET `/cgi-bin/auth/getuserinfo`. Nonzero `errcode` and missing stable identity fail closed. Configure its bounded provider fields as in the [platform fixture](../../use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/config/authguard.yaml); it remains an upstream OAuth2-like client. Workload notification authorization is a separate PDP action/resource grant constrained to canonical WORKLOAD kind and OAuth scope, while user row access continues through URN-to-SQL scopes.
+The built-in WeCom adapter uses the corporate web authorization code, `agentid`, GET `/cgi-bin/gettoken` (`corpid`/`corpsecret`), and code-bound GET `/cgi-bin/auth/getuserinfo`. Nonzero `errcode` and missing stable identity fail closed. Configure its bounded provider fields as in the [platform fixture](../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/authguard.yaml); it remains an upstream OAuth2-like client. Workload notification authorization is a separate PDP action/resource grant constrained to canonical WORKLOAD kind and OAuth scope, while user row access continues through URN-to-SQL scopes.
 
 USER uses interactive login; WORKLOAD uses machine identity. An SA uses native client credentials or exchanges a DSP/approved federation token for canonical `WORKLOAD` identity before calling business APIs. It does not use browser SSO or standalone user-password/TOTP flows. User delegation must be explicit; USER and SA must not be merged into one Principal.
 
@@ -260,7 +260,7 @@ The supported profile is code/query, RS256, S256, static trusted clients, and `o
 
 Register each workload public key in `authn.oidc.clients.<id>.jwks.keys` (RS256 RSA, at least 2048 bits, distinct `kid`; at most eight public keys). The workload sends `grant_type=client_credentials`, `client_id`, `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer` and a signed `client_assertion` to `/auth/oidc/token`. Require `iss=sub=client_id`, audience exactly the token endpoint, `iat`, `exp` (at most 120s) and one-use `jti` in shared Redis. SDK assertions expire in 60s. Register both keys for overlap, roll the mounted PKCS#8 key/ID, then remove the old public key; existing access tokens remain bounded by expiry. Password secrets and LDAP password binds are not workload client authentication. LDAP/OIDC federation verifies user identity separately and establishes only the AS session. Every credential ceremony returns identity and the `authguard_sso` cookie, never a business access token; only the native token endpoint issues business tokens.
 
-The [four SDKs](../../src/sdk/README.md#workload-authentication) expose static `AuthguardAuthnClient.forWorkloadIdentity()` factories (language equivalents) and one reusable `WorkloadIdentityClient` per identity under `authn/workloadidentity/`; Java serves JDBC/JPA. `AUTHGUARD__SDK__AUTHN__*` maps `sdk.authn.*` (for example `TOKEN_ENDPOINT`, `CLIENT_ID`, `PRIVATE_KEY_FILE` / `KEY_ID`, `SCOPE`, `TLS_CA_FILE`; PKCS#8 private keys remain only in workload Pods). SDKs verify TLS, reread secret files at refresh, cache at most the configured 600s default, refresh `min(60s, TTL/10)` early and merge concurrent refreshes. Failed refreshes do not return old tokens; delayed 401s cannot invalidate a newer token, 403 does not trigger reauthentication, and business requests are never replayed automatically. Runner scenario 04 exercises the real AuthN/AuthZ, SQLite/PostgreSQL, TLS, SPA and SDK paths; it complements deployed Envoy/PDP scenarios 00/30/31 rather than replacing them.
+The [four SDKs](../../src/sdk/README.md#workload-authentication) create total authentication entries via `AuthguardAuthnClient.fromEnv()` (language equivalents), matching the AuthZ entry; instance `forWorkloadIdentity()` calls select one reusable `WorkloadIdentityClient` per identity under `authn/workloadidentity/`; Java serves JDBC/JPA. `AUTHGUARD__SDK__AUTHN__*` maps `sdk.authn.*` (for example `TOKEN_ENDPOINT`, `CLIENT_ID`, `PRIVATE_KEY_FILE` / `KEY_ID`, `SCOPE`, `TLS_CA_FILE`; PKCS#8 private keys remain only in workload Pods). SDKs verify TLS, reread secret files at refresh, cache at most the configured 600s default, refresh `min(60s, TTL/10)` early and merge concurrent refreshes. Failed refreshes do not return old tokens; delayed 401s cannot invalidate a newer token, 403 does not trigger reauthentication, and business requests are never replayed automatically. Runner scenario 04 exercises the real AuthN/AuthZ, SQLite/PostgreSQL, TLS, SPA and SDK paths; it complements deployed Envoy/PDP scenarios 00/30/31 rather than replacing them.
 
 #### 5.2 LDAP/AD user authentication
 
@@ -312,6 +312,24 @@ General-purpose deployments support Argon2id passwords, RFC 6238 TOTP, WebAuthn/
 Local and LDAP password proofs use one Principal-owned TOTP verifier before token issuance. `authn.totp` controls the RFC 6238 policy and its existing `credentialEncryptionKey` (Base64 32-byte AES-GCM key); it encrypts the seed with the credential UUID as AAD. Inject it through `AUTHGUARD__AUTHN__TOTP__CREDENTIAL_ENCRYPTION_KEY`; no separate MFA/key-file configuration exists. `POST /auth/totp/enroll/challenge` requires a USER AS session with local/LDAP password proof within five minutes and OTP when a factor exists. Submit `challengeId`/`code` to `/auth/totp/enroll/verify` for that same Principal; a successful proof returns 204 and consumes the counter. Upstream SSO cannot substitute for password step-up, and removal/recovery APIs are outside this change.
 
 OAuth state, MFA enrollment, WebAuthn ceremonies, and SIWX nonces MUST have short TTLs, atomic one-time consumption, and protocol/domain binding. EOA, Solana, and Bitcoin proofs verify locally. Only ERC-1271/6492 contract verification needs configured trusted RPC. Clients cannot supply RPC endpoints or assert `signatureValid`. Cargo's `web3` feature controls wallet dependencies. Reown/WalletConnect remains browser discovery/signing transport.
+
+Gateway forwards application traffic only on HTTPS; HTTP receives a 308 redirect with
+Host/path/query preserved. All application HTTPRoutes attach to the HTTPS listener. AuthN HTTPS, AuthZ HTTPS/gRPC (including
+ext_authz and scope resolution), Web, and business backends terminate TLS natively.
+BackendTLSPolicy validates each Service DNS SAN against its configured issuing CA;
+Compose uses equivalent Envoy UpstreamTlsContext validation. Product listeners load
+`server.tls.certificate_file` and `server.tls.private_key_file`. Client certificates are
+not required. Unrouted health/metrics also use TLS on dedicated internal management listeners.
+Scenario 05 verifies wrong CA/SAN and plaintext rejection, upstream failures and recovery.
+
+TLS issuance reuses the platform cert-manager controller. With `certs.enabled`, the
+Chart issues per-service identities and arbitrary business certificates through one configured
+Issuer/ClusterIssuer; `createIssuer` explicitly bootstraps an isolated private CA when needed.
+The analysis example uses one CA and ten leaves: Gateway, AuthN/AuthZ/Web, five business
+instances and notification. APIs/ports and replicas share their service identity. Pure callers
+need only CA trust; workload JWT assertion keys are separate. The CA signing key never mounts
+in business Pods. cert-manager renews the Secrets; roll file-loading workloads to load renewed
+identities and coordinate CA rollover with overlapping trust.
 
 ### 6. Corporate ceilings and departmental fine policy
 

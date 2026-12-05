@@ -8,6 +8,10 @@ import com.google.protobuf.StringValue;
 import io.grpc.CallOptions;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
+import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
+import io.grpc.netty.shaded.io.grpc.netty.GrpcSslContexts;
+import java.io.File;
+import javax.net.ssl.SSLException;
 import io.grpc.MethodDescriptor;
 import io.grpc.protobuf.ProtoUtils;
 import io.grpc.stub.ClientCalls;
@@ -71,6 +75,15 @@ public final class AuthguardAccess {
     public static GrpcScopeTokenClient fromEnvironment() {
       String target = requiredEnvironment(GRPC_TARGET_ENV);
       boolean tls = booleanEnvironment(GRPC_TLS_ENV, false);
+      String caFile = System.getenv("AUTHGUARD_GRPC_TLS_CA_FILE");
+      if (tls && caFile != null && !caFile.isBlank()) {
+        try {
+          return new GrpcScopeTokenClient(NettyChannelBuilder.forTarget(target)
+              .sslContext(GrpcSslContexts.forClient().trustManager(new File(caFile)).build()).build());
+        } catch (SSLException error) {
+          throw new IllegalStateException("invalid gRPC CA certificate", error);
+        }
+      }
       return new GrpcScopeTokenClient(target, tls);
     }
 

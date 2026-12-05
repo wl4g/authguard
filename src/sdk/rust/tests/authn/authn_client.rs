@@ -1,5 +1,6 @@
 use authguard_sdk_rust::sdk::authn::{
-    workloadidentity::WorkloadIdentityOptions, AuthguardAuthnClient,
+    workloadidentity::{WorkloadIdentityClient, WorkloadIdentityError, WorkloadIdentityOptions},
+    AuthguardAuthnClient,
 };
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
@@ -8,6 +9,15 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::time::Duration;
+
+fn workload_identity(
+    options: WorkloadIdentityOptions,
+) -> Result<Arc<WorkloadIdentityClient>, WorkloadIdentityError> {
+    let client = AuthguardAuthnClient::new(options)?;
+    let identity = client.for_workload_identity();
+    assert!(Arc::ptr_eq(&identity, &client.for_workload_identity()));
+    Ok(identity)
+}
 
 struct AuthguardFixture {
     endpoint: String,
@@ -111,9 +121,9 @@ fn rejects_insecure_or_ambiguous_configuration() {
             ..WorkloadIdentityOptions::default()
         };
         assert!(!format!("{options:?}").contains("secret@example"));
-        assert!(AuthguardAuthnClient::for_workload_identity_with(options).is_err());
+        assert!(workload_identity(options).is_err());
     }
-    assert!(AuthguardAuthnClient::for_workload_identity_with(WorkloadIdentityOptions::new(
+    assert!(workload_identity(WorkloadIdentityOptions::new(
         "https://login.example/auth/oidc/token".into(),
         "browser".into(),
         String::new(),
@@ -125,8 +135,7 @@ fn rejects_insecure_or_ambiguous_configuration() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn singleflight_encoding_and_conditional_invalidation() {
     let fixture = AuthguardFixture::new();
-    let client =
-        Arc::new(AuthguardAuthnClient::for_workload_identity_with(fixture.options()).unwrap());
+    let client = workload_identity(fixture.options()).unwrap();
     let mut tasks = Vec::new();
     for _ in 0..32 {
         let client = client.clone();
@@ -156,7 +165,7 @@ async fn failed_refresh_never_serves_stale_and_coalesces_failures() {
     let fixture = AuthguardFixture::new();
     let mut options = fixture.options();
     options.max_cache_ttl = Duration::from_millis(1000);
-    let client = AuthguardAuthnClient::for_workload_identity_with(options).unwrap();
+    let client = workload_identity(options).unwrap();
     client.get_access_token().await.unwrap();
     tokio::time::sleep(Duration::from_millis(1100)).await;
     *fixture.reply.lock().unwrap() = (
@@ -184,7 +193,7 @@ async fn rotating_file_is_read_on_refresh_and_missing_file_fails_closed() {
     std::fs::write(&file, key).unwrap();
     let mut options = fixture.options();
     options.private_key_file = file.clone();
-    let client = AuthguardAuthnClient::for_workload_identity_with(options).unwrap();
+    let client = workload_identity(options).unwrap();
     client.get_access_token().await.unwrap();
     std::fs::write(&file, "invalid private key").unwrap();
     client.invalidate_access_token(None).await;
@@ -210,33 +219,23 @@ async fn rejects_malformed_redirect_and_slow_responses() {
         r#"{"access_token":"x\nsecret","token_type":"Bearer","expires_in":600}"#,
     ] {
         fixture.reply.lock().unwrap().1 = body.into();
-        assert!(AuthguardAuthnClient::for_workload_identity_with(fixture.options())
-            .unwrap()
-            .get_access_token()
-            .await
-            .is_err());
+        assert!(workload_identity(fixture.options()).unwrap().get_access_token().await.is_err());
     }
     fixture.reply.lock().unwrap().0 = 302;
-    assert!(AuthguardAuthnClient::for_workload_identity_with(fixture.options())
-        .unwrap()
-        .get_access_token()
-        .await
-        .is_err());
+    assert!(workload_identity(fixture.options()).unwrap().get_access_token().await.is_err());
     fixture.reply.lock().unwrap().2 = Duration::from_millis(80);
     let mut options = fixture.options();
     options.timeout = Duration::from_millis(15);
-    assert!(AuthguardAuthnClient::for_workload_identity_with(options)
-        .unwrap()
-        .get_access_token()
-        .await
-        .is_err());
+    assert!(workload_identity(options).unwrap().get_access_token().await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "invoked by the platform E2E runner"]
 async fn test_authguard_authn_client_example() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(std::env::var("AUTHGUARD_E2E_SDK_EXAMPLE").as_deref(), Ok("true"));
-    let client = AuthguardAuthnClient::for_workload_identity()?;
+    let authn_client = AuthguardAuthnClient::from_env()?;
+    let client = authn_client.for_workload_identity();
+    assert!(Arc::ptr_eq(&client, &authn_client.for_workload_identity()));
     let first = client.get_access_token().await?;
     if first != client.get_access_token().await? {
         return Err("Authguard cache check failed".into());

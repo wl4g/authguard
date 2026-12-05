@@ -56,7 +56,7 @@ REQUIRED_PATHS = {
     ),
 }
 SUPPORT_PROJECTS = {
-    "mock-gateway-service",
+    "mock-biz-gateway-service",
     "anvil",
     "solana",
     "keycloak",
@@ -141,11 +141,11 @@ AUTHGUARD_REQUIRED_PATHS = (
     "src/authz/src/principal/scim/model.rs",
     "src/authz/src/principal/scim/scim.rs",
     "src/authz/tests/principal/scim/mod.rs",
-    "use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/helm/Chart.lock",
-    "use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/helm/charts/authguard-charts-0.1.0.tgz",
-    "use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/helm/templates/authguard-theme.yaml",
-    "use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/helm/files/authguard-theme/customer-growth.svg",
-    "use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/helm/files/authguard-theme/customer-growth.css",
+    "use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/helm/Chart.lock",
+    "use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/helm/charts/authguard-charts-0.1.0.tgz",
+    "use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/helm/templates/authguard-theme.yaml",
+    "use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/helm/files/authguard-theme/customer-growth.svg",
+    "use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/helm/files/authguard-theme/customer-growth.css",
     ".agents/skills/authguard-chart-integrator/SKILL.md",
     ".agents/skills/authguard-chart-integrator/agents/openai.yaml",
     ".agents/skills/authguard-chart-integrator/scripts/validate.py",
@@ -287,7 +287,7 @@ class E2ES01StructureVerifier(BaseVerifier):
         )
         if libraries != [expected]:
             errors.append(
-                "customer-growth-lib must be packaged only in mock-gateway-service/helm/charts"
+                "customer-growth-lib must be packaged only in mock-biz-gateway-service/helm/charts"
             )
         dependencies = {
             item.get("alias", item["name"]): item
@@ -334,7 +334,7 @@ class E2ES01StructureVerifier(BaseVerifier):
         source_chart = E2EOtherDefinitions.PROJECT_ROOT / "deploy/helm/authguard"
         archive = (
             E2EOtherDefinitions.USE_CASE_DIR
-            / "deploy/mock-gateway-service/helm/charts/authguard-charts-0.1.0.tgz"
+            / "deploy/mock-biz-gateway-service/helm/charts/authguard-charts-0.1.0.tgz"
         )
         source_files = (
             source_chart / "values.yaml",
@@ -497,9 +497,50 @@ class E2ES01StructureVerifier(BaseVerifier):
             )
 
     @staticmethod
+    def _verify_image_sources(errors: list[str]) -> None:
+        from unittest.mock import patch
+        from urllib import error
+
+        for environment, source in (
+            ({"IS_GFW": "true"}, "aliyun"),
+            ({"IS_GFW": "false"}, "global"),
+            ({"IN_GFW": "true"}, "aliyun"),
+            ({"NON_GFW": "true"}, "global"),
+            ({"E2E_IMAGE_NETWORK": "IN_GFW"}, "aliyun"),
+            ({"E2E_IMAGE_NETWORK": "NON_GFW"}, "global"),
+            ({"IS_GFW": "true", "AUTHGUARD_E2E_IMAGE_SOURCE": "global"}, "global"),
+        ):
+            images = E2EImagesDefinitions.references(environment)
+            if E2EImagesDefinitions.source(environment) != source:
+                errors.append(f"Incorrect image source for {environment}")
+            for component, reference in images.items():
+                mirrored = reference.startswith("registry.cn-shenzhen.aliyuncs.com/")
+                if mirrored != (source == "aliyun"):
+                    errors.append(f"Incorrect {source} image for {component}: {reference}")
+        for variable in ("IS_GFW", "AUTHGUARD_E2E_IMAGE_SOURCE", "E2E_IMAGE_NETWORK"):
+            try:
+                E2EImagesDefinitions.source({variable: "invalid"})
+            except ValueError:
+                pass
+            else:
+                errors.append(f"Invalid {variable} was accepted")
+        # Network fixtures test classification only; all runtime images remain real.
+        probe = E2EImagesDefinitions.detect_source.__wrapped__
+        for failure, source in (
+            (error.HTTPError("https://registry-1.docker.io/v2/", 401, "auth", None, None), "global"),
+            (error.HTTPError("https://registry-1.docker.io/v2/", 429, "limit", None, None), "global"),
+            (error.URLError("blocked"), "aliyun"),
+        ):
+            with patch("util.images.request.build_opener") as opener:
+                opener.return_value.open.side_effect = failure
+                if probe() != source:
+                    errors.append(f"Incorrect automatic image classification: {source}")
+
+    @staticmethod
     def _verify(_context: VerificationContext) -> VerificationResult:
         started = time.monotonic()
         errors: list[str] = []
+        E2ES01StructureVerifier._verify_image_sources(errors)
         authguard_project = E2EOtherDefinitions.PROJECT_ROOT
         keys = json.loads(
             (
@@ -599,6 +640,7 @@ class E2ES01StructureVerifier(BaseVerifier):
             "report.py",
             "constant.py",
             "tls.py",
+            "certificates.py",
         }
         for utility in (root / "util").glob("*.py"):
             if utility.name not in allowed_utilities:
@@ -640,9 +682,9 @@ class E2ES01StructureVerifier(BaseVerifier):
                     errors.append(
                         f"{directory}: verification code belongs in Python scenario verifiers, not source/{relative}"
                     )
-        if (E2EOtherDefinitions.DEPLOY_DIR / "mock-gateway-service/source").exists():
+        if (E2EOtherDefinitions.DEPLOY_DIR / "mock-biz-gateway-service/source").exists():
             errors.append(
-                "AuthGuard deployment configuration belongs in deploy/mock-gateway-service/config"
+                "AuthGuard deployment configuration belongs in deploy/mock-biz-gateway-service/config"
             )
         for path in (root / "verifier").rglob("s[0-9][0-9]_*.py"):
             parts = path.relative_to(root / "verifier").parts
@@ -856,7 +898,7 @@ class E2ES01StructureVerifier(BaseVerifier):
                 path.read_text(encoding="utf-8")
                 for path in (
                     E2EOtherDefinitions.USE_CASE_DIR
-                    / "deploy/mock-gateway-service/helm/values.yaml",
+                    / "deploy/mock-biz-gateway-service/helm/values.yaml",
                     E2EOtherDefinitions.USE_CASE_DIR
                     / "util/helm/templates/_helpers.tpl",
                     E2EOtherDefinitions.USE_CASE_DIR / "verifier/context.py",
@@ -1205,7 +1247,7 @@ class E2ES01StructureVerifier(BaseVerifier):
         ]:
             errors.append(f"obsolete theme image delivery remains in Helm: {present}")
         business_chart_root = (
-            E2EOtherDefinitions.USE_CASE_DIR / "deploy/mock-gateway-service/helm"
+            E2EOtherDefinitions.USE_CASE_DIR / "deploy/mock-biz-gateway-service/helm"
         )
         business_chart_source = "\n".join(
             (
@@ -1308,7 +1350,7 @@ class E2ES01StructureVerifier(BaseVerifier):
                 if not line or line.startswith("#") or "=" not in line:
                     continue
                 key, _value = line.split("=", 1)
-                if not key.startswith("AUTHGUARD__") and key != "COMPOSE_PROFILES":
+                if not key.startswith("AUTHGUARD__") and key not in {"COMPOSE_PROFILES", "AUTHGUARD_TLS_DIR"}:
                     errors.append(
                         "Docker .env exposes a non-reflected runtime key: " + key
                     )

@@ -6,6 +6,7 @@ pub mod jwt;
 pub mod policy_urn;
 pub mod protocol;
 pub mod sql;
+pub mod tls;
 
 pub use context::*;
 pub use http_matcher::{resolve_route, CompiledHttpRoute, HttpMappingError, ResolvedHttpRoute};

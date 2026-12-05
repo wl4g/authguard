@@ -69,7 +69,7 @@ services:
   web:
     image: ${AUTHGUARD_E2E_WEB_IMAGE:?use util/images.py}
     volumes:
-    - ../../use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/helm/files/authguard-theme:/usr/share/nginx/html/assets/themes/custom:ro
+    - ../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/helm/files/authguard-theme:/usr/share/nginx/html/assets/themes/custom:ro
     ports:
     - 127.0.0.1::8080
     platform: ${AUTHGUARD_E2E_PLATFORM:-linux/amd64}
@@ -88,7 +88,7 @@ services:
       POSTGRESQL_DATABASE: e2e_authguard_customer_growth
     volumes:
     - ${AUTHGUARD_E2E_RUNTIME_DIR}/postgres-init.sh:/docker-entrypoint-initdb.d/10-e2e-authguard-init.sh:ro
-    - ../../use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/config/init.sql:/e2e-seed/init.sql:ro
+    - ../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/init.sql:/e2e-seed/init.sql:ro
     ports:
     - 127.0.0.1::5432
     platform: ${AUTHGUARD_E2E_PLATFORM:-linux/amd64}
@@ -131,6 +131,7 @@ services:
     volumes:
     - ${AUTHGUARD_E2E_RUNTIME_DIR}/tls.crt:/etc/envoy/tls/tls.crt:ro
     - ${AUTHGUARD_E2E_RUNTIME_DIR}/tls.key:/etc/envoy/tls/tls.key:ro
+    - ${AUTHGUARD_E2E_RUNTIME_DIR}/ca.crt:/etc/envoy/tls/ca.crt:ro
     networks:
       default:
         aliases:
