@@ -1065,6 +1065,8 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                     "-n",
                     self.namespace,
                     pod,
+                    "-c",
+                    "postgresql",
                     "--",
                     *E2EPostgresChecker.command(
                         sql,
@@ -2301,6 +2303,18 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
         }
         # Scenario 04 owns its separate PostgreSQL fixture outside this namespace.
         expected.discard(self.images.oidc_postgres)
+        if any(
+            pod["metadata"].get("labels", {}).get("app.kubernetes.io/instance")
+            == self.infrastructure.cert_manager_release
+            for pod in pod_list["items"]
+        ):
+            expected.update(
+                self.image_references["cert_manager_" + component]
+                for component in ("controller", "webhook", "cainjector")
+            )
+            startup = self.image_references["cert_manager_startupapicheck"]
+            if startup in images:
+                expected.add(startup)
         missing = expected - images
         if missing:
             raise RuntimeError(

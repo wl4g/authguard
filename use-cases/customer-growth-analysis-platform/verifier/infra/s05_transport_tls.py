@@ -16,6 +16,7 @@ from urllib import request
 import yaml
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
+from util.certificates import E2ECertificates
 from util.constant import E2EOtherDefinitions
 from util.tls import E2ETls
 
@@ -37,6 +38,8 @@ class E2ES05TransportTlsVerifier(BaseVerifier):
 
     def init(self, context: VerificationContext) -> None:
         """A distinct test CA makes wrong-trust rejection independent of OS roots."""
+        if context.deployer == "kubernetes":
+            E2ECertificates.load_ca(self.infrastructure)
         with tempfile.TemporaryDirectory(prefix="authguard-wrong-trust-") as directory:
             other = E2ETls(Path(directory), ["untrusted.invalid"])
             self.wrong_ca_pem = other.ca_file.read_text()
@@ -180,7 +183,9 @@ class E2ES05TransportTlsVerifier(BaseVerifier):
                 self.redis_service + "-tls",
             }
             assert x509.oid.ExtendedKeyUsageOID.SERVER_AUTH in usage, name
-            assert (x509.oid.ExtendedKeyUsageOID.CLIENT_AUTH in usage) == peer_identity, name
+            assert (
+                x509.oid.ExtendedKeyUsageOID.CLIENT_AUTH in usage
+            ) == peer_identity, name
             if self.context.deployer == "kubernetes":
                 key_usage = certificate.extensions.get_extension_for_class(
                     x509.KeyUsage
@@ -739,9 +744,9 @@ class E2ES05TransportTlsVerifier(BaseVerifier):
         )
 
     def upstreams(self):
-        with self._forward_service(self._envoy_proxy_service(), 19000) as port:
+        with self._forward_envoy_admin() as port:
             with request.urlopen(
-                self.envoy_admin_url(port, "/config_dump"),
+                self.envoy_admin_url(port, "/config_dump?include_eds"),
                 timeout=10,
                 context=self.envoy_admin_context(),
             ) as response:
@@ -764,12 +769,25 @@ class E2ES05TransportTlsVerifier(BaseVerifier):
         for section in config["configs"]:
             for field in ("static_clusters", "dynamic_active_clusters"):
                 clusters.extend(entry["cluster"] for entry in section.get(field, []))
+        assignments = {
+            entry["endpoint_config"]["cluster_name"]: entry["endpoint_config"]
+            for section in config["configs"]
+            for field in ("static_endpoint_configs", "dynamic_endpoint_configs")
+            for entry in section.get(field, [])
+        }
+        grpc_clusters = {
+            item["envoy_grpc"]["cluster_name"]
+            for item in self._json_objects(config)
+            if isinstance(item.get("envoy_grpc"), dict)
+            and "cluster_name" in item["envoy_grpc"]
+        }
         application = [
             cluster
             for cluster in clusters
             if cluster["name"] not in ("xds_cluster", "sds_cluster", "envoy_admin")
             and (
                 self.context.deployer == "docker"
+                or cluster["name"] in grpc_clusters
                 or any(
                     name in cluster["name"].lower()
                     for name in ("httproute", "extauth", "tracing", "otel", "jaeger")
@@ -791,13 +809,62 @@ class E2ES05TransportTlsVerifier(BaseVerifier):
                 {"address": "127.0.0.1", "port_value": 19001}
             ], addresses
         assert len(application) >= 9, [cluster["name"] for cluster in clusters]
+        assert grpc_clusters - {"xds_cluster", "sds_cluster"} <= {
+            cluster["name"] for cluster in application
+        }, "an ext_authz or telemetry gRPC cluster was omitted from TLS verification"
         for cluster in application:
-            transport = cluster.get("transport_socket", {}).get("typed_config", {})
-            assert transport.get("@type", "").endswith("UpstreamTlsContext"), cluster[
-                "name"
-            ]
-            context = transport["common_tls_context"]
-            assert any("validation_context" in key for key in context), cluster["name"]
+            matches = cluster.get("transport_socket_matches", [])
+            sockets = [cluster.get("transport_socket", {})]
+            if matches:
+                # Envoy Gateway installs a dummy root socket; actual EDS endpoint
+                # metadata selects a socket match before considering that fallback.
+                assignment = cluster.get("load_assignment") or assignments.get(
+                    cluster.get("eds_cluster_config", {}).get("service_name")
+                    or cluster["name"]
+                )
+                assert assignment, (cluster["name"], "no active endpoint assignment")
+                endpoints = [
+                    endpoint
+                    for locality in assignment.get("endpoints", [])
+                    for endpoint in locality.get("lb_endpoints", [])
+                ]
+                assert endpoints, (cluster["name"], "no active upstream endpoints")
+                sockets = []
+                for endpoint in endpoints:
+                    metadata = (
+                        endpoint.get("metadata", {})
+                        .get("filter_metadata", {})
+                        .get("envoy.transport_socket_match", {})
+                    )
+                    selected = next(
+                        (
+                            match["transport_socket"]
+                            for match in matches
+                            if all(
+                                metadata.get(key) == value
+                                for key, value in match.get("match", {}).items()
+                            )
+                        ),
+                        cluster.get("transport_socket", {}),
+                    )
+                    sockets.append(selected)
+            for socket in sockets:
+                transport = socket.get("typed_config", {})
+                assert transport.get("@type", "").endswith(
+                    "UpstreamTlsContext"
+                ), cluster["name"]
+                context = transport.get("common_tls_context", {})
+                assert any(
+                    value
+                    for key, value in context.items()
+                    if "validation_context" in key
+                ), (
+                    cluster["name"],
+                    "effective endpoint socket lacks certificate validation",
+                )
+            self.details.append(
+                f"{cluster['name']}: {len(sockets)} effective endpoint TLS socket(s) require certificate validation"
+            )
         self.details.append(
             "All application, gRPC ext_authz and tracing upstream clusters use validated TLS: "
             + ", ".join(cluster["name"] for cluster in application)
@@ -947,9 +1014,7 @@ class E2ES05TransportTlsVerifier(BaseVerifier):
                 failures = {}
                 while time.monotonic() < deadline:
                     self.wait_gateway(503)
-                    with self._forward_service(
-                        self._envoy_proxy_service(), 19000
-                    ) as port:
+                    with self._forward_envoy_admin() as port:
                         with request.urlopen(
                             self.envoy_admin_url(port, "/stats?format=json"),
                             timeout=10,
