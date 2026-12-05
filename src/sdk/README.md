@@ -3,13 +3,12 @@
 The SDKs consume AuthGuard's signed access context for scope enforcement and provide
 an independent OIDC server workload token provider for outbound service calls. They do not
 import an AuthN/AuthZ server implementation or interpret external IdP protocols.
-The Rust SDK depends on `authguard-common` for the
-wire model and generated scope-resolution client; it does not depend on
-`authguard-authz`.
+Each SDK owns its protocol models, signature verification and scope compiler.
+The Rust SDK has no path dependencies or imports from the service workspace.
 
 All four SDKs are independent projects. Rust owns `src/sdk/rust/Cargo.toml` and
-`Cargo.lock`, with explicit package/dependency/lint settings; it is excluded from
-the service workspace. Run `cargo test --locked` inside `src/sdk/rust`, or
+`Cargo.lock`, with explicit package/dependency/lint settings and its own workspace root.
+The server workspace does not reference it. Run `cargo test --locked` inside `src/sdk/rust`, or
 `make test-sdk-rust` from the repository root. The root Makefile orchestrates
 the SDKs separately, just as it invokes Go, Python and Java builds/tests.
 
@@ -29,12 +28,12 @@ src/sdk/
 
 Authentication clients live in `authn`; access contexts, SQL filters and models live in `authz`:
 
-| Language | Authentication entry | Authorization packages |
+| Language | Authentication entry | Authorization entry |
 | --- | --- | --- |
-| Go | `authn.AuthnClient` (`authguard/sdk/golang/pkg/sdk/authn`) | `authguard/sdk/golang/pkg/sdk/authz/{access,filter,model,util}` |
-| Java | `com.wl4g.authguard.sdk.authn.AuthnClient` | `com.wl4g.authguard.sdk.authz.{access,filter,model,util}` |
-| Python | `sdk.authn.AuthnClient` | `sdk.authz.{access,filter,model,util}` |
-| Rust | `authguard_sdk_rust::sdk::authn::AuthnClient` | `authguard_sdk_rust::sdk::authz` |
+| Go | `authn.AuthguardAuthnClient` (`authguard/sdk/golang/pkg/sdk/authn`) | `authz.AuthguardAuthzClient` (`authguard/sdk/golang/pkg/sdk/authz`) |
+| Java | `com.wl4g.authguard.sdk.authn.AuthguardAuthnClient` | `com.wl4g.authguard.sdk.authz.AuthguardAuthzClient` |
+| Python | `sdk.authn.AuthguardAuthnClient` | `sdk.authz.AuthguardAuthzClient` |
+| Rust | `authguard_sdk_rust::sdk::authn::AuthguardAuthnClient` | `authguard_sdk_rust::sdk::authz::AuthguardAuthzClient` |
 
 Java's Maven artifact remains `com.wl4g:authguard-sdk-java`.
 `make test-go`, `make test-python`, `make test-java`, and `make test-sdk-rust` run
@@ -42,8 +41,10 @@ SDK/product unit tests. Use-case verifiers only call deployed APIs and databases
 
 ## Workload authentication
 
-Reuse one `AuthnClient` per configured identity. Its `WorkloadIdentityClient` feature owns
-workload signing, token acquisition and the memory cache. Related options, builders and
+`AuthguardAuthnClient` is a stateless factory, with no public constructor or token state.
+Create and reuse one returned `WorkloadIdentityClient` per configured identity; it owns
+workload signing, token acquisition and the memory cache. The feature implementation lives
+in `authn/workloadidentity/` in all four languages. Related options, builders and
 errors use the `WorkloadIdentity` prefix. All four languages read the same environment:
 
 SDK token-provider options belong to `sdk.authn.*`. Use the product's
@@ -70,14 +71,17 @@ include credentials or assertions. Explicit constructors allow loopback HTTP onl
 
 | Language | Construct once | Acquire | Invalidate after a 401 for token `used` |
 | --- | --- | --- | --- |
-| Rust | `AuthnClient::from_env()?` | `client.workload_identity.get_access_token().await?` | `client.workload_identity.invalidate_access_token(Some(&used)).await` |
-| Go | `authn.NewAuthnClientFromEnv()` | `client.WorkloadIdentity.AccessToken(ctx)` | `client.WorkloadIdentity.InvalidateAccessToken(used)` |
-| Java (JDBC/JPA) | `AuthnClient.fromEnvironment()` | `client.workloadIdentity().getAccessToken()` | `client.workloadIdentity().invalidateAccessToken(used)` |
-| Python | `AuthnClient.from_env()` | `client.workload_identity.get_access_token()` | `client.workload_identity.invalidate_access_token(used)` |
+| Rust | `AuthguardAuthnClient::for_workload_identity()?` | `client.get_access_token().await?` | `client.invalidate_access_token(Some(&used)).await` |
+| Go | `authn.AuthguardAuthnClient.ForWorkloadIdentity()` | `client.AccessToken(ctx)` | `client.InvalidateAccessToken(used)` |
+| Java (JDBC/JPA) | `AuthguardAuthnClient.forWorkloadIdentity()` | `client.getAccessToken()` | `client.invalidateAccessToken(used)` |
+| Python | `AuthguardAuthnClient.for_workload_identity()` | `client.get_access_token()` | `client.invalidate_access_token(used)` |
 
-Python also supports `await client.workload_identity.async_get_access_token()`. Programmatic
-configuration constructs a `WorkloadIdentityClient` with its language's options/builder,
-then passes that feature to the `AuthnClient` constructor.
+Python also supports `await client.async_get_access_token()`. Explicit configuration uses
+Java `forWorkloadIdentity(builder)`, Go `ForWorkloadIdentity(options)`, Python
+`for_workload_identity(**options)`, or Rust `for_workload_identity_with(options)` (Rust has
+no method overloading). `fromEnv()` / `from_env()` / Go `FromEnv()` also return the feature
+directly. Go exposes an instance-free namespace with an unexported type; the other languages
+use static or associated functions. No factory call shares token state globally.
 
 The cache is private to the immutable endpoint/client/scope identity; it never enters
 the authorization access-context cache. It caps `expires_in` at the configurable 600s
@@ -98,6 +102,32 @@ SQLite/PostgreSQL persistence through TLS Envoy. Scenario 23 runs all five growt
 profiles through their own SDK client into the protected notification API. Workload access
 token `sub` is the canonical WORKLOAD Principal UUID; assertion `sub` is the registered
 `client_id`. API invocation policy and user URN/SQL row policy remain separate decisions.
+
+## Authorization
+
+`AuthguardAuthzClient` configures trusted request-context resolution once and exposes
+framework adapters and action-bound SQL scopes. Every language keeps the implementation
+in `authz/{access,filter,model,util}` packages; business code uses the unified entry.
+
+| Language | Construct once | Framework adapter | Action-bound SQL scope |
+| --- | --- | --- | --- |
+| Rust | `AuthguardAuthzClient::from_env()?` | `client.for_http_filter()` | `AuthguardAuthzClient::scope_for_action(&access, action, &mapping)?` |
+| Go | `authz.NewAuthguardAuthzClientFromEnv()` | `client.ForHTTPMiddleware()` | `client.CurrentScopeForAction(ctx, action, mapping)` |
+| Java | `AuthguardAuthzClient.fromEnv()` | `client.forSpringInterceptor()` | `AuthguardAuthzClient.currentScopeForAction(action, mapping)` |
+| Python | `AuthguardAuthzClient.from_env()` | `client.for_wsgi_middleware(app)` | `AuthguardAuthzClient.current_scope_for_action(action, mapping)` |
+
+The factory requires `AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY`
+and enables opaque scope resolution when `AUTHGUARD_GRPC_TARGET` is configured.
+`forAccessFilter` / `for_access_filter` expose the same request filter for custom frameworks.
+Close Java/Go/Python clients or their owning adapters on application shutdown. Rust drops
+its shared transports when their last owner is dropped. Rust async services use the explicit
+request access value with `scope_for_action`, avoiding thread-local context across awaits.
+
+Only SDK-compiled scope structure and application-owned column names enter SQL strings.
+Bind scope parameters and all business values separately through JDBC/JPA parameters,
+Go sqlx arguments, Rust sqlx binds, or SQLAlchemy driver parameters. Never interpolate
+request values into SQL. Scenario 31 exercises malicious filter/create/update values through
+TLS Envoy and all five stacks, verifies exact persisted values, and preserves row isolation.
 
 ## Observability
 

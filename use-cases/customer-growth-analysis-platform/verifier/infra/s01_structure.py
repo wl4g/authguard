@@ -542,6 +542,28 @@ class E2ES01StructureVerifier(BaseVerifier):
             or not (authguard_project / "src/sdk/rust/Cargo.lock").is_file()
         ):
             errors.append("Rust SDK must own its workspace and lockfile")
+        if "exclude" in authguard_core_manifest["workspace"]:
+            errors.append(
+                "The service workspace must not reference independent SDK projects"
+            )
+        for name, dependency in authguard_sdk_manifest.get("dependencies", {}).items():
+            if (
+                name.startswith("authguard-")
+                or isinstance(dependency, dict)
+                and "path" in dependency
+            ):
+                errors.append(
+                    "Rust SDK must own its protocol types and use only independent dependencies"
+                )
+        for language, base, entry in (
+            ("rust", authguard_project / "src/sdk/rust/src/sdk/authz", "mod.rs"),
+            ("python", authguard_project / "src/sdk/python/sdk/authz", "__init__.py"),
+        ):
+            for package in ("access", "filter", "model", "util"):
+                if not (base / package / entry).is_file():
+                    errors.append(
+                        f"{language} authz SDK is missing the {package} package"
+                    )
         for authguard_table in ("package", "dependencies", "dev-dependencies", "lints"):
             if any(
                 isinstance(authguard_value, dict)

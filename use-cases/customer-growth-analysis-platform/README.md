@@ -63,7 +63,8 @@ shared labels and workload templates.
 
 Each language's `CustomerGrowthAnalysisJob.execute()` logs a simulated 25% customer
 growth result, then asks its long-lived NotificationClient to deliver it. That client uses
-the SDK's unified `AuthnClient` and its cached `WorkloadIdentityClient` feature to acquire
+the SDK's static `AuthguardAuthnClient.forWorkloadIdentity()` factory (language-equivalent
+function) to create a reusable cached `WorkloadIdentityClient` from `authn/workloadidentity/` and acquire
 an OIDC access token using the service's mounted RSA key. Both token issuance and notification invocation use the real HTTPS
 Envoy gateway. Scenario 23 checks canonical WORKLOAD claims, ten deliveries across five
 profiles, and zero business arrivals for missing/tampered/expired/wrong-audience tokens,
@@ -139,6 +140,14 @@ query-filter intersections, complete JSON request/response fields, CRUD,
 PostgreSQL persistence, unchanged seed rows after denied calls, and distributed
 traces. The existing AuthN, Principal, browser, metrics, tracing and log checks
 remain in their owning scenarios.
+
+All five business stacks use `AuthguardAuthzClient` for inbound context resolution,
+framework adapters and action-bound SQL scopes. Repository implementations bind every data
+value; scenario 31 verifies malicious filters and literal create/update payloads through Envoy.
+Java JDBC/JPA implementations live in `repository/impl/`; query criteria live alongside the
+business entity in every language (Java uses a nested record in `CustomerGrowthJobEntity`).
+Rust and Python authorization SDKs use `access/`, `filter/`, `model/`, `util/` packages; the
+Rust SDK owns its protocol types and has no dependency on server crates.
 
 SDK unit tests belong to [`src/sdk`](../../src/sdk) and run through the normal
 product test targets. They are not invoked or counted by the E2E runner.

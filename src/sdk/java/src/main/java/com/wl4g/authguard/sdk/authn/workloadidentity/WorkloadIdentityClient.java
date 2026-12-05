@@ -1,4 +1,4 @@
-package com.wl4g.authguard.sdk.authn;
+package com.wl4g.authguard.sdk.authn.workloadidentity;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -73,7 +73,7 @@ public final class WorkloadIdentityClient {
 
   public static WorkloadIdentityBuilder builder(String tokenEndpoint, String clientId) { return new WorkloadIdentityBuilder(tokenEndpoint, clientId); }
 
-  public static WorkloadIdentityClient fromEnvironment() {
+  public static WorkloadIdentityClient fromEnv() {
     WorkloadIdentityBuilder builder = builder(System.getenv().getOrDefault("AUTHGUARD__SDK__AUTHN__TOKEN_ENDPOINT", ""), System.getenv().getOrDefault("AUTHGUARD__SDK__AUTHN__CLIENT_ID", ""))
       .keyId(System.getenv("AUTHGUARD__SDK__AUTHN__KEY_ID"))
       .privateKeyFile(Path.of(System.getenv().getOrDefault("AUTHGUARD__SDK__AUTHN__PRIVATE_KEY_FILE", "")))

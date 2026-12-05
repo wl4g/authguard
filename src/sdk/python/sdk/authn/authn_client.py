@@ -1,15 +1,23 @@
-"""Unified authentication entry point."""
+"""Stateless authentication factories."""
 from __future__ import annotations
 
-from .workload_identity_client import WorkloadIdentityClient
+from .workloadidentity import WorkloadIdentityClient
 
 
-class AuthnClient:
-    """Own authentication features for one configured identity."""
+class AuthguardAuthnClient:
+    """Reuse returned feature clients, which own their identity and token cache."""
 
-    def __init__(self, workload_identity: WorkloadIdentityClient):
-        self.workload_identity = workload_identity
+    def __new__(cls):
+        raise TypeError("AuthguardAuthnClient is a static factory")
 
-    @classmethod
-    def from_env(cls) -> AuthnClient:
-        return cls(WorkloadIdentityClient.from_env())
+    @staticmethod
+    def from_env() -> WorkloadIdentityClient:
+        return WorkloadIdentityClient.from_env()
+
+    @staticmethod
+    def for_workload_identity(**options) -> WorkloadIdentityClient:
+        return (
+            WorkloadIdentityClient(**options)
+            if options
+            else AuthguardAuthnClient.from_env()
+        )

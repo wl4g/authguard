@@ -1,3 +1,6 @@
+mod authz_client;
+pub use authz_client::AuthguardAuthzClient;
+
 pub mod access;
 pub mod filter;
 pub mod model;

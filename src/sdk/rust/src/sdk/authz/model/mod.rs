@@ -1,8 +1,13 @@
-pub use authguard_common::{AccessContext, AccessContextError, AccessContextInput};
-pub use authguard_common::{
-    PathMap, PathPattern, ResourceSqlMapping, ResourceUrn, SegmentMap, SegmentPattern, SqlScope,
-    UrnPattern,
-};
+mod context;
+mod sql;
+mod urn;
+
+pub(crate) use context::AccessContextSigner;
+pub use context::{AccessContext, AccessContextError, AccessContextInput};
+pub use sql::SqlCompileError;
+pub use sql::{PathMap, ResourceSqlMapping, SegmentMap, SqlScope};
+pub use urn::UrnError;
+pub use urn::{PathPattern, ResourceUrn, SegmentPattern, UrnPattern};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessGrantSet {

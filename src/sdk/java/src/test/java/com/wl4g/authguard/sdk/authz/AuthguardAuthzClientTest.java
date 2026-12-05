@@ -1,4 +1,4 @@
-package com.wl4g.authguard.sdk.authz.filter;
+package com.wl4g.authguard.sdk.authz;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.wl4g.authguard.sdk.authz.access.AuthguardAccess;
+import com.wl4g.authguard.sdk.authz.filter.AuthguardAccessFilter;
+import com.wl4g.authguard.sdk.authz.filter.AuthguardAccessInterceptor;
 import com.wl4g.authguard.sdk.authz.model.AuthguardTypes.AccessContext;
 import com.wl4g.authguard.sdk.authz.model.AuthguardTypes.RequestAccess;
 import com.wl4g.authguard.sdk.authz.util.AuthguardUtils;
@@ -22,7 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
-class AuthguardAccessInterceptorTest {
+class AuthguardAuthzClientTest {
   private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
   private static final String TEST_SIGNING_KEY =
       "test-access-context-hmac-key-32-bytes-minimum";
@@ -333,13 +335,13 @@ class AuthguardAccessInterceptorTest {
   }
 
   private static AuthguardAccessFilter directFilter() {
-    return new AuthguardAccessFilter(
-        new AuthguardAccess.HeaderAccessContextResolver(TEST_SIGNING_KEY));
+    return new AuthguardAuthzClient(
+        new AuthguardAccess.HeaderAccessContextResolver(TEST_SIGNING_KEY)).forAccessFilter();
   }
 
   private static AuthguardAccessInterceptor directInterceptor() {
-    return new AuthguardAccessInterceptor(
-        new AuthguardAccess.HeaderAccessContextResolver(TEST_SIGNING_KEY));
+    return new AuthguardAuthzClient(
+        new AuthguardAccess.HeaderAccessContextResolver(TEST_SIGNING_KEY)).forSpringInterceptor();
   }
 
   private static AccessContext sampleContext() {
@@ -362,11 +364,9 @@ class AuthguardAccessInterceptorTest {
     private EnvironmentProbe() {}
 
     public static void main(String[] args) {
-      AuthguardAccess.HeaderAccessContextResolver.fromEnvironment();
-      try (var client = AuthguardAccess.GrpcScopeTokenClient.fromEnvironment()) {
-        if (client.toString().isBlank()) {
-          throw new IllegalStateException("gRPC client was not initialized");
-        }
+      try (var client = AuthguardAuthzClient.fromEnv();
+          var scope = client.forAccessFilter().enterHeaders(null, null)) {
+        assertFalse(scope.authenticated());
       }
     }
   }

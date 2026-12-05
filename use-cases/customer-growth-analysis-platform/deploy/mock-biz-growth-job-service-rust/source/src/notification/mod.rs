@@ -1,10 +1,12 @@
-use authguard_sdk_rust::sdk::authn::AuthnClient;
+use authguard_sdk_rust::sdk::authn::{
+    workloadidentity::WorkloadIdentityClient, AuthguardAuthnClient,
+};
 use serde_json::Value;
 use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct NotificationClient {
-    authn: Arc<AuthnClient>,
+    authn: Arc<WorkloadIdentityClient>,
     http: reqwest::Client,
     endpoint: String,
 }
@@ -22,7 +24,7 @@ impl NotificationClient {
             .timeout(std::time::Duration::from_secs(10))
             .build()?;
         Ok(Self {
-            authn: Arc::new(AuthnClient::from_env()?),
+            authn: Arc::new(AuthguardAuthnClient::for_workload_identity()?),
             http,
             endpoint: std::env::var("NOTIFICATION_URL")?,
         })
@@ -33,7 +35,7 @@ impl NotificationClient {
     /// # Errors
     /// Returns authentication, transport or notification rejection errors.
     pub async fn send(&self, result: Value) -> anyhow::Result<Value> {
-        let token = self.authn.workload_identity.get_access_token().await?;
+        let token = self.authn.get_access_token().await?;
         let response =
             self.http.post(&self.endpoint).bearer_auth(token).json(&result).send().await?;
         anyhow::ensure!(

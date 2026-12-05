@@ -1,22 +1,36 @@
-//! Unified entry point for authentication features.
+//! Stateless factories for authentication features.
 
-use super::{WorkloadIdentityClient, WorkloadIdentityError};
+use super::workloadidentity::{
+    WorkloadIdentityClient, WorkloadIdentityError, WorkloadIdentityOptions,
+};
 
-pub struct AuthnClient {
-    pub workload_identity: WorkloadIdentityClient,
-}
+/// A factory namespace with no constructible instance or global token cache.
+pub enum AuthguardAuthnClient {}
 
-impl AuthnClient {
-    #[must_use]
-    pub fn new(workload_identity: WorkloadIdentityClient) -> Self {
-        Self { workload_identity }
-    }
-
+impl AuthguardAuthnClient {
     /// Loads the configured workload identity.
     ///
     /// # Errors
-    /// Returns workload identity configuration or TLS initialization failures.
-    pub fn from_env() -> Result<Self, WorkloadIdentityError> {
-        Ok(Self::new(WorkloadIdentityClient::from_env()?))
+    /// Rejects invalid identity, endpoint or TLS configuration.
+    pub fn from_env() -> Result<WorkloadIdentityClient, WorkloadIdentityError> {
+        WorkloadIdentityClient::from_env()
+    }
+
+    /// Creates the environment-configured workload feature.
+    ///
+    /// # Errors
+    /// Rejects invalid identity, endpoint or TLS configuration.
+    pub fn for_workload_identity() -> Result<WorkloadIdentityClient, WorkloadIdentityError> {
+        Self::from_env()
+    }
+
+    /// Creates a workload feature from explicit options.
+    ///
+    /// # Errors
+    /// Rejects invalid identity, endpoint or TLS configuration.
+    pub fn for_workload_identity_with(
+        options: WorkloadIdentityOptions,
+    ) -> Result<WorkloadIdentityClient, WorkloadIdentityError> {
+        WorkloadIdentityClient::new(options)
     }
 }

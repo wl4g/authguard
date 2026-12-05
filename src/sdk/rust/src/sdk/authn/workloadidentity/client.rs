@@ -4,7 +4,14 @@ use std::io::Read as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use rsa::{
+    pkcs8::DecodePrivateKey,
+    signature::{SignatureEncoding, Signer as _},
+    traits::PublicKeyParts,
+};
 use serde::Deserialize;
+use sha2::Sha256;
 use tokio::sync::Mutex;
 
 #[derive(Clone)]
@@ -241,17 +248,26 @@ impl WorkloadIdentityClient {
         if pem.len() > 65_536 {
             return Err(WorkloadIdentityError::CredentialSource);
         }
-        let key = authguard_common::utils::jwt::load_signing_key(&pem)
+        let key = rsa::RsaPrivateKey::from_pkcs8_pem(&pem)
             .map_err(|_| WorkloadIdentityError::CredentialSource)?;
-        let now = authguard_common::epoch_seconds();
+        if key.n().bits() < 2048 {
+            return Err(WorkloadIdentityError::CredentialSource);
+        }
+        key.validate().map_err(|_| WorkloadIdentityError::CredentialSource)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| WorkloadIdentityError::CredentialSource)?
+            .as_secs();
         let claims = serde_json::json!({"iss": self.options.client_id, "sub": self.options.client_id,
-            "aud": self.options.token_endpoint, "iat": now, "exp": now + 60, "jti": authguard_common::utils::new_id()});
-        let assertion = authguard_common::utils::jwt::sign_with_key_id(
-            &key,
-            &serde_json::to_vec(&claims).map_err(|_| WorkloadIdentityError::CredentialSource)?,
-            &self.options.key_id,
-        )
-        .map_err(|_| WorkloadIdentityError::CredentialSource)?;
+            "aud": self.options.token_endpoint, "iat": now, "exp": now + 60, "jti": uuid::Uuid::now_v7().to_string()});
+        let header = serde_json::json!({"alg":"RS256", "typ":"JWT", "kid": self.options.key_id});
+        let input = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(header.to_string()),
+            URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        let signature = rsa::pkcs1v15::SigningKey::<Sha256>::new(key).sign(input.as_bytes());
+        let assertion = format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes()));
         let mut fields = vec![
             ("grant_type", "client_credentials"),
             ("client_id", self.options.client_id.as_str()),

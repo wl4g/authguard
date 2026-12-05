@@ -1,7 +1,8 @@
 package com.authguard.usecases.notification;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.wl4g.authguard.sdk.authn.AuthnClient;
+import com.wl4g.authguard.sdk.authn.AuthguardAuthnClient;
+import com.wl4g.authguard.sdk.authn.workloadidentity.WorkloadIdentityClient;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -18,7 +19,7 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class NotificationClient {
-  private final AuthnClient authnClient = AuthnClient.fromEnvironment();
+  private final WorkloadIdentityClient authnClient = AuthguardAuthnClient.forWorkloadIdentity();
   private final ObjectMapper mapper = new ObjectMapper();
   private final HttpClient http;
   private final URI endpoint = URI.create(System.getenv("NOTIFICATION_URL"));
@@ -37,7 +38,7 @@ public class NotificationClient {
   }
 
   public Map<?, ?> send(Map<String, Object> result) throws Exception {
-    String token = authnClient.workloadIdentity().getAccessToken();
+    String token = authnClient.getAccessToken();
     var request = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(10))
         .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
         .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(result))).build();

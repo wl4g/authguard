@@ -1,6 +1,6 @@
 use std::{error::Error, fmt, str::FromStr, time::Instant};
 
-pub use authguard_common::{SqlCompileError, UrnError};
+pub use crate::sdk::authz::model::{SqlCompileError, UrnError};
 
 use crate::sdk::authz::{
     access::{self, AccessError},
@@ -9,8 +9,8 @@ use crate::sdk::authz::{
     },
 };
 
-pub const ACCESS_CONTEXT_HEADER: &str = authguard_common::ACCESS_CONTEXT_HEADER;
-pub const SCOPE_TOKEN_HEADER: &str = authguard_common::SCOPE_TOKEN_HEADER;
+pub const ACCESS_CONTEXT_HEADER: &str = "x-authguard-context";
+pub const SCOPE_TOKEN_HEADER: &str = "x-authguard-scope-token";
 pub const REQUEST_ID_HEADER: &str = "x-request-id";
 
 /// Encodes the trusted, versioned context returned by Authguard extAuth.
@@ -69,7 +69,7 @@ pub fn sign_access_context(
     key: impl AsRef<[u8]>,
 ) -> Result<String, AccessContextError> {
     let encoded = context.encode()?;
-    authguard_common::AccessContextSigner::new(key)?.sign_encoded(&encoded)
+    crate::sdk::authz::model::AccessContextSigner::new(key)?.sign_encoded(&encoded)
 }
 
 #[derive(Debug)]

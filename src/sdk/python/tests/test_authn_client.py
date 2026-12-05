@@ -16,7 +16,8 @@ from urllib.parse import parse_qs, unquote_plus
 from cryptography.hazmat.primitives import serialization, hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 
-from sdk.authn import AuthnClient, WorkloadIdentityClient, WorkloadIdentityError
+from sdk.authn import AuthguardAuthnClient
+from sdk.authn.workloadidentity import WorkloadIdentityError
 
 
 class WorkloadIdentityClientTest(unittest.TestCase):
@@ -71,7 +72,7 @@ class WorkloadIdentityClientTest(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
 
     def client(self, **options):
-        return WorkloadIdentityClient(
+        return AuthguardAuthnClient.for_workload_identity(
             token_endpoint=self.endpoint,
             client_id="workload:中",
             key_id="primary",
@@ -164,7 +165,7 @@ class WorkloadIdentityClientTest(unittest.TestCase):
             "https://example.com/auth/oidc/token#fragment",
         ):
             with self.assertRaises(ValueError):
-                WorkloadIdentityClient(
+                AuthguardAuthnClient.for_workload_identity(
                     token_endpoint=endpoint,
                     client_id="x",
                     key_id="primary",
@@ -172,7 +173,7 @@ class WorkloadIdentityClientTest(unittest.TestCase):
                     allow_insecure_loopback=True,
                 )
         with self.assertRaises(ValueError):
-            WorkloadIdentityClient(
+            AuthguardAuthnClient.for_workload_identity(
                 token_endpoint=self.endpoint,
                 client_id="workload",
                 key_id="",
@@ -187,7 +188,7 @@ class AuthnClientExampleTest(unittest.TestCase):
         "Invoked by the platform E2E runner",
     )
     def test_authguard_authn_client_example(self):
-        client = AuthnClient.from_env().workload_identity
+        client = AuthguardAuthnClient.for_workload_identity()
         first = client.get_access_token()
         assert client.get_access_token() == first
         client.invalidate_access_token(first)

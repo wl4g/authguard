@@ -272,9 +272,9 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
             "workspace_id": "customer-insights",
             "project_id": "retention-analytics",
             "job_id": "monthly-retention-review",
-            "display_name": "Monthly retention review",
+            "display_name": "Retention review'); DROP TABLE e2e_authguard_customer_growth_jobs; -- ? % :name",
             "status": "READY",
-            "owner_user_id": "token-editor",
+            "owner_user_id": "owner' OR '1'='1' --",
         }
         status, body = self._http(
             gateway_port,
@@ -297,22 +297,36 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
             method="PUT",
             headers={"Authorization": f"Bearer {editor_token}"},
             json_body={
-                "display_name": "Monthly retention review v2",
+                "display_name": "Review v2', status='HACKED' WHERE 1=1; -- ? %",
                 "status": "PAUSED",
-                "owner_user_id": "token-editor",
+                "owner_user_id": "owner\\' UNION SELECT --",
             },
         )
         self._expect_status(f"{label}: authorized update", status, 200)
         updated = {
             **created,
-            "display_name": "Monthly retention review v2",
+            "display_name": "Review v2', status='HACKED' WHERE 1=1; -- ? %",
             "status": "PAUSED",
+            "owner_user_id": "owner\\' UNION SELECT --",
         }
         if json.loads(body) != updated:
             raise RuntimeError(
                 f"{label}: update response does not preserve all JSON fields"
             )
         self._verify_persisted_job(component, created["id"], updated)
+        status, body = self._http(
+            gateway_port,
+            host,
+            "/customer-growth/jobs?"
+            + parse.urlencode({"owner_user_id": updated["owner_user_id"]}),
+            headers={"Authorization": f"Bearer {editor_token}"},
+        )
+        self._expect_status(
+            f"{label}: SQL-looking value is queried as literal data", status, 200
+        )
+        self._expect_job_ids(
+            f"{label}: exact bound value round trip", body, [created["id"]]
+        )
         status, _ = self._http(
             gateway_port,
             host,
@@ -404,6 +418,16 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
                 "status": "PAUSED",
                 "owner_user_id": "growth-analyst",
             },
+        )
+        # Each field remains a bound value under both allowed and empty row scopes.
+        criteria += tuple(
+            {field: payload}
+            for field in ("workspace_id", "project_id", "status", "owner_user_id")
+            for payload in (
+                "x' OR '1'='1' --",
+                "x'); DROP TABLE e2e_authguard_customer_growth_jobs; --",
+                "? % :name \\' \" UNION SELECT --",
+            )
         )
         with sqlite3.connect(":memory:") as database:
             database.executescript(

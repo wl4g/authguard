@@ -13,16 +13,17 @@ import (
 	"time"
 
 	"authguard/sdk/golang/pkg/sdk/authn"
+	"authguard/sdk/golang/pkg/sdk/authn/workloadidentity"
 )
 
 type NotificationClient struct {
-	authn    *authn.AuthnClient
+	authn    *workloadidentity.WorkloadIdentityClient
 	http     *http.Client
 	endpoint string
 }
 
 func NewNotificationClient() (*NotificationClient, error) {
-	client, err := authn.NewAuthnClientFromEnv()
+	client, err := authn.AuthguardAuthnClient.ForWorkloadIdentity()
 	if err != nil {
 		return nil, err
 	}
@@ -38,7 +39,7 @@ func NewNotificationClient() (*NotificationClient, error) {
 }
 
 func (client *NotificationClient) Send(ctx context.Context, result map[string]any) (map[string]any, error) {
-	token, err := client.authn.WorkloadIdentity.AccessToken(ctx)
+	token, err := client.authn.AccessToken(ctx)
 	if err != nil {
 		return nil, err
 	}

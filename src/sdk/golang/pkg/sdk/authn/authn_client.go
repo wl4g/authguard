@@ -1,19 +1,27 @@
-// Package authn exposes authentication clients through one entry point.
+// Package authn exposes stateless authentication factories.
 package authn
 
-// AuthnClient owns the authentication features for one configured identity.
-type AuthnClient struct {
-	WorkloadIdentity *WorkloadIdentityClient
+import (
+	"errors"
+
+	"authguard/sdk/golang/pkg/sdk/authn/workloadidentity"
+)
+
+type authguardAuthnClient struct{}
+
+// AuthguardAuthnClient is a stateless namespace; reuse each returned feature client.
+var AuthguardAuthnClient authguardAuthnClient
+
+func (authguardAuthnClient) FromEnv() (*workloadidentity.WorkloadIdentityClient, error) {
+	return workloadidentity.NewWorkloadIdentityClientFromEnv()
 }
 
-func NewAuthnClient(workloadIdentity *WorkloadIdentityClient) *AuthnClient {
-	return &AuthnClient{WorkloadIdentity: workloadIdentity}
-}
-
-func NewAuthnClientFromEnv() (*AuthnClient, error) {
-	workloadIdentity, err := NewWorkloadIdentityClientFromEnv()
-	if err != nil {
-		return nil, err
+func (authguardAuthnClient) ForWorkloadIdentity(options ...workloadidentity.WorkloadIdentityOptions) (*workloadidentity.WorkloadIdentityClient, error) {
+	if len(options) == 0 {
+		return AuthguardAuthnClient.FromEnv()
 	}
-	return NewAuthnClient(workloadIdentity), nil
+	if len(options) != 1 {
+		return nil, errors.New("provide one workload identity configuration")
+	}
+	return workloadidentity.NewWorkloadIdentityClient(options[0])
 }

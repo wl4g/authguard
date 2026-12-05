@@ -1,7 +1,7 @@
 package com.authguard.usecases.service;
 
 import com.wl4g.authguard.sdk.authz.model.AuthguardTypes.SqlScope;
-import com.wl4g.authguard.sdk.authz.util.AuthguardUtils;
+import com.wl4g.authguard.sdk.authz.AuthguardAuthzClient;
 import com.authguard.usecases.authorization.CustomerGrowthJobResourceMappings;
 import com.authguard.usecases.dto.CustomerGrowthJobDto;
 import com.authguard.usecases.dto.CustomerGrowthJobSearchRequest;
@@ -9,7 +9,7 @@ import com.authguard.usecases.dto.CreateCustomerGrowthJobRequest;
 import com.authguard.usecases.dto.UpdateCustomerGrowthJobRequest;
 import com.authguard.usecases.entity.CustomerGrowthJobEntity;
 import com.authguard.usecases.repository.CustomerGrowthJobRepository;
-import com.authguard.usecases.repository.CustomerGrowthJobQueryCriteria;
+import com.authguard.usecases.entity.CustomerGrowthJobEntity.CustomerGrowthJobQueryCriteria;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.stereotype.Service;
@@ -73,7 +73,7 @@ public class CustomerGrowthJobService {
   }
 
   private SqlScope scopeForAction(String action) {
-    return AuthguardUtils.currentScopeForAction(
+    return AuthguardAuthzClient.currentScopeForAction(
         action, CustomerGrowthJobResourceMappings.customerGrowthJob());
   }
 

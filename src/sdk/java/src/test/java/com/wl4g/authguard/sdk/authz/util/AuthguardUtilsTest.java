@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.wl4g.authguard.sdk.authz.access.AuthguardAccess;
+import com.wl4g.authguard.sdk.authz.AuthguardAuthzClient;
 import com.wl4g.authguard.sdk.authz.model.AuthguardTypes.AccessContext;
 import com.wl4g.authguard.sdk.authz.model.AuthguardTypes.AccessGrantSet;
 import com.wl4g.authguard.sdk.authz.model.AuthguardTypes.PathMap;
@@ -198,7 +199,7 @@ class AuthguardUtilsTest {
             .requestAccess());
 
     SqlScope scope =
-        AuthguardUtils.currentScopeForAction("customer-growth.job.read", customerGrowthJobMapping());
+        AuthguardAuthzClient.currentScopeForAction("customer-growth.job.read", customerGrowthJobMapping());
 
     assertScope(
         scope,
@@ -213,7 +214,7 @@ class AuthguardUtilsTest {
     assertThrows(
         SecurityException.class,
         () ->
-            AuthguardUtils.currentScopeForAction(
+            AuthguardAuthzClient.currentScopeForAction(
                 "customer-growth.job.update", customerGrowthJobMapping()));
   }
 

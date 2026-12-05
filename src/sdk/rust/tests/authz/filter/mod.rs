@@ -13,7 +13,7 @@ use authguard_sdk_rust::sdk::authz::{
     model::AccessContext,
     util::{self, ACCESS_CONTEXT_HEADER, SCOPE_TOKEN_HEADER},
 };
-use authguard_sdk_rust::sdk::authz::{AccessFilter, HttpHeaderAccessFilter};
+use authguard_sdk_rust::sdk::authz::{AccessFilter, AuthguardAuthzClient, HttpHeaderAccessFilter};
 
 const TEST_SIGNING_KEY: &[u8] = b"test-access-context-hmac-key-32-bytes-minimum";
 
@@ -261,11 +261,7 @@ fn signed_context() -> String {
 }
 
 fn sign_encoded_context(context: &AccessContext) -> String {
-    let encoded = context.encode().unwrap();
-    authguard_common::AccessContextSigner::new(TEST_SIGNING_KEY)
-        .unwrap()
-        .sign_encoded(&encoded)
-        .unwrap()
+    util::sign_access_context(context, TEST_SIGNING_KEY).unwrap()
 }
 
 fn direct_resolver() -> HeaderAccessContextResolver {
@@ -273,11 +269,11 @@ fn direct_resolver() -> HeaderAccessContextResolver {
 }
 
 fn direct_filter() -> AccessFilter {
-    AccessFilter::new(vec![Arc::new(direct_resolver())])
+    AuthguardAuthzClient::new(vec![Arc::new(direct_resolver())]).for_access_filter()
 }
 
 fn direct_http_filter() -> HttpHeaderAccessFilter {
-    HttpHeaderAccessFilter::new(vec![Arc::new(direct_resolver())])
+    AuthguardAuthzClient::new(vec![Arc::new(direct_resolver())]).for_http_filter()
 }
 
 fn test_context() -> AccessContext {
@@ -290,7 +286,7 @@ fn test_context() -> AccessContext {
             deny_resource_urns: vec!["urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit".to_string()],
             policy_revision: 1,
         },
-        authguard_common::epoch_seconds(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(),
         std::time::Duration::from_secs(30),
     )
 }
