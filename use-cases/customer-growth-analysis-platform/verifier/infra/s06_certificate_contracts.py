@@ -82,6 +82,7 @@ class E2ES06CertificateContractsVerifier(BaseVerifier):
         self.step("restrict public ACME to DNS01 Gateway identities", self.acme)
         self.step("business charts own their certificates", self.business)
         self.step("reuse the regional PostgreSQL image for TLS certificate copying", self.database_init_image)
+        self.step("announce Redis node DNS names covered by issued certificates", self.redis_endpoints)
         self.step(
             "use runtime Pod ports for ingress policies and keep management internal",
             self.management_boundary,
@@ -364,6 +365,26 @@ class E2ES06CertificateContractsVerifier(BaseVerifier):
             )
             copy = next(item for item in postgres["initContainers"] if item["name"] == "copy-certs")
             assert copy["image"] == postgres["containers"][0]["image"] == image
+
+    def redis_endpoints(self):
+        for name in ("pki-contract-redis-cluster", "custom-cache"):
+            resources = self.resources({"redis_cluster": {"fullnameOverride": name}})
+            stateful = next(
+                item for item in resources
+                if item["kind"] == "StatefulSet" and item["metadata"]["name"] == name
+            )
+            container = stateful["spec"]["template"]["spec"]["containers"][0]
+            environment = {item["name"]: item.get("value") for item in container["env"]}
+            namespace = stateful["metadata"]["namespace"]
+            hostname = f"$(POD_NAME).{name}-headless.{namespace}.svc.cluster.local"
+            assert environment["REDIS_CLUSTER_ANNOUNCE_HOSTNAME"] == hostname
+            assert environment["REDIS_CLUSTER_PREFERRED_ENDPOINT_TYPE"] == "hostname"
+            assert "REDIS_EXTRA_FLAGS" not in environment
+            certificate = next(
+                item for item in resources
+                if item["kind"] == "Certificate" and item["spec"]["secretName"] == name + "-tls"
+            )
+            assert f"*.{name}-headless.{namespace}.svc.cluster.local" in certificate["spec"]["dnsNames"]
 
     def management_boundary(self):
         resources = self.resources()

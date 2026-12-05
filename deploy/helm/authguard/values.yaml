@@ -214,8 +214,10 @@ redis_cluster:
     enabled: false
   redis:
     extraEnvVars:
-      - name: REDIS_EXTRA_FLAGS
-        value: '--cluster-announce-hostname $(POD_NAME).{{ include "common.names.fullname" . }}-headless.{{ .Release.Namespace }}.svc.cluster.local --cluster-preferred-endpoint-type hostname'
+      - name: REDIS_CLUSTER_ANNOUNCE_HOSTNAME
+        value: '$(POD_NAME).{{ include "common.names.fullname" . }}-headless.{{ .Release.Namespace }}.svc.cluster.local'
+      - name: REDIS_CLUSTER_PREFERRED_ENDPOINT_TYPE
+        value: hostname
     resources:
       requests: { cpu: 50m, memory: 96Mi }
       limits: { cpu: 500m, memory: 256Mi }
