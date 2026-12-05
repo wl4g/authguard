@@ -16,13 +16,13 @@ import (
 )
 
 type NotificationClient struct {
-	authn    *authn.AuthguardWorkloadSAClient
+	authn    *authn.AuthnClient
 	http     *http.Client
 	endpoint string
 }
 
 func NewNotificationClient() (*NotificationClient, error) {
-	client, err := authn.NewAuthguardWorkloadSAClientFromEnv()
+	client, err := authn.NewAuthnClientFromEnv()
 	if err != nil {
 		return nil, err
 	}
@@ -38,7 +38,7 @@ func NewNotificationClient() (*NotificationClient, error) {
 }
 
 func (client *NotificationClient) Send(ctx context.Context, result map[string]any) (map[string]any, error) {
-	token, err := client.authn.AccessToken(ctx)
+	token, err := client.authn.WorkloadIdentity.AccessToken(ctx)
 	if err != nil {
 		return nil, err
 	}

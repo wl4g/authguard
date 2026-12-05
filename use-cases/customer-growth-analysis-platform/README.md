@@ -63,8 +63,8 @@ shared labels and workload templates.
 
 Each language's `CustomerGrowthAnalysisJob.execute()` logs a simulated 25% customer
 growth result, then asks its long-lived NotificationClient to deliver it. That client uses
-the SDK's cached `AuthguardWorkloadSAClient` and its own mounted RSA key to obtain an
-OIDC access token. Both token issuance and notification invocation use the real HTTPS
+the SDK's unified `AuthnClient` and its cached `WorkloadIdentityClient` feature to acquire
+an OIDC access token using the service's mounted RSA key. Both token issuance and notification invocation use the real HTTPS
 Envoy gateway. Scenario 23 checks canonical WORKLOAD claims, ten deliveries across five
 profiles, and zero business arrivals for missing/tampered/expired/wrong-audience tokens,
 missing scope, ungranted services and a USER with the same notification role. The PDP

@@ -29,12 +29,12 @@ src/sdk/
 
 Authentication clients live in `authn`; access contexts, SQL filters and models live in `authz`:
 
-| Language | Workload client | Authorization packages |
+| Language | Authentication entry | Authorization packages |
 | --- | --- | --- |
-| Go | `authguard/sdk/golang/pkg/sdk/authn` | `authguard/sdk/golang/pkg/sdk/authz/{access,filter,model,util}` |
-| Java | `com.wl4g.authguard.sdk.authn.AuthguardWorkloadSAClient` | `com.wl4g.authguard.sdk.authz.{access,filter,model,util}` |
-| Python | `sdk.authn.AuthguardWorkloadSAClient` | `sdk.authz.{access,filter,model,util}` |
-| Rust | `authguard_sdk_rust::sdk::authn::AuthguardWorkloadSAClient` | `authguard_sdk_rust::sdk::authz` |
+| Go | `authn.AuthnClient` (`authguard/sdk/golang/pkg/sdk/authn`) | `authguard/sdk/golang/pkg/sdk/authz/{access,filter,model,util}` |
+| Java | `com.wl4g.authguard.sdk.authn.AuthnClient` | `com.wl4g.authguard.sdk.authz.{access,filter,model,util}` |
+| Python | `sdk.authn.AuthnClient` | `sdk.authz.{access,filter,model,util}` |
+| Rust | `authguard_sdk_rust::sdk::authn::AuthnClient` | `authguard_sdk_rust::sdk::authz` |
 
 Java's Maven artifact remains `com.wl4g:authguard-sdk-java`.
 `make test-go`, `make test-python`, `make test-java`, and `make test-sdk-rust` run
@@ -42,7 +42,9 @@ SDK/product unit tests. Use-case verifiers only call deployed APIs and databases
 
 ## Workload authentication
 
-Reuse one client per workload identity. All four languages read the same environment:
+Reuse one `AuthnClient` per configured identity. Its `WorkloadIdentityClient` feature owns
+workload signing, token acquisition and the memory cache. Related options, builders and
+errors use the `WorkloadIdentity` prefix. All four languages read the same environment:
 
 SDK token-provider options belong to `sdk.authn.*`. Use the product's
 `AUTHGUARD__` prefix and `__` between configuration levels; underscores inside
@@ -68,10 +70,14 @@ include credentials or assertions. Explicit constructors allow loopback HTTP onl
 
 | Language | Construct once | Acquire | Invalidate after a 401 for token `used` |
 | --- | --- | --- | --- |
-| Rust | `AuthguardWorkloadSAClient::from_env()?` | `client.get_access_token().await?` | `client.invalidate_access_token(Some(&used)).await` |
-| Go | `authn.NewAuthguardWorkloadSAClientFromEnv()` | `client.AccessToken(ctx)` | `client.InvalidateAccessToken(used)` |
-| Java (JDBC/JPA) | `AuthguardWorkloadSAClient.fromEnvironment()` | `client.getAccessToken()` | `client.invalidateAccessToken(used)` |
-| Python | `AuthguardWorkloadSAClient.from_env()` | `client.get_access_token()` / `await client.async_get_access_token()` | `client.invalidate_access_token(used)` |
+| Rust | `AuthnClient::from_env()?` | `client.workload_identity.get_access_token().await?` | `client.workload_identity.invalidate_access_token(Some(&used)).await` |
+| Go | `authn.NewAuthnClientFromEnv()` | `client.WorkloadIdentity.AccessToken(ctx)` | `client.WorkloadIdentity.InvalidateAccessToken(used)` |
+| Java (JDBC/JPA) | `AuthnClient.fromEnvironment()` | `client.workloadIdentity().getAccessToken()` | `client.workloadIdentity().invalidateAccessToken(used)` |
+| Python | `AuthnClient.from_env()` | `client.workload_identity.get_access_token()` | `client.workload_identity.invalidate_access_token(used)` |
+
+Python also supports `await client.workload_identity.async_get_access_token()`. Programmatic
+configuration constructs a `WorkloadIdentityClient` with its language's options/builder,
+then passes that feature to the `AuthnClient` constructor.
 
 The cache is private to the immutable endpoint/client/scope identity; it never enters
 the authorization access-context cache. It caps `expires_in` at the configurable 600s

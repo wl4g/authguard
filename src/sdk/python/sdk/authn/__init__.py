@@ -1,3 +1,4 @@
-from .authn_client import AuthguardWorkloadSAClient, AuthguardWorkloadSAError
+from .authn_client import AuthnClient
+from .workload_identity_client import WorkloadIdentityClient, WorkloadIdentityError
 
-__all__ = ["AuthguardWorkloadSAClient", "AuthguardWorkloadSAError"]
+__all__ = ["AuthnClient", "WorkloadIdentityClient", "WorkloadIdentityError"]

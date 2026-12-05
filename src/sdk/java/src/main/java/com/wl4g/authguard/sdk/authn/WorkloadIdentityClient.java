@@ -20,8 +20,8 @@ import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
 
 /** One workload identity, OIDC server client credentials, one single-flight memory cache. */
-public final class AuthguardWorkloadSAClient {
-  private static final System.Logger LOGGER = System.getLogger(AuthguardWorkloadSAClient.class.getName());
+public final class WorkloadIdentityClient {
+  private static final System.Logger LOGGER = System.getLogger(WorkloadIdentityClient.class.getName());
   private static final ObjectMapper MAPPER = new ObjectMapper();
   private final URI endpoint;
   private final String clientId;
@@ -34,10 +34,10 @@ public final class AuthguardWorkloadSAClient {
   private String token;
   private long started;
   private long refreshAfter;
-  private AuthguardWorkloadSAException failure;
+  private WorkloadIdentityException failure;
   private long failedAt;
 
-  private AuthguardWorkloadSAClient(Builder options) {
+  private WorkloadIdentityClient(WorkloadIdentityBuilder options) {
     try { endpoint = URI.create(options.endpoint); }
     catch (RuntimeException error) { throw new IllegalArgumentException("Invalid Authguard token endpoint"); }
     String host = endpoint.getHost();
@@ -71,10 +71,10 @@ public final class AuthguardWorkloadSAClient {
     http = builder.build();
   }
 
-  public static Builder builder(String tokenEndpoint, String clientId) { return new Builder(tokenEndpoint, clientId); }
+  public static WorkloadIdentityBuilder builder(String tokenEndpoint, String clientId) { return new WorkloadIdentityBuilder(tokenEndpoint, clientId); }
 
-  public static AuthguardWorkloadSAClient fromEnvironment() {
-    Builder builder = builder(System.getenv().getOrDefault("AUTHGUARD__SDK__AUTHN__TOKEN_ENDPOINT", ""), System.getenv().getOrDefault("AUTHGUARD__SDK__AUTHN__CLIENT_ID", ""))
+  public static WorkloadIdentityClient fromEnvironment() {
+    WorkloadIdentityBuilder builder = builder(System.getenv().getOrDefault("AUTHGUARD__SDK__AUTHN__TOKEN_ENDPOINT", ""), System.getenv().getOrDefault("AUTHGUARD__SDK__AUTHN__CLIENT_ID", ""))
       .keyId(System.getenv("AUTHGUARD__SDK__AUTHN__KEY_ID"))
       .privateKeyFile(Path.of(System.getenv().getOrDefault("AUTHGUARD__SDK__AUTHN__PRIVATE_KEY_FILE", "")))
       .scope(System.getenv().getOrDefault("AUTHGUARD__SDK__AUTHN__SCOPE", ""));
@@ -89,7 +89,7 @@ public final class AuthguardWorkloadSAClient {
     long now = System.nanoTime();
     if (token != null && now - started < refreshAfter) return token;
     if (failure != null && now - failedAt < 1_000_000_000L) {
-      throw new AuthguardWorkloadSAException(failure.code(), failure.status());
+      throw new WorkloadIdentityException(failure.code(), failure.status());
     }
     token = null;
     failure = null;
@@ -101,17 +101,17 @@ public final class AuthguardWorkloadSAClient {
         || value.asText().length() > 262_144 || value.asText().chars().anyMatch(character -> character < 33 || character > 126)
         || !"Bearer".equalsIgnoreCase(reply.path("token_type").asText())
         || ttl == null || !ttl.isIntegralNumber() || !ttl.canConvertToLong() || ttl.asLong() <= 0) {
-        throw new AuthguardWorkloadSAException("invalid_response", 200);
+        throw new WorkloadIdentityException("invalid_response", 200);
       }
       long ttlNanos = ttl.asLong() > maxTtlNanos / 1_000_000_000L
         ? maxTtlNanos : Math.min(maxTtlNanos, ttl.asLong() * 1_000_000_000L);
-      if (System.nanoTime() - now >= ttlNanos) throw new AuthguardWorkloadSAException("expired_response", 200);
+      if (System.nanoTime() - now >= ttlNanos) throw new WorkloadIdentityException("expired_response", 200);
       started = now;
       refreshAfter = ttlNanos - Math.min(60_000_000_000L, ttlNanos / 10);
       token = value.asText();
       LOGGER.log(System.Logger.Level.DEBUG, "event=authguard.authn.token.succeeded outcome=success duration_ms={0}", (System.nanoTime() - now) / 1_000_000L);
       return token;
-    } catch (AuthguardWorkloadSAException error) {
+    } catch (WorkloadIdentityException error) {
       LOGGER.log(System.Logger.Level.WARNING, "event=authguard.authn.token.failed outcome=failure duration_ms={0}", (System.nanoTime() - now) / 1_000_000L);
       if (!Thread.currentThread().isInterrupted()) { failure = error; failedAt = System.nanoTime(); }
       throw error;
@@ -127,10 +127,10 @@ public final class AuthguardWorkloadSAClient {
     try {
       byte[] pem;
       try (InputStream input = Files.newInputStream(privateKeyFile)) { pem = input.readNBytes(65_537); }
-      if (pem.length > 65_536) throw new AuthguardWorkloadSAException("invalid_credential_source", 0);
+      if (pem.length > 65_536) throw new WorkloadIdentityException("invalid_credential_source", 0);
       String encoded = new String(pem, StandardCharsets.US_ASCII).replace("-----BEGIN PRIVATE KEY-----", "").replace("-----END PRIVATE KEY-----", "").replaceAll("\\s", "");
       var key = java.security.KeyFactory.getInstance("RSA").generatePrivate(new java.security.spec.PKCS8EncodedKeySpec(Base64.getDecoder().decode(encoded)));
-      if (((java.security.interfaces.RSAKey) key).getModulus().bitLength() < 2048) throw new AuthguardWorkloadSAException("invalid_credential_source", 0);
+      if (((java.security.interfaces.RSAKey) key).getModulus().bitLength() < 2048) throw new WorkloadIdentityException("invalid_credential_source", 0);
       var encoder = Base64.getUrlEncoder().withoutPadding();
       long now = java.time.Instant.now().getEpochSecond();
       String header = encoder.encodeToString(MAPPER.writeValueAsBytes(java.util.Map.of("alg", "RS256", "typ", "JWT", "kid", keyId)));
@@ -151,17 +151,17 @@ public final class AuthguardWorkloadSAClient {
       byte[] body = response.body();
       JsonNode data;
       try { data = MAPPER.readTree(body); }
-      catch (Exception error) { throw new AuthguardWorkloadSAException("invalid_response", response.statusCode()); }
+      catch (Exception error) { throw new WorkloadIdentityException("invalid_response", response.statusCode()); }
       if (response.statusCode() != 200) {
         String code = data == null ? "" : data.path("error").asText();
         if (!java.util.Set.of("invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type", "invalid_scope", "server_error", "temporarily_unavailable", "invalid_target").contains(code)) code = "token_endpoint_error";
-        throw new AuthguardWorkloadSAException(code, response.statusCode());
+        throw new WorkloadIdentityException(code, response.statusCode());
       }
-      if (data == null || !data.isObject()) throw new AuthguardWorkloadSAException("invalid_response", 200);
+      if (data == null || !data.isObject()) throw new WorkloadIdentityException("invalid_response", 200);
       return data;
-    } catch (AuthguardWorkloadSAException error) { throw error; }
-    catch (InterruptedException error) { Thread.currentThread().interrupt(); throw new AuthguardWorkloadSAException("interrupted", 0); }
-    catch (Exception error) { throw new AuthguardWorkloadSAException("token_transport_or_response_error", 0); }
+    } catch (WorkloadIdentityException error) { throw error; }
+    catch (InterruptedException error) { Thread.currentThread().interrupt(); throw new WorkloadIdentityException("interrupted", 0); }
+    catch (Exception error) { throw new WorkloadIdentityException("token_transport_or_response_error", 0); }
   }
 
   private static String encode(String value) { return URLEncoder.encode(value, StandardCharsets.UTF_8); }
@@ -213,10 +213,10 @@ public final class AuthguardWorkloadSAClient {
     } catch (Exception error) { throw new IllegalArgumentException("Authguard TLS CA file is invalid"); }
   }
 
-  public static final class AuthguardWorkloadSAException extends RuntimeException {
+  public static final class WorkloadIdentityException extends RuntimeException {
     private final String code;
     private final int status;
-    private AuthguardWorkloadSAException(String code, int status) {
+    private WorkloadIdentityException(String code, int status) {
       super("Authguard token request failed: " + code + " (HTTP " + status + ")");
       this.code = code; this.status = status;
     }
@@ -224,7 +224,7 @@ public final class AuthguardWorkloadSAClient {
     public int status() { return status; }
   }
 
-  public static final class Builder {
+  public static final class WorkloadIdentityBuilder {
     private final String endpoint;
     private final String clientId;
     private String keyId;
@@ -234,14 +234,14 @@ public final class AuthguardWorkloadSAClient {
     private Duration timeout = Duration.ofSeconds(10);
     private Path caFile;
     private boolean allowHttp;
-    private Builder(String tokenEndpoint, String clientId) { endpoint = tokenEndpoint; this.clientId = clientId; }
-    public Builder keyId(String value) { keyId = value; return this; }
-    public Builder privateKeyFile(Path value) { privateKeyFile = value; return this; }
-    public Builder scope(String value) { scope = value == null ? "" : value; return this; }
-    public Builder maxCacheTtl(Duration value) { maxTtl = value; return this; }
-    public Builder timeout(Duration value) { timeout = value; return this; }
-    public Builder tlsCaFile(Path value) { caFile = value; return this; }
-    public Builder allowInsecureLoopback(boolean value) { allowHttp = value; return this; }
-    public AuthguardWorkloadSAClient build() { return new AuthguardWorkloadSAClient(this); }
+    private WorkloadIdentityBuilder(String tokenEndpoint, String clientId) { endpoint = tokenEndpoint; this.clientId = clientId; }
+    public WorkloadIdentityBuilder keyId(String value) { keyId = value; return this; }
+    public WorkloadIdentityBuilder privateKeyFile(Path value) { privateKeyFile = value; return this; }
+    public WorkloadIdentityBuilder scope(String value) { scope = value == null ? "" : value; return this; }
+    public WorkloadIdentityBuilder maxCacheTtl(Duration value) { maxTtl = value; return this; }
+    public WorkloadIdentityBuilder timeout(Duration value) { timeout = value; return this; }
+    public WorkloadIdentityBuilder tlsCaFile(Path value) { caFile = value; return this; }
+    public WorkloadIdentityBuilder allowInsecureLoopback(boolean value) { allowHttp = value; return this; }
+    public WorkloadIdentityClient build() { return new WorkloadIdentityClient(this); }
   }
 }

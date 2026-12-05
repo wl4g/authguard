@@ -16,10 +16,10 @@ from urllib.parse import parse_qs, unquote_plus
 from cryptography.hazmat.primitives import serialization, hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 
-from sdk.authn import AuthguardWorkloadSAClient, AuthguardWorkloadSAError
+from sdk.authn import AuthnClient, WorkloadIdentityClient, WorkloadIdentityError
 
 
-class AuthguardWorkloadSAClientTest(unittest.TestCase):
+class WorkloadIdentityClientTest(unittest.TestCase):
     def setUp(self):
         self.key_file = (
             Path(__file__).resolve().parents[2] / "testdata/workload-key.pem"
@@ -71,7 +71,7 @@ class AuthguardWorkloadSAClientTest(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
 
     def client(self, **options):
-        return AuthguardWorkloadSAClient(
+        return WorkloadIdentityClient(
             token_endpoint=self.endpoint,
             client_id="workload:中",
             key_id="primary",
@@ -110,7 +110,7 @@ class AuthguardWorkloadSAClientTest(unittest.TestCase):
             "error_description": "secret:+ 中 authguard-token-1",
         }
         for _ in range(5):
-            with self.assertRaises(AuthguardWorkloadSAError) as error:
+            with self.assertRaises(WorkloadIdentityError) as error:
                 client.get_access_token()
             self.assertEqual(error.exception.code, "invalid_client")
             self.assertNotIn("secret", str(error.exception))
@@ -125,7 +125,7 @@ class AuthguardWorkloadSAClientTest(unittest.TestCase):
             client.get_access_token()
             path.write_text("invalid private key")
             client.invalidate_access_token()
-            with self.assertRaises(AuthguardWorkloadSAError):
+            with self.assertRaises(WorkloadIdentityError):
                 client.get_access_token()
             self.assertEqual(len(self.requests), 1)
             path.write_bytes(key)
@@ -133,7 +133,7 @@ class AuthguardWorkloadSAClientTest(unittest.TestCase):
             client.get_access_token()
             path.unlink()
             client.invalidate_access_token()
-            with self.assertRaises(AuthguardWorkloadSAError):
+            with self.assertRaises(WorkloadIdentityError):
                 client.get_access_token()
 
     def test_invalid_responses_redirects_and_timeout(self):
@@ -147,14 +147,14 @@ class AuthguardWorkloadSAClientTest(unittest.TestCase):
             {"access_token": "x", "token_type": "other", "expires_in": 600},
         ]:
             self.reply = value
-            with self.assertRaises(AuthguardWorkloadSAError):
+            with self.assertRaises(WorkloadIdentityError):
                 self.client().get_access_token()
         self.status = 302
-        with self.assertRaises(AuthguardWorkloadSAError):
+        with self.assertRaises(WorkloadIdentityError):
             self.client().get_access_token()
         self.status = 200
         self.delay = 0.2
-        with self.assertRaises(AuthguardWorkloadSAError):
+        with self.assertRaises(WorkloadIdentityError):
             self.client(timeout=0.02).get_access_token()
 
     def test_rejects_unsafe_or_ambiguous_configuration(self):
@@ -164,7 +164,7 @@ class AuthguardWorkloadSAClientTest(unittest.TestCase):
             "https://example.com/auth/oidc/token#fragment",
         ):
             with self.assertRaises(ValueError):
-                AuthguardWorkloadSAClient(
+                WorkloadIdentityClient(
                     token_endpoint=endpoint,
                     client_id="x",
                     key_id="primary",
@@ -172,7 +172,7 @@ class AuthguardWorkloadSAClientTest(unittest.TestCase):
                     allow_insecure_loopback=True,
                 )
         with self.assertRaises(ValueError):
-            AuthguardWorkloadSAClient(
+            WorkloadIdentityClient(
                 token_endpoint=self.endpoint,
                 client_id="workload",
                 key_id="",
@@ -181,10 +181,13 @@ class AuthguardWorkloadSAClientTest(unittest.TestCase):
             )
 
 
-class AuthguardWorkloadSAExampleTest(unittest.TestCase):
-    @unittest.skipUnless(os.environ.get("AUTHGUARD_E2E_SDK_EXAMPLE") == "true", "Invoked by the platform E2E runner")
+class AuthnClientExampleTest(unittest.TestCase):
+    @unittest.skipUnless(
+        os.environ.get("AUTHGUARD_E2E_SDK_EXAMPLE") == "true",
+        "Invoked by the platform E2E runner",
+    )
     def test_authguard_authn_client_example(self):
-        client = AuthguardWorkloadSAClient.from_env()
+        client = AuthnClient.from_env().workload_identity
         first = client.get_access_token()
         assert client.get_access_token() == first
         client.invalidate_access_token(first)
