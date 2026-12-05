@@ -33,6 +33,12 @@ spec:
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: { drop: ["ALL"] }
+          args:
+            {{- range $listener := list "admin.http" "query.http" "collector.otlp.grpc" "collector.otlp.http" "collector.grpc" "collector.http" "query.grpc" }}
+            - --{{ $listener }}.tls.enabled=true
+            - --{{ $listener }}.tls.cert=/etc/jaeger/tls/tls.crt
+            - --{{ $listener }}.tls.key=/etc/jaeger/tls/tls.key
+            {{- end }}
           env:
             - { name: COLLECTOR_OTLP_ENABLED, value: "true" }
             - { name: SPAN_STORAGE_TYPE, value: "memory" }
@@ -44,17 +50,23 @@ spec:
             - { name: query-http, containerPort: 16686 }
             - { name: admin-http, containerPort: 14269 }
           startupProbe:
-            httpGet: { path: /, port: admin-http }
+            httpGet: { path: /, port: admin-http, scheme: HTTPS }
             periodSeconds: 2
             failureThreshold: 30
           readinessProbe:
-            httpGet: { path: /, port: admin-http }
+            httpGet: { path: /, port: admin-http, scheme: HTTPS }
             periodSeconds: 5
             timeoutSeconds: 2
           livenessProbe:
-            httpGet: { path: /, port: admin-http }
+            httpGet: { path: /, port: admin-http, scheme: HTTPS }
             periodSeconds: 10
             timeoutSeconds: 2
+          volumeMounts:
+            - { name: tls, mountPath: /etc/jaeger/tls, readOnly: true }
           resources:
             {{- toYaml .Values.jaeger.resources | nindent 12 }}
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ include "authguard.certs.secretName" (dict "root" . "component" "jaeger") }}
 {{- end }}

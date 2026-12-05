@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 import time
+import yaml
 from contextlib import closing
 from verifier.context import VerificationContext, VerificationResult, BaseVerifier
 
@@ -30,12 +31,165 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
         )
 
     @staticmethod
+    def _verify_runtime_fixture(scenario_data: dict, errors: list[str]) -> None:
+        path = E2EOtherDefinitions.AUTHGUARD_CONFIG_DIR / "authguard.yaml"
+        try:
+            runtime = yaml.safe_load(path.read_text())
+        except yaml.YAMLError as failure:
+            errors.append(
+                f"Runtime fixture must be valid YAML before topology substitution: {failure}"
+            )
+            return
+        authn = runtime.get("authn", {})
+        authz = runtime.get("authz", {})
+        if list(authn) != ["canonical", "resign", "standalone", "federation"]:
+            errors.append(
+                "AuthN runtime sections must be canonical, resign, standalone, federation in that order"
+            )
+        if list(authz) != ["principal_discovery", "identity", "scope_delivery"]:
+            errors.append(
+                "AuthZ runtime sections must be principal_discovery, identity, scope_delivery in that order"
+            )
+        server = runtime.get("server", {})
+        if any(
+            key in server
+            for key in ("host", "port", "authn_port", "scope_port", "service_name")
+        ):
+            errors.append(
+                "Runtime listener configuration must use server.authn/server.authz"
+            )
+        for component, bindings in (
+            ("authn", ("api_http_bind",)),
+            ("authz", ("api_http_bind", "ext_auth_grpc_bind", "scope_grpc_bind")),
+        ):
+            settings = server.get(component, {})
+            if not settings.get("service_name"):
+                errors.append(f"server.{component}.service_name is required")
+            for binding in bindings:
+                value = settings.get(binding)
+                if (
+                    component == "authz"
+                    and binding == "api_http_bind"
+                    and value is None
+                ):
+                    continue
+                if not isinstance(value, str) or not re.fullmatch(
+                    r"(?:\[[0-9a-fA-F:]+\]|[0-9.]+):[0-9]{1,5}", value
+                ):
+                    errors.append(
+                        f"server.{component}.{binding} must be one socket binding"
+                    )
+        federation = authn.get("federation", {})
+        for protocol in ("ldap", "oidc", "saml"):
+            if not isinstance(federation.get(protocol), dict):
+                errors.append(
+                    f"AuthN federation.{protocol} must be one configured server"
+                )
+        oauth = federation.get("oauth2", {}).get("providers", {})
+        expected = {
+            flow["provider_id"]
+            for flow in scenario_data.get("authn", {}).get("provider_flows", [])
+        }
+        if set(oauth) != expected:
+            errors.append(
+                "Runtime OAuth2 provider map must match all five provider-flow fixtures"
+            )
+        discovery = authz.get("principal_discovery", {})
+        protocols = ("ldap", "scim", "keycloak", "custom")
+        if list(discovery) != list(protocols):
+            errors.append(
+                "Discovery must define one ldap/scim/keycloak/custom entry in that order"
+            )
+        for protocol in protocols:
+            if not isinstance(discovery.get(protocol), dict):
+                errors.append(
+                    f"AuthZ principal_discovery.{protocol} must be one configuration"
+                )
+        canonical = authn.get("canonical", {})
+        expected_linking = (
+            scenario_data.get("authn", {}).get("account_linking", {}).get("strategy")
+        )
+        if canonical.get("account_linking", {}).get("strategy") != expected_linking:
+            errors.append(
+                "Runtime canonical account-linking strategy differs from the scenario data"
+            )
+        opaque_maps = {
+            "headers",
+            "query",
+            "body",
+            "claims",
+            "trusted_claims",
+            "attribute_mapping",
+            "settings",
+            "jwks",
+        }
+        indexed_maps = {
+            "applications",
+            "providers",
+            "clients",
+            "allow_link",
+            "eip155",
+            "bip122",
+        }
+        credential_fields = {
+            "private_key_base64",
+            "credential_encryption_key_base64",
+            "trust_ca_cert_base64",
+            "client_secret",
+            "api_key",
+            "bind_password",
+            "direct_context_hmac_key",
+        }
+
+        def inspect(value, path=()):
+            if isinstance(value, list):
+                for item in value:
+                    inspect(item, path)
+            elif isinstance(value, dict):
+                parent = path[-1] if path else ""
+                if parent in opaque_maps:
+                    return  # Protocol headers, claims, attributes and JWKs retain wire spelling.
+                for key, item in value.items():
+                    if parent not in indexed_maps and not re.fullmatch(
+                        r"[a-z][a-z0-9_]*", str(key)
+                    ):
+                        errors.append(
+                            "Runtime config key must use snake_case: "
+                            + ".".join((*path, str(key)))
+                        )
+                    if key in {
+                        "private_key",
+                        "private_key_b64",
+                        "certificate_b64",
+                        "credential_encryption_key",
+                    }:
+                        errors.append(
+                            "Runtime key/certificate material must use *_base64 or *_file: "
+                            + ".".join((*path, key))
+                        )
+                    if key in credential_fields and isinstance(item, str):
+                        for variable in re.findall(r"\$\{([A-Z0-9_]+)\}", item):
+                            if not re.fullmatch(
+                                r"AG_[A-Z0-9]+_[A-Z0-9]+(?:_[A-Z0-9]+)+", variable
+                            ):
+                                errors.append(
+                                    "Explicit secret references must use AG_<MODULE>_<DOMAIN> names: "
+                                    + variable
+                                )
+                    inspect(item, (*path, str(key)))
+
+        inspect(runtime)
+
+    @staticmethod
     def _verify(_context: VerificationContext) -> VerificationResult:
         started = time.monotonic()
         errors: list[str] = []
         sql = E2EOtherDefinitions.AUTHGUARD_INIT_SQL_PATH.read_text(encoding="utf-8")
         scenario_data = json.loads(
             E2EOtherDefinitions.SCENARIOS_PATH.read_text(encoding="utf-8")
+        )
+        E2ES02ScenarioDataConsistencyVerifier._verify_runtime_fixture(
+            scenario_data, errors
         )
         mock_idp = (
             E2EOtherDefinitions.DEPLOY_DIR

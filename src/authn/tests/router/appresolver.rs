@@ -12,19 +12,22 @@ struct ApplicationTestData;
 impl ApplicationTestData {
     fn config() -> AuthnProperties {
         AuthnProperties {
-            applications: BTreeMap::from([(
-                "example-app".to_string(),
-                ApplicationProperties {
-                    hosts: BTreeSet::from(["app.example.com".to_string()]),
-                    display_name: "Example App".to_string(),
-                    logo: "/auth/assets/themes/custom/example-app.svg".to_string(),
-                    theme: Some(ApplicationThemeProperties {
-                        id: "example-app".to_string(),
-                        stylesheet: "/auth/assets/themes/custom/example-app.css".to_string(),
-                    }),
-                    return_uris: vec!["https://app.example.com/**".to_string()],
-                },
-            )]),
+            canonical: authguard_common::config::CanonicalAuthnProperties {
+                applications: BTreeMap::from([(
+                    "example-app".to_string(),
+                    ApplicationProperties {
+                        hosts: BTreeSet::from(["app.example.com".to_string()]),
+                        display_name: "Example App".to_string(),
+                        logo: "/auth/assets/themes/custom/example-app.svg".to_string(),
+                        theme: Some(ApplicationThemeProperties {
+                            id: "example-app".to_string(),
+                            stylesheet: "/auth/assets/themes/custom/example-app.css".to_string(),
+                        }),
+                        return_uris: vec!["https://app.example.com/**".to_string()],
+                    },
+                )]),
+                ..Default::default()
+            },
             ..AuthnProperties::default()
         }
     }
@@ -76,8 +79,8 @@ fn rejects_return_target_for_an_unknown_application_host() {
 #[test]
 fn interaction_continuation_requires_issuer_origin_and_bounded_id() {
     let mut config = AuthnProperties::default();
-    config.oidc.enabled = true;
-    config.token.issuer = "https://login.example.com:8443".into();
+    config.standalone.oidc.enabled = true;
+    config.canonical.token.issuer = "https://login.example.com:8443".into();
     let headers = ApplicationTestData::headers("login.example.com:8443");
     let resolver = ApplicationResolver::new(&config, &headers);
     assert_eq!(

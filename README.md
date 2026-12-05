@@ -120,11 +120,16 @@ file and cloud-provider variants are documented in the
 
 ```bash
 export AUTHGUARD_NAMESPACE=authguard
-export AUTHGUARD_SECRET_FILE=authguard-secrets.env
-cp deploy/helm/authguard/bootstrap/authguard-secret.env.example "$AUTHGUARD_SECRET_FILE"
-# Replace every placeholder with a production secret value.
-deploy/helm/authguard/bootstrap/setup-secret-k8s.sh \
-  --namespace "$AUTHGUARD_NAMESPACE" --secret-file "$PWD/$AUTHGUARD_SECRET_FILE"
+for AUTHGUARD_COMPONENT in authn authz; do
+  cp "deploy/helm/authguard/bootstrap/authguard-${AUTHGUARD_COMPONENT}.env.example" \
+    "authguard-${AUTHGUARD_COMPONENT}.env"
+done
+# Fill each role's secret file, then bootstrap its credential Secret.
+for AUTHGUARD_COMPONENT in authn authz; do
+  deploy/helm/authguard/bootstrap/setup-secret-k8s.sh \
+    --component "$AUTHGUARD_COMPONENT" --namespace "$AUTHGUARD_NAMESPACE" \
+    --secret-file "$PWD/authguard-${AUTHGUARD_COMPONENT}.env"
+done
 ```
 
 Then install an immutable chart version:
@@ -137,12 +142,13 @@ helm upgrade --install authguard oci://ghcr.io/wl4g/authguard-charts \
   --set authguard.authn.image.repository=ghcr.io/wl4g/authguard \
   --set authguard.authz.image.repository=ghcr.io/wl4g/authguard \
   --set authguard.web.image.repository=ghcr.io/wl4g/authguard-web \
-  --set secrets.kubernetes.existingSecret=authguard-secrets
+  --set secrets.kubernetes.authnSecretName=authguard-authn-secrets \
+  --set secrets.kubernetes.authzSecretName=authguard-authz-secrets
 ```
 
 For a single-host deployment without Kubernetes, use the
 [Docker Compose topology](deploy/docker/README.md). It uses the same
-`AUTHGUARD__...` secret keys as Helm.
+role-specific secret bundles as Helm.
 
 Authentication-only deployment:
 
@@ -163,7 +169,14 @@ Both services mount the same `authguard.authguard-config`. Supply a production
 file with `--set-file authguard.authguard-config=authguard.yaml`; nested values
 may also be overridden with `AUTHGUARD__...` environment variables.
 
-Store credentials in `authguard-secrets`. Runtime fields are documented in
+Runtime configuration uses snake_case: `server.authn` / `server.authz` own listeners;
+`authn` groups `canonical`, `resign`, `standalone`, and `federation`; `authz` groups
+`principal_discovery`, `identity`, and `scope_delivery`. Certificate/key material uses
+`*_base64` or `*_file`, with base64 taking precedence. Automatic nested overrides use
+`AUTHGUARD__...`; explicit `${AG_<MODULE>_<DOMAIN>_...}` placeholders select short secret keys.
+
+Credentials use separate AuthN/AuthZ Secrets through `secrets.<provider>.authnSecretName`
+and `authzSecretName`. Runtime fields are documented in
 [`etc/authguard.yaml`](etc/authguard.yaml); chart settings and secret bootstrap
 options are in the [Helm guide](deploy/helm/authguard/README.md).
 
@@ -171,7 +184,7 @@ options are in the [Helm guide](deploy/helm/authguard/README.md).
 
 ### Pre-authorize Principals and policy
 
-Manage Principals and resource policy through the Dashboard or console. Configure the console target and credential with `authz.api.host/port/token`; service listeners use `server.*` in the same YAML (`server.authn_port` for AuthN). `--config` / `-c` is the sole configuration argument:
+Manage Principals and resource policy through the Dashboard or console. The console derives its HTTPS target from `server.authz.api_http_bind` and reads `server.authz.api_key`; AuthN uses `server.authn.api_http_bind`. AuthZ also exposes `ext_auth_grpc_bind` and `scope_grpc_bind`. `--config` / `-c` is the sole configuration argument:
 
 ```bash
 agctl() {

@@ -29,15 +29,17 @@ stringData:
   {{ $component }}-password: {{ $workload.databasePassword | quote }}
   {{ $component }}-schema: {{ $workload.schema | quote }}
   {{- if hasPrefix "spring-" $component }}
-  {{ $component }}-url: {{ printf "jdbc:postgresql://%s.%s.svc.cluster.local:5432/%s?sslmode=disable&currentSchema=%s" $name $.Release.Namespace $.Values.databaseBootstrap.database $workload.schema | quote }}
+  {{ $component }}-url: {{ printf "jdbc:postgresql://%s.%s.svc.cluster.local:5432/%s?sslmode=verify-full&sslrootcert=/etc/authguard/tls/ca.crt&currentSchema=%s" $name $.Release.Namespace $.Values.databaseBootstrap.database $workload.schema | quote }}
   {{- else }}
-  {{ $component }}-url: {{ printf "postgresql://%s:%s@%s.%s.svc.cluster.local:5432/%s?sslmode=disable&options=-csearch_path%%3D%s" $workload.databaseUsername $workload.databasePassword $name $.Release.Namespace $.Values.databaseBootstrap.database $workload.schema | quote }}
+  {{ $component }}-url: {{ printf "postgresql://%s:%s@%s.%s.svc.cluster.local:5432/%s?sslmode=verify-full&sslrootcert=/etc/authguard/tls/ca.crt&options=-csearch_path%%3D%s" $workload.databaseUsername $workload.databasePassword $name $.Release.Namespace $.Values.databaseBootstrap.database $workload.schema | quote }}
   {{- end }}
   {{- end }}
   10-e2e-authguard-init.sh: |
     #!/bin/bash
     set -euo pipefail
     export PGPASSWORD="${POSTGRESQL_POSTGRES_PASSWORD}"
+    export PGSSLMODE=verify-full
+    export PGSSLROOTCERT=/etc/postgresql/trust/ca.crt
     psql --host=127.0.0.1 --username=postgres --dbname="${POSTGRESQL_DATABASE}" \
       --set=ON_ERROR_STOP=1 \
       --set=role_name={{ .Values.databaseBootstrap.authguardUsername | quote }} \

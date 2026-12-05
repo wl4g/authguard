@@ -58,12 +58,13 @@ impl PasswordStandaloneHandler {
         let application = authguard_common::config::AppConfig::get();
         let authn = application.get_authn();
         let config = authn.standalone.clone();
-        if !config.enabled && !authn.totp.enabled {
+        if !config.password.enabled && !authn.standalone.password.totp.enabled {
             return Ok(None);
         }
         let challenges = server.challenges.clone();
         Ok(Some(Self {
             password: config
+                .password
                 .enabled
                 .then(|| PasswordVerifier::new(config.password.min_length))
                 .transpose()?,
@@ -73,7 +74,7 @@ impl PasswordStandaloneHandler {
             challenges,
             oidc: server.oidc.clone(),
             principals: server.principals.clone(),
-            challenge_ttl: authn.challenge_ttl,
+            challenge_ttl: authn.standalone.password.totp.challenge_ttl,
         }))
     }
 

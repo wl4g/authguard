@@ -6,6 +6,8 @@
 {{- $jaegerName := include "customer-growth-e2e.jaegerName" . -}}
 {{- range $component, $workload := .Values.workloads }}
 {{- $name := include "customer-growth-e2e.workloadName" (dict "root" $root "component" $component) -}}
+{{ include "customer-growth-e2e.certificate" (dict "root" $root "name" $name) }}
+---
 apiVersion: v1
 kind: Service
 metadata:
@@ -28,7 +30,7 @@ spec:
   targetRefs: [{ group: "", kind: Service, name: {{ $name }} }]
   validation:
     hostname: {{ printf "%s.%s.svc" $name $root.Release.Namespace | quote }}
-    caCertificateRefs: [{ group: "", kind: Secret, name: authguard-ca }]
+    caCertificateRefs: [{ group: "", kind: Secret, name: {{ $name }}-tls }]
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -74,6 +76,8 @@ spec:
             - { name: TLS_CERTIFICATE_FILE, value: /etc/authguard/tls/tls.crt }
             - { name: TLS_PRIVATE_KEY_FILE, value: /etc/authguard/tls/tls.key }
             - { name: AUTHGUARD_GRPC_TLS_CA_FILE, value: /etc/authguard/tls/ca.crt }
+            - { name: OTEL_EXPORTER_OTLP_CERTIFICATE, value: /etc/authguard/tls/ca.crt }
+            - { name: SSL_CERT_FILE, value: /etc/authguard/tls/ca.crt }
             - { name: OTEL_TRACES_SAMPLER, value: always_on }
             - { name: DATABASE_USERNAME, valueFrom: { secretKeyRef: { name: {{ $postgresqlName }}-credentials, key: {{ $component }}-username } } }
       containers:
@@ -99,6 +103,8 @@ spec:
             - { name: AUTHGUARD__SDK__AUTHN__TLS_CA_FILE, value: /etc/workload/ca.pem }
             - { name: NOTIFICATION_URL, value: {{ $workload.authn.notificationUrl | quote }} }
             {{- end }}
+            - { name: OTEL_EXPORTER_OTLP_CERTIFICATE, value: /etc/authguard/tls/ca.crt }
+            - { name: SSL_CERT_FILE, value: /etc/authguard/tls/ca.crt }
             - { name: OTEL_TRACES_SAMPLER, value: always_on }
             - { name: PORT, value: "8080" }
             - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: {{ $postgresqlName }}-credentials, key: {{ $component }}-url } } }
@@ -109,9 +115,9 @@ spec:
             - { name: AUTHGUARD_GRPC_TLS, value: {{ $authguard.grpcTLS | quote }} }
             - { name: OTEL_SERVICE_NAME, value: {{ $component | quote }} }
             - { name: OTEL_TRACING_ENABLED, value: "true" }
-            - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ printf "http://%s:4318" $jaegerName | quote }} }
-            - { name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, value: {{ printf "http://%s:4318/v1/traces" $jaegerName | quote }} }
-            - { name: AUTHGUARD_OTEL_GRPC_ENDPOINT, value: {{ printf "http://%s:4317" $jaegerName | quote }} }
+            - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ printf "https://%s:4318" $jaegerName | quote }} }
+            - { name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, value: {{ printf "https://%s:4318/v1/traces" $jaegerName | quote }} }
+            - { name: AUTHGUARD_OTEL_GRPC_ENDPOINT, value: {{ printf "https://%s:4317" $jaegerName | quote }} }
             - name: AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY
               valueFrom:
                 secretKeyRef:
@@ -150,7 +156,7 @@ spec:
             {{- end }}
       volumes:
         - name: tls
-          secret: { secretName: {{ $component }}-tls }
+          secret: { secretName: {{ $name }}-tls }
         {{- if $workload.authn }}
         - name: workload-identity
           secret: { secretName: {{ $workload.authn.secretName | quote }}, defaultMode: 0440 }

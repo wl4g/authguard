@@ -108,10 +108,10 @@ impl<T> OAuth2LikeProvider<T> {
         client_secret_parameter: &str,
     ) -> TokenExchangeRequest {
         let variables = BTreeMap::from([
-            ("clientId", callback.client_id.as_str()),
-            ("clientSecret", callback.client_secret.as_str()),
-            ("authorizationCode", callback.authorization_code.as_str()),
-            ("redirectUri", callback.redirect_uri.as_str()),
+            ("client_id", callback.client_id.as_str()),
+            ("client_secret", callback.client_secret.as_str()),
+            ("code", callback.authorization_code.as_str()),
+            ("redirect_uri", callback.redirect_uri.as_str()),
         ]);
         let mut headers = Self::render_map(&self.config.token.headers, &variables);
         let mut query = Self::render_map(&self.config.token.query, &variables);
@@ -289,7 +289,7 @@ impl<T> OAuth2LikeProvider<T> {
             .values()
             .chain(config.query.values())
             .chain(config.body.values())
-            .any(|value| value.contains("${clientId}") || value.contains("${clientSecret}"))
+            .any(|value| value.contains("{{client_id}}") || value.contains("{{client_secret}}"))
     }
 
     fn render_map(
@@ -301,7 +301,7 @@ impl<T> OAuth2LikeProvider<T> {
             .map(|(name, template)| {
                 let rendered =
                     variables.iter().fold(template.clone(), |value, (variable, replacement)| {
-                        value.replace(&format!("${{{variable}}}"), replacement)
+                        value.replace(&format!("{{{{{variable}}}}}"), replacement)
                     });
                 (name.clone(), rendered)
             })

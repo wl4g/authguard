@@ -1,7 +1,7 @@
 {
   "realm": "example-corp",
   "enabled": true,
-  "sslRequired": "none",
+  "sslRequired": "all",
   "registrationAllowed": false,
   "resetPasswordAllowed": false,
   "loginWithEmailAllowed": false,
@@ -170,13 +170,18 @@
       "enabled": true,
       "protocol": "openid-connect",
       "publicClient": false,
-      "secret": "${E2E_AUTHGUARD_PRINCIPAL_DISCOVERY_CLIENT_SECRET}",
       "standardFlowEnabled": false,
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": true,
       "authorizationServicesEnabled": false,
-      "fullScopeAllowed": true
+      "fullScopeAllowed": true,
+      "clientAuthenticatorType": "client-jwt",
+      "attributes": {
+        "use.jwks.url": "false",
+        "use.jwks.string": "true",
+        "jwks.string": "${E2E_AUTHGUARD_DISCOVERY_JWKS}"
+      }
     },
     {
       "id": "99999999-9999-4999-8999-999999999999",

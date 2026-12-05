@@ -149,24 +149,25 @@ impl ConsoleOptions {
         self,
         config: &authguard_common::config::AppConfigProperties,
     ) -> anyhow::Result<()> {
-        let api = &config.authz.api;
-        if api.token.trim().is_empty() {
-            bail!("authz.api.token is required");
+        let api = &config.server.authz;
+        if api.api_key.trim().is_empty() {
+            bail!("server.authz.api_key is required");
         }
-        let host = if api.host.is_unspecified() {
+        let bind =
+            api.api_http_bind.context("server.authz.api_http_bind is required for the console")?;
+        let host = if bind.ip().is_unspecified() {
             std::net::IpAddr::from([127, 0, 0, 1])
         } else {
-            api.host
+            bind.ip()
         };
-        let endpoint = if api.endpoint.is_empty() {
-            format!("https://{}", std::net::SocketAddr::new(host, api.port))
-        } else {
-            api.endpoint.clone()
-        };
-        let mut client = ConsoleClient::new(&endpoint, api.token.clone())?;
+        let endpoint = format!("https://{}", std::net::SocketAddr::new(host, bind.port()));
+        let mut client = ConsoleClient::new(&endpoint, api.api_key.clone())?;
         let mut http = reqwest::Client::builder();
-        let chain = std::fs::read(&config.server.tls.certificate_file)
-            .context("read console TLS trust chain")?;
+        let chain = authguard_common::utils::key_material::material_bytes(
+            &config.server.tls.certificate_base64,
+            &config.server.tls.certificate_file,
+        )?
+        .context("console TLS trust certificate is required")?;
         for certificate in reqwest::Certificate::from_pem_bundle(&chain)? {
             http = http.add_root_certificate(certificate);
         }

@@ -13,7 +13,7 @@ pub use keycloak::KeycloakPrincipalDiscovery;
 pub use ldap::LdapPrincipalDiscovery;
 pub use scim::{
     ScimErrorResponse, ScimGroupResource, ScimListQuery, ScimListResponse, ScimPatchRequest,
-    ScimPrincipalDiscovery, ScimUserResource, ERROR_SCHEMA, LIST_SCHEMA,
+    ScimPrincipalDiscovery, ScimSearchDiscovery, ScimUserResource, ERROR_SCHEMA, LIST_SCHEMA,
 };
 pub(crate) use scim::{
     ScimProjectionEvent, ScimProvisioningRequest, ScimResource, ScimStoredResource,
@@ -34,40 +34,29 @@ impl PrincipalDiscoveryComponent {
         let app_config = crate::config::AppConfig::get();
         let config = &app_config.get_authz().principal_discovery;
         let mut federated: Vec<Arc<dyn IPrincipalSearchDiscovery>> = Vec::new();
-        for keycloak in config.keycloak.iter().filter(|entry| entry.enabled) {
-            let secret = Self::credential(
-                &keycloak.auth.client_secret,
-                &keycloak.auth.client_secret_file,
-                "Keycloak client secret",
-            )?;
-            let provider = KeycloakPrincipalDiscovery::with_client_credentials(
-                keycloak,
-                &keycloak.auth.client_id,
-                secret,
-            )
-            .context("configure Keycloak IamPrincipalInfo discovery")?;
+        if config.keycloak.enabled {
+            let provider = KeycloakPrincipalDiscovery::new(&config.keycloak)
+                .context("configure Keycloak Principal discovery")?;
             Self::add_search_provider(&mut federated, provider)?;
         }
-        for ldap in config.ldap.iter().filter(|entry| entry.enabled) {
-            let password = Self::credential(
-                &ldap.auth.bind_password,
-                &ldap.auth.bind_password_file,
+        if config.ldap.enabled {
+            let mut resolved = config.ldap.clone();
+            resolved.auth.bind_password = Self::credential(
+                &resolved.auth.bind_password,
+                &resolved.auth.bind_password_file,
                 "LDAP bind password",
             )?;
-            let mut resolved = ldap.clone();
-            resolved.auth.bind_password = password;
             let provider = LdapPrincipalDiscovery::new(&resolved)
-                .context("configure LDAP IamPrincipalInfo discovery")?;
+                .context("configure LDAP Principal discovery")?;
             Self::add_search_provider(&mut federated, provider)?;
         }
-        for custom in config.custom.iter().filter(|entry| entry.enabled) {
-            let token =
-                Self::credential(&custom.jwt_token, &custom.jwt_token_file, "custom JWT token")?;
-            let mut resolved = custom.clone();
-            resolved.jwt_token = token;
-            let provider = CustomPrincipalDiscovery::new(&resolved)
-                .context("configure HTTP IamPrincipalInfo discovery")?;
+        if config.custom.enabled {
+            let provider = CustomPrincipalDiscovery::new(&config.custom)
+                .context("configure custom Principal discovery")?;
             Self::add_search_provider(&mut federated, provider)?;
+        }
+        if config.scim.enabled && !config.scim.endpoint.is_empty() {
+            Self::add_search_provider(&mut federated, ScimSearchDiscovery::new(&config.scim)?)?;
         }
         let scim = config
             .scim

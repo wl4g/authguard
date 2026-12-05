@@ -1,8 +1,11 @@
 {{- if and .Values.support.enabled .Values.ldap.enabled -}}
+{{- $name := include "customer-growth-e2e.ldapName" . -}}
+{{ include "customer-growth-e2e.certificate" (dict "root" . "name" $name) }}
+---
 {{- $bindPassword := .Values.ldap.bindPassword -}}
-{{- $principal := lookup "v1" "Secret" .Release.Namespace "principal-discovery-credentials" -}}
-{{- if and $principal (hasKey $principal.data "AUTHGUARD__AUTHZ__PRINCIPAL_DISCOVERY__LDAP__INDEX_0__AUTH__BIND_PASSWORD") -}}
-{{- $bindPassword = index $principal.data "AUTHGUARD__AUTHZ__PRINCIPAL_DISCOVERY__LDAP__INDEX_0__AUTH__BIND_PASSWORD" | b64dec -}}
+{{- $principal := lookup "v1" "Secret" .Release.Namespace (include "customer-growth-e2e.authzSecretName" .) -}}
+{{- if and $principal (hasKey $principal.data "AG_AUTHZ_LDAP_BIND_PASSWORD") -}}
+{{- $bindPassword = index $principal.data "AG_AUTHZ_LDAP_BIND_PASSWORD" | b64dec -}}
 {{- end -}}
 apiVersion: v1
 kind: Secret
@@ -82,6 +85,7 @@ spec:
           resources:
             {{- toYaml .Values.ldap.resources | nindent 12 }}
           volumeMounts:
+            - {name: tls, mountPath: /etc/glauth/tls, readOnly: true}
             - name: config
               mountPath: /app/config/config.cfg
               subPath: ldap-config.cfg
@@ -89,6 +93,8 @@ spec:
             - name: tmp
               mountPath: /tmp
       volumes:
+        - name: tls
+          secret: {secretName: {{ $name }}-tls}
         - name: config
           secret:
             secretName: {{ $secretName }}

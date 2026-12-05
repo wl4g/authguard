@@ -10,8 +10,7 @@ services:
     - /etc/authguard/authguard.yaml
     - authz
     environment:
-      AUTHGUARD__SERVER__SERVICE_NAME: authguard-authz
-      AUTHGUARD__MGMT__OTEL__ENDPOINT: http://jaeger:4317
+      AUTHGUARD__MGMT__OTEL__ENDPOINT: https://jaeger:4317
     ports:
     - 127.0.0.1::8080
     - 127.0.0.1::8081
@@ -52,8 +51,7 @@ services:
     - /etc/authguard/authguard.yaml
     - authn
     environment:
-      AUTHGUARD__SERVER__SERVICE_NAME: authguard-authn
-      AUTHGUARD__MGMT__OTEL__ENDPOINT: http://jaeger:4317
+      AUTHGUARD__MGMT__OTEL__ENDPOINT: https://jaeger:4317
     ports:
     - 127.0.0.1::8082
     - 127.0.0.1::${AUTHGUARD_E2E_MGMT_PORT:-9091}
@@ -100,6 +98,10 @@ services:
   jaeger:
     image: ${AUTHGUARD_E2E_JAEGER_IMAGE:?use util/images.py}
     ports:
+    - 127.0.0.1::14269
+    - 127.0.0.1::14268
+    - 127.0.0.1::14250
+    - 127.0.0.1::16685
     - 127.0.0.1::4317
     - 127.0.0.1::4318
     - 127.0.0.1::16686
@@ -128,10 +130,6 @@ services:
         condition: service_started
       notification:
         condition: service_started
-    volumes:
-    - ${AUTHGUARD_E2E_RUNTIME_DIR}/tls.crt:/etc/envoy/tls/tls.crt:ro
-    - ${AUTHGUARD_E2E_RUNTIME_DIR}/tls.key:/etc/envoy/tls/tls.key:ro
-    - ${AUTHGUARD_E2E_RUNTIME_DIR}/ca.crt:/etc/envoy/tls/ca.crt:ro
     networks:
       default:
         aliases:

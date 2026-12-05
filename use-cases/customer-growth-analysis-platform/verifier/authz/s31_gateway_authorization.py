@@ -868,11 +868,11 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
         if actual != expected:
             raise RuntimeError(f"{label}: expected delta {expected}, got {actual}")
 
-    @staticmethod
-    def _envoy_auth_counters(port: int) -> dict[str, int]:
+    def _envoy_auth_counters(self, port: int) -> dict[str, int]:
         with request.urlopen(
-            f"http://127.0.0.1:{port}/stats?filter=(jwt_authn|ext_authz)&format=json",
+            self.envoy_admin_url(port, "/stats?filter=(jwt_authn|ext_authz)&format=json"),
             timeout=15,
+            context=self.envoy_admin_context(),
         ) as response:
             stats = json.loads(response.read()).get("stats", [])
         suffixes = {
@@ -931,7 +931,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
             }
         ).encode()
         token_request = request.Request(
-            f"http://127.0.0.1:{port}/realms/example-corp/protocol/openid-connect/token",
+            f"https://127.0.0.1:{port}/realms/example-corp/protocol/openid-connect/token",
             data=payload,
             method="POST",
             headers={
@@ -939,7 +939,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
                 **(headers or {}),
             },
         )
-        with request.urlopen(token_request, timeout=15) as response:
+        with request.urlopen(token_request, timeout=15, context=self.tls_context()) as response:
             return json.loads(response.read())["access_token"]
 
     def _verify_distributed_trace(

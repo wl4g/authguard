@@ -7,17 +7,20 @@ use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct SamlProviderProperties {
+    pub enabled: bool,
+    pub provider_id: String,
+    pub tls: Option<super::ClientTlsProperties>,
     pub issuer: String,
     pub entity_id: String,
     pub metadata_url: String,
     pub metadata_file: String,
     pub callback_url: String,
     pub private_key_file: String,
-    pub private_key_b64: String,
+    pub private_key_base64: String,
     pub certificate_file: String,
-    pub certificate_b64: String,
+    pub certificate_base64: String,
     pub name_id_format: String,
     pub attribute_mapping: BTreeMap<String, String>,
     #[serde(with = "humantime_serde")]
@@ -28,15 +31,18 @@ pub struct SamlProviderProperties {
 impl Default for SamlProviderProperties {
     fn default() -> Self {
         Self {
+            enabled: false,
+            provider_id: "corporate-saml".into(),
+            tls: None,
             issuer: String::new(),
             entity_id: String::new(),
             metadata_url: String::new(),
             metadata_file: String::new(),
             callback_url: String::new(),
             private_key_file: String::new(),
-            private_key_b64: String::new(),
+            private_key_base64: String::new(),
             certificate_file: String::new(),
-            certificate_b64: String::new(),
+            certificate_base64: String::new(),
             name_id_format: "urn:oasis:names:tc:SAML:2.0:nameid-format:persistent".into(),
             attribute_mapping: BTreeMap::new(),
             request_timeout: Duration::from_secs(10),
@@ -51,12 +57,10 @@ impl SamlProviderProperties {
     /// # Errors
     /// Rejects ambiguous metadata, insecure transport, and incomplete signing configuration.
     pub fn validate(&self) -> Result<()> {
-        let keys = usize::from(!self.private_key_file.is_empty())
-            + usize::from(!self.private_key_b64.is_empty());
-        let certificates = usize::from(!self.certificate_file.is_empty())
-            + usize::from(!self.certificate_b64.is_empty());
-        if keys > 1 || certificates > 1 || keys != certificates {
-            bail!("SAML requires one private key source and one certificate source when request signing is configured");
+        let keys = !self.private_key_file.is_empty() || !self.private_key_base64.is_empty();
+        let certificates = !self.certificate_file.is_empty() || !self.certificate_base64.is_empty();
+        if keys != certificates {
+            bail!("SAML signing requires paired private key and certificate material");
         }
         reqwest::Url::parse(&self.issuer)?;
         reqwest::Url::parse(&self.entity_id)?;
@@ -67,7 +71,7 @@ impl SamlProviderProperties {
             || self.metadata_url.is_empty() == self.metadata_file.is_empty()
             || self.request_timeout.is_zero()
         {
-            bail!("SAML requires issuer, entityId, one metadata source, and paired signing key/certificate files");
+            bail!("SAML requires issuer, entity_id, one metadata source, and paired signing key/certificate files");
         }
         if !matches!(
             self.name_id_format.as_str(),
@@ -75,7 +79,7 @@ impl SamlProviderProperties {
                 | "urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified"
                 | "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress"
         ) {
-            bail!("SAML nameIdFormat must identify a durable subject; transient NameIDs are unsupported");
+            bail!("SAML name_id_format must identify a durable subject; transient NameIDs are unsupported");
         }
         self.validate_url(&self.callback_url)?;
         if !self.metadata_url.is_empty() {

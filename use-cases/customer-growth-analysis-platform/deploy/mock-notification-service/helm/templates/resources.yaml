@@ -1,4 +1,6 @@
 {{- if .Values.support.enabled }}
+{{ include "customer-growth-e2e.certificate" (dict "root" . "name" "notification") }}
+---
 apiVersion: v1
 kind: Service
 metadata:
@@ -15,7 +17,7 @@ spec:
   targetRefs: [{ group: "", kind: Service, name: notification }]
   validation:
     hostname: {{ printf "notification.%s.svc" .Release.Namespace | quote }}
-    caCertificateRefs: [{ group: "", kind: Secret, name: authguard-ca }]
+    caCertificateRefs: [{ group: "", kind: Secret, name: notification-tls }]
 ---
 apiVersion: apps/v1
 kind: Deployment

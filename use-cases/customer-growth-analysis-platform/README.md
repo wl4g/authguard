@@ -17,7 +17,7 @@ caller -> Envoy JWT authentication -> AuthGuard AuthZ (ext_authz)
 
 Every `sNN_description.py` exposes `E2ESNNDescriptionVerifier` with
 `deploy(context)`, `init(context)`, and `verifier(context)` in that order.
-Scenario 00 owns the full deployment. The 28 registered groups run independent
+Scenario 00 owns the full deployment. The 29 registered groups run independent
 structure/data/release/MF/native-OIDC fixtures first, then deploy the real topology,
 publish administrator grants (30), and execute each authentication protocol (10–23),
 gateway CRUD (31), browser journeys (40/41), and observability (50–52). Each protocol
@@ -38,8 +38,8 @@ Release workflow separately verifies actual GHCR manifests and chart pulls.
 
 Scenario 04 additionally starts the real current AuthN/AuthZ processes with disposable SQLite and PostgreSQL, a
 generated TLS CA, real Envoy and Keycloak, and production Web assets; it exercises native user/workload OIDC,
-OIDC/SAML federation, and all four SDKs/five example stacks without simulating authentication or authorization. Run it through
-`runner.py --scenario 04`; reports follow the same standard directory rules.
+OIDC/SAML federation, and all four SDKs/five example stacks without simulating authentication or authorization. Its LDAP fixture uses verified LDAPS. The loopback Keycloak HTTP and PostgreSQL fixtures are external test dependencies for protocol/storage conformance; this scenario does not claim full deployed middleware transport coverage. Run it through
+`runner.py --scenario 04`; reports follow the same standard directory rules. These temporary process/container fixtures clean themselves and do not create Kubernetes Pods.
 
 The suite deploys the complete request path through Kubernetes or Docker Compose:
 Keycloak as an E2E-only external IdP, Envoy Gateway or Envoy, AuthN/AuthZ, Redis,
@@ -86,7 +86,7 @@ customer-growth-analysis-platform/
       docker-compose.yaml              component-owned Compose service
       helm/                            component-owned Chart, values and templates
     mock-notification-service/         SA-only notification API; no SQL row filtering
-    mock-biz-gateway-service/              customized AuthGuard gateway and platform Helm entry
+    mock-biz-gateway-service/           customized AuthGuard gateway and platform Helm entry
       config/                          runtime config, init.sql and E2E signing keys
       Dockerfile                       link to the production server Dockerfile
       web/Dockerfile                   link to the production Web Dockerfile
@@ -97,7 +97,7 @@ customer-growth-analysis-platform/
   verifier/                            vertical scenario ownership
     context.py                         VerificationContext and shared runtime/result contract
     scenarios.json                     shared verification inputs and expected outcomes
-    infra/s00..s03_*.py
+    infra/s00..s03_*.py, s05_*.py, s06_*.py
     authn/federation/s10..s17_*.py      provider-specific OAuth2, OIDC, SAML and LDAP
     authn/standalone/s04_*.py, s18..s23_*.py
                                        native OIDC conformance, credentials and workload SA
@@ -167,7 +167,7 @@ Run one clean round from the repository root:
 make e2e
 ```
 
-Run repeated clean rebuilds or one verifier directly:
+Run repeated clean rebuilds or select a focused scenario through the same entry point:
 
 ```bash
 # Run this block from use-cases/customer-growth-analysis-platform/.
@@ -175,7 +175,7 @@ python3 -m venv util/.venv
 util/.venv/bin/python -m pip install -r requirements.txt
 util/.venv/bin/python -m playwright install --only-shell chromium
 util/.venv/bin/python runner.py --rounds 3
-util/.venv/bin/python runner.py --scenario 01,02,03
+util/.venv/bin/python runner.py --scenario 01,02,03,06
 util/.venv/bin/python runner.py --list
 util/.venv/bin/python runner.py --cleanup-after-run
 ```
@@ -194,18 +194,30 @@ Run the real Kubernetes path from the repository root:
 HTTPS_PROXY=http://127.0.0.1:8800 make e2e-k8s
 ```
 
-The Kubernetes deployer uses the current `KUBECONFIG`/context; CI supplies its
-native K3s kubeconfig explicitly. Runtime differences stay in one image loader:
+On this workstation, local deployment uses only the existing Colima `default` VM and its
+Docker/Kubernetes context `colima`; never create or start a separate project VM. Each project
+owns its `e2e-authguard-*` namespace. Select the context explicitly and inspect retained resources:
+
+```bash
+DOCKER_CONTEXT=colima HTTPS_PROXY=http://127.0.0.1:8800 make e2e-k8s
+kubectl --context colima get pods -n e2e-authguard-system
+```
+
+Scenario 00 creates the complete application topology. Scenario 06 can verify the real
+namespace-scoped PKI independently; scenario 04's process fixtures and remote CI resources
+will not appear as application Pods in the local cluster. `--cleanup-after-run` removes owned
+resources after the selected run. CI supplies its isolated native K3s kubeconfig explicitly.
+The portable image-loader implementations remain available for their corresponding runtimes:
 
 | Environment | Local image handling |
 | --- | --- |
-| Colima Docker/K3s | Use the profile's Docker context and verify it shares the VM daemon; no import or image deletion |
-| Colima containerd/K3s | Export from Docker and import through `colima -p <profile> ssh -- ... ctr` |
+| Colima Docker/K3s | Use context `colima` for the existing default VM; verify the shared daemon; no import/image deletion |
+| Colima containerd/K3s | Export from Docker and import through `colima -p default ssh -- ... ctr` |
 | OrbStack Docker/Kubernetes | Use Docker context `orbstack`; Pods share its image store |
 | Native Docker-backed Kubernetes | Reuse the local node's Docker daemon |
 | Native K3s/Kubernetes containerd | Import on the node through local `k3s ctr` or `ctr` |
 
-Standalone Docker Compose continues to use the selected Docker context. Existing
+Local Docker Compose also uses `DOCKER_CONTEXT=colima`. Existing
 kind, minikube, and K3d loaders are also retained. Set
 `AUTHGUARD_E2E_KUBERNETES_IMAGE_LOADER` to one of those values to select it
 explicitly; set `AUTHGUARD_E2E_KUBERNETES_CLUSTER` when an explicit kind or
@@ -359,7 +371,7 @@ assertions, but never bearer tokens, client secrets, or LDAP bind credentials.
 The realm imports a fixed RSA key pair (see `deploy/mock-biz-gateway-service/config/jwt-keys/`) through the
 realm `keys[]` signing data instead of letting Keycloak generate one at first start.
 The paired public JWKS is rendered as a ConfigMap by the support chart, and the
-Authguard SecurityPolicy consumes it through `localJWKS.existingConfigMap`, so
+Authguard SecurityPolicy consumes it through `authguard.authn.canonical_jwt.local_jwks.existing_config_map`, so
 Envoy Gateway JWT verification never depends on a dynamic realm key that would
 invalidate existing tokens or drift across `--skip-clean` redeploys. The
 verifier asserts the SecurityPolicy loads that exact ConfigMap.
@@ -377,8 +389,11 @@ machine-identity flow.
 
 ### Resign-JWT origin boundary
 
-Authguard re-signs every allowed request as a short-lived RS256 JWT carrying
-`authguardOrigin: true`. The rust-sqlx service mounts the paired public key
+`authn.resign` owns the authentication-signing policy. The existing AuthZ external Check
+invokes the shared signer only after an allowed decision, producing a short-lived RS256 JWT
+carrying `authguardOrigin: true`; moving the configuration does not add a network hop.
+The re-sign private key is supplied only to the AuthZ role that consumes it. Canonical token
+and federation credentials remain in the AuthN role Secret. The rust-sqlx service mounts the paired public key
 (`resign-jwt-key.pub.pem`) and enforces the boundary in its middleware: the
 valid user JWT re-signed by Authguard passes through Envoy and is accepted,
 while the same AuthN canonical token sent directly to the workload — bypassing Envoy —
@@ -468,16 +483,16 @@ by exactly three. E2E AuthGuard uses `sample_rate: 1.0`; every business workload
 explicitly uses `OTEL_TRACES_SAMPLER=always_on`.
 
 
-Scenario 32 builds the current AuthGuard Web and business host production bundles, then verifies
+Scenario 42 builds the current AuthGuard Web and business host production bundles, then verifies
 real ESM federation using deterministic HTTP API fixtures. It runs through the same entry point
 and report/evidence helpers as every other scenario; it does not claim deployed AuthN/AuthZ E2E:
 
 ```bash
-util/.venv/bin/python runner.py --scenario 32
+util/.venv/bin/python runner.py --scenario 42
 ```
 
 Install the dependencies from `requirements.txt` and Playwright Chromium in the runner environment.
-Scenario 32 installs frontend dependencies when absent and records both frontend builds in its
+Scenario 42 installs frontend dependencies when absent and records both frontend builds in its
 standard command report. Optional `AUTHGUARD_BROWSER_EXECUTABLE` or `AUTHGUARD_BROWSER_CHANNEL`
 selects an existing browser. Every screenshot and step JSON is registered through
 `BaseVerifier.evidence_path()` / `record_evidence()` under `reports/round-XX/evidence/32/`, linked
@@ -490,12 +505,12 @@ and 390–1920px layouts. Desktop evidence includes 1440×1000 and 1920×1080 li
 The language bar uses `EN / 中 / 繁 / 日語 / 한글 / DE / FR` in a compact single row inside the profile
 menu. Appearance uses adjacent Light/Dark buttons; neither control opens a nested menu.
 
-Policy regressions in scenario 32 cover nonempty Actions/Roles/Bindings lists in standalone and
+Policy regressions in scenario 42 cover nonempty Actions/Roles/Bindings lists in standalone and
 embedded modes. API responses are explicitly held and released to verify list clearing, out-of-order
 success/error handling, loading/error recovery, same-type refreshes, delayed save/delete completions and obsolete delete errors
 after tab changes or unmount, and credential removal/restoration without fixed-delay race assumptions.
 
-Scenario 32 also verifies independently exposed profile menu items. The production host fixture
+Scenario 42 also verifies independently exposed profile menu items. The production host fixture
 accepts `?menu_items=language,theme,accessManagement` (or `all` / an individual item); omitting it
 keeps the host-owned controls to retain coverage for both integration choices. Cases cover all
 six individual imports, requested/empty selections and unselected-chunk laziness, zero session/API
@@ -508,8 +523,105 @@ For a custom local runtime, `AUTHGUARD_E2E_HOST_GATEWAY` selects the host addres
 used by the native OIDC fixture and loopback build proxies. Scope `DOCKER_CONTEXT`
 and `KUBECONFIG` to the disposable Authguard environment; do not change shared defaults.
 
-Scenario 05 verifies method-preserving HTTP-to-HTTPS redirects and TLS-only application listeners and the real Envoy upstream TLS
-configuration. It deliberately replaces the AuthN backend CA and hostname, checks that
-requests fail with 503, and restores trust before continuing. It also checks untrusted CA,
-wrong SAN and plaintext rejection without supplying any client certificate. The CA/identity
-are short-lived E2E fixtures; production deployments supply their own certificate Secrets.
+## Runtime configuration and signing boundaries
+
+[`etc/authguard.yaml`](../../etc/authguard.yaml) is the shared runtime schema. Component
+service names and bind addresses live under `server.authn` and `server.authz`; the latter
+also owns the administration `api_key`. `api_http_bind: null` disables the AuthZ HTTP API.
+The console derives its HTTPS address from that binding rather than a second endpoint setting.
+AuthN contains `canonical`, `resign`, `standalone` and `federation` in that order. Standalone
+password/TOTP, OIDC, wallet and WebAuthn settings stay in their own domains; federation uses
+one LDAP, OIDC and SAML server plus the `oauth2.providers` registry. AuthZ contains singular
+`principal_discovery` connectors, `identity`, and `scope_delivery`.
+
+Cryptographic values use `*_base64` and `*_file`. Nonempty base64 wins; invalid supplied
+base64 fails instead of falling back. Files contain raw PEM/bytes, while `secrets.env_file`
+contains a role-specific `KEY=VALUE` bundle. Hardcoded credential references use names such
+as `${AG_AUTHN_OAUTH2_GITHUB_SECRET}`, `${AG_AUTHN_RESIGN_PRIVATE_KEY_BASE64}` and
+`${AG_AUTHZ_DISCOVERY_KEYCLOAK_CLIENT_ID}`. Automatic structural overrides retain the
+`AUTHGUARD__` separator, for example `AUTHGUARD__SERVER__AUTHZ__API_HTTP_BIND` and
+`AUTHGUARD__AUTHN__CANONICAL__TOKEN__PRIVATE_KEY_BASE64`. Precedence is defaults, YAML,
+projected structural environment, then process environment; inactive-role secrets are not resolved.
+OAuth request templates use `{{client_id}}`, `{{client_secret}}`, `{{code}}`, and `{{redirect_uri}}`,
+which are runtime substitutions rather than environment variables.
+
+Discovery HTTP connectors accept a pre-issued bearer `auth.api_key` or standard
+`auth.private_key_jwt` client credentials. The latter signs an assertion using
+`private_key_base64`/`private_key_file`; a client secret is not an asymmetric signing key.
+Optional `tls.trust_ca_cert_base64`/`trust_ca_cert_file` configures provider trust. LDAP search
+values are RFC 4515 escaped before replacing every `{0}` placeholder. The example person
+filter matches `uid` or `mail`; directory attribute names such as `displayName` remain wire values.
+
+## Certificate ownership and transport verification
+
+The platform installs cert-manager once. The Chart's optional `certmanager.enabled` defaults
+to false, while `certmanager.pki` selects shared infrastructure issuers. A private CA is created
+automatically when no external issuer is supplied. AuthGuard role identity overrides belong to
+`authguard.authn.certs` and `authguard.authz.certs`; their `dns`, `caCertificates`, and
+`serviceAccount` settings also stay with the consuming service. Business charts own their
+`Certificate` objects and reference the same infrastructure Issuer/ClusterIssuer. A common
+platform ClusterIssuer preserves one Root CA across namespaces without distributing its private key.
+
+The complete Kubernetes E2E creates **22 managed Certificate objects: one private Root CA
+and 21 distinct leaf identities**. Replicas, API ports and Redis nodes reuse their service's
+identity; they do not require separate keys.
+
+| Owner | Identity / TLS Secret | Count |
+|---|---|---:|
+| Infrastructure PKI | `authguard-ca` | 1 Root CA |
+| AuthGuard services | `authguard-authn-tls`, `authguard-authz-tls`, `authguard-web-tls` | 3 |
+| Public Gateway | `authguard-gateway-tls` | 1 |
+| Bundled middleware | `postgresql-tls`, `authguard-redis-tls`, `authguard-jaeger-tls` | 3 |
+| Identity / chain fixtures | `keycloak-tls`, `ldap-tls`, `mock-idp-tls`, `anvil-tls`, `solana-tls` | 5 |
+| Business services | `go-sqlx-tls`, `rust-sqlx-tls`, `python-sqlalchemy-tls`, `spring-jdbc-tls`, `spring-jpa-tls`, `notification-tls` | 6 |
+| Envoy control plane | `envoy-gateway`, `envoy`, `envoy-rate-limit` | 3 |
+
+The bootstrap self-signed Issuer and the private CA Issuer are policies, not additional
+certificates. The short-lived scenario 06 probe adds one temporary leaf and removes it.
+cert-manager independently bootstraps its Kubernetes admission-webhook trust; that controller
+internal CA and its `caBundle` are separate from the application PKI inventory. JWT signing,
+SAML signing and workload assertion keys are protocol credentials, not transport identities.
+Redis Cluster's native TLS peer bus requires server/client certificate usages between nodes.
+Its application-facing API still uses password authentication without client certificates;
+PostgreSQL likewise uses TLS and passwords, with no client-certificate requirement.
+
+No operator generates per-service CA/key files: cert-manager issues and renews the managed
+identities. Public ACME replaces only the Gateway leaf's issuer and adds its ACME account key;
+internal services continue trusting the same private Root CA.
+
+Credential providers select separate `authnSecretName` and `authzSecretName` references under
+`secrets.kubernetes`, `secrets.gcp`, `secrets.aws`, or `secrets.vault`. Private JWT signing keys,
+passwords and externally supplied certificate material use these role-specific sources; managed
+server identities are issued by cert-manager. Static external CA references belong to the consuming
+role's `caCertificates`; there is no generic `secrets.files` mount. Each service has its own key,
+while API ports and replicas reuse that service identity.
+
+Public Gateway certificates may opt into `certmanager.pki.acme` with a real public domain,
+account email and DNS01 solver credentials. Internal `.svc`/localhost names continue to use
+private PKI. Public ACME is disabled by default and is not claimed as issued in an environment
+without operator-owned DNS. Certificate renewal updates Secrets; file-loading workloads must
+roll or reload their identity before the previous certificate expires.
+
+The complete deployed topology uses TLS for AuthN/AuthZ HTTP and gRPC, Web, business APIs,
+and exposed middleware interfaces. PostgreSQL rejects non-TLS network sessions; Redis uses
+TLS endpoints and certificate-valid hostnames. Jaeger and identity services use verified TLS.
+Anvil's raw listener stays on loopback. Solana Test Validator's native RPC, PubSub and
+faucet listeners are isolated by a Kubernetes NetworkPolicy or a Docker network-init
+firewall; the service-owned TLS proxy connects within the same network namespace.
+Peers cannot connect directly to plaintext backends. Application data paths do not require
+client certificates; existing Envoy control-plane authentication remains separate.
+
+Process management endpoints (`/healthz`, `/readyz`, `/metrics`, profiling and shutdown) are
+internal only. Their HTTP listener may be plaintext, but its Service stays ClusterIP and no
+Gateway route, NodePort, LoadBalancer or external IP exposes it. Public HTTP listeners perform
+only method-preserving HTTPS redirects; product APIs and middleware data interfaces use TLS.
+TLS-only cert-manager webhook exposure remains independent from its optional HTTP metrics.
+
+Scenario 05 checks method-preserving HTTP-to-HTTPS redirects, native/proxy TLS exposure,
+server identities and the real Envoy upstream configuration. It replaces an upstream CA or SAN,
+requires 503 plus certificate-validation evidence, and restores routing before continuing. It
+also rejects untrusted CA, wrong SAN and exposed plaintext access. Scenario 06 independently
+checks ownership, role-specific secrets and private/public issuer render contracts. In Kubernetes
+mode it additionally boots/reuses real cert-manager and verifies a signed probe Certificate against
+the namespace CA without reading the signing private key. In Docker mode those issuer/render
+contracts are fixtures; real cert-manager issuance belongs to the Kubernetes evidence.

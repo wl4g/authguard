@@ -34,6 +34,7 @@ fn provider(
 ) -> OAuth2LikeWechatProvider<StubTransport> {
     OAuth2LikeWechatProvider::new(
         OAuthProviderProperties {
+            tls: None,
             issuer: "https://open.weixin.qq.com".to_string(),
             client_id: String::new(),
             client_secret: String::new(),

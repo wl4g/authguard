@@ -1,0 +1,22 @@
+{{- $root := . -}}
+{{- $certificates := include "authguard.certs.specs" . | fromYaml -}}
+{{- range $component := list "authn" "authz" "web" "jaeger" }}
+{{- with index $certificates $component }}
+---
+apiVersion: gateway.networking.k8s.io/v1alpha3
+kind: BackendTLSPolicy
+metadata:
+  name: {{ .serviceName }}
+  labels:
+    {{- include "authguard.labels" $root | nindent 4 }}
+spec:
+  targetRefs:
+    - group: ""
+      kind: Service
+      name: {{ .serviceName }}
+  validation:
+    hostname: {{ printf "%s.%s.svc" .serviceName $root.Release.Namespace | quote }}
+    caCertificateRefs:
+      {{- include "authguard.certs.caRefs" (dict "root" $root "component" $component) | nindent 6 }}
+{{- end }}
+{{- end }}

@@ -9,8 +9,8 @@ AWS_PROFILE_NAME="${AWS_PROFILE:-default}"
 AWS_REGION_NAME="${AWS_REGION:-ap-southeast-1}"
 AWS_CLUSTER_NAME="${AWS_CLUSTER_NAME:-}"
 AWS_SECRET_ID=""
-AWS_ROLE_NAME="authguard-secrets-reader"
-AWS_VALUES_FILE="${PWD}/authguard-aws-values.yaml"
+AWS_ROLE_NAME=""
+AWS_VALUES_FILE=""
 AWS_KMS_KEY_ID=""
 AWS_KMS_POLICY_TEMPLATE_OUTPUT=""
 ENABLE_POD_IDENTITY=true
@@ -29,7 +29,7 @@ AWS options:
   --region REGION          AWS region (default: $AWS_REGION or ap-southeast-1).
   --cluster NAME           EKS cluster name; required for Pod Identity.
   --secret-id ID           Secret name (default: --secret-name).
-  --role-name NAME         IAM role name (default: authguard-secrets-reader).
+  --role-name NAME         IAM role name (default: authguard-<component>-secrets-reader).
   --kms-key-id KEY         Existing customer-managed KMS key for a new secret.
   --write-kms-key-policy FILE
                             Write a copy-and-edit KMS key policy template and exit.
@@ -93,8 +93,10 @@ fi
 
 [[ "$ENABLE_POD_IDENTITY" == false || -n "$AWS_CLUSTER_NAME" ]] \
   || die "--cluster is required unless --skip-pod-identity is used"
-AWS_SECRET_ID="${AWS_SECRET_ID:-$AUTHGUARD_SECRET_NAME}"
 validate_secret_file
+AWS_SECRET_ID="${AWS_SECRET_ID:-$AUTHGUARD_SECRET_NAME}"
+AWS_ROLE_NAME="${AWS_ROLE_NAME:-authguard-${AUTHGUARD_COMPONENT}-secrets-reader}"
+AWS_VALUES_FILE="${AWS_VALUES_FILE:-${PWD}/authguard-aws-${AUTHGUARD_COMPONENT}-values.yaml}"
 
 if [[ "$DRY_RUN" == true ]]; then
   log "would create/update AWS secret ${AWS_SECRET_ID} in ${AWS_REGION_NAME} using profile ${AWS_PROFILE_NAME}"
@@ -175,8 +177,6 @@ fi
 sync_kubernetes_secret
 write_values_file "$AWS_VALUES_FILE" "secrets:
   provider: aws
-  kubernetes:
-    existingSecret: ${AUTHGUARD_SECRET_NAME}
   aws:
     region: ${AWS_REGION_NAME}
-    secretName: ${AWS_SECRET_ID}"
+    ${AUTHGUARD_COMPONENT}SecretName: ${AWS_SECRET_ID}"

@@ -2,19 +2,26 @@
 #  AuthGuard shared runtime configuration
 #
 #  Canonical keys use snake_case. Container overrides use double underscores:
-#  AUTHGUARD__SERVER__PORT=8081
-#  AUTHGUARD__AUTHZ__API__TOKEN=<secret>
+#  AUTHGUARD__SERVER__AUTHZ__SCOPE_GRPC_BIND=0.0.0.0:8081
+#  AUTHGUARD__SERVER__AUTHZ__API_KEY=<secret>
 # =============================================================================
 
+# The Generic Application Servers configuration.
 server:
-
-  authn_port: 8082
-  service_name: authguard-authz
-  host: 0.0.0.0
-  port: 8080
-  scope_port: 8081
+  authn:
+    service_name: authguard-authn
+    api_http_bind: 0.0.0.0:8082
+  authz:
+    service_name: authguard-authz
+    api_http_bind: 0.0.0.0:9090 # null disables the administration HTTP API
+    ext_auth_grpc_bind: 0.0.0.0:8080
+    scope_grpc_bind: 0.0.0.0:8081
+    api_key: "" # ${AG_AUTHZ_API_KEY}
+  # Nonempty base64 takes priority; files contain raw PEM/bytes, not env bundles.
   tls:
+    certificate_base64: ""
     certificate_file: /etc/authguard/tls/tls.crt
+    private_key_base64: ""
     private_key_file: /etc/authguard/tls/tls.key
   shutdown_timeout: 15s
   request:
@@ -28,16 +35,12 @@ server:
   deployment:
     replica_count: 1
 
-# CSI/Vault deployments may project a KEY=VALUE file with this typed setting.
-# It can also be overridden as AUTHGUARD__SECRETS__ENV_FILE.
-secrets:
-  env_file: ""
-
+# The Generic Application Logging configuration.
 logging:
   mode: JSON  # HUMAN | JSON
   level: "info,tower_http=info"
 
-# Management traffic is exposed on a separate ClusterIP port and is not routed through the public Gateway.
+# The Generic Application Management and Telemetry configuration.
 mgmt:
   enabled: true
   host: 0.0.0.0
@@ -51,293 +54,12 @@ mgmt:
     path: "/metrics"
   otel:
     enabled: false
-    endpoint: "http://otel-collector.observability.svc:4317"
+    endpoint: "https://otel-collector.observability.svc:4317"
     protocol: grpc
     timeout: 5s
     sample_rate: 1.0
 
-# Both authguard-authn and authguard-authz deserialize this one typed file.
-# Each process resolves only its owned authn/authz secrets.
-authn:
-  # OAuth state, TOTP enrollment, WebAuthn ceremonies and SIWX nonces all use
-  # the same ICache-backed one-time challenge store (Redis in production).
-  challengeTtl: 5m
-  # Downstream authorization server; upstream providers below remain clients.
-  # Register each public UI and confidential WORKLOAD client independently.
-  oidc:
-    enabled: false
-    authorizationCodeTtl: 60s
-    sessionTtl: 1h
-    clients: {}
-  totp:
-    enabled: false
-    credentialEncryptionKey: ""
-    issuer: AuthGuard
-    digits: 6
-    stepSeconds: 30
-    skew: 1
-  # Standard OIDC example. Browser login uses Authorization Code + PKCE and
-  # nonce-bound ID Token verification. Optional RFC 7662 introspection is the
-  # safe path for translating a WORKLOAD bearer token; UserInfo is not an ID
-  # Token and an unverified JWT payload is never accepted.
-  # providers:
-  #   corporate-oidc:
-  #     type: oidc
-  #     issuer: https://sso.example.com/realms/corporate
-  #     clientId: authguard
-  #     clientSecret: "${AUTHGUARD__AUTHN__PROVIDERS__CORPORATE_OIDC__CLIENT_SECRET}"
-  #     callbackUrl: https://app.example.com/auth/federation/oidc/corporate-oidc/callback
-  #     scopes: [openid, profile, email]
-  #     userinfo: true
-  #     tokenIntrospection:
-  #       endpoint: https://sso.example.com/realms/corporate/protocol/openid-connect/token/introspect
-  #       acceptedAudiences: [customer-growth-analysis-platform]
-  #     identity:
-  #       subject: $.sub
-  #       username: $.preferred_username
-  #       email: $.email
-  # SAML SP example (an alternative provider entry, never a second token issuer):
-  # providers:
-  #   corporate-saml:
-  #     type: saml
-  #     issuer: https://sso.example.com/realms/corporate
-  #     entityId: urn:company:authguard:sp
-  #     metadataUrl: https://sso.example.com/realms/corporate/protocol/saml/descriptor
-  #     callbackUrl: https://app.example.com/auth/federation/saml/corporate-saml/callback
-  #     privateKeyB64: "${AUTHGUARD__AUTHN__PROVIDERS__CORPORATE_SAML__PRIVATE_KEY_B64}"
-  #     certificateB64: "${AUTHGUARD__AUTHN__PROVIDERS__CORPORATE_SAML__CERTIFICATE_B64}"
-  providers: {}
-  # Search with a read-only SA, then bind as the selected user. This does not
-  # reuse AuthZ directory-search credentials or store user passwords locally.
-  ldap:
-    enabled: false
-    providerId: corporate-ldap
-    issuer: ldaps://ldap.example.com
-    url: ldaps://ldap.example.com:636
-    baseDn: dc=example,dc=com
-    bindDn: cn=authguard-readonly,ou=service,dc=example,dc=com
-    bindPassword: "" # AUTHGUARD__AUTHN__LDAP__BIND_PASSWORD or bindPasswordFile
-    bindPasswordFile: ""
-    userFilter: (&(objectClass=person)(uid={login}))
-    subjectAttribute: entryUUID # AD objectGUID binary values use base64url (no padding)
-    displayNameAttribute: displayName
-    connectTimeout: 3s
-    requestTimeout: 5s
-    startTls: false # set true with ldap:// to negotiate TLS; certificates are verified
-    allowInsecure: false # explicit local test environments only
-  standalone:
-    enabled: false
-    # Stable standalone subjects are generated by AuthGuard. Login email/name
-    # is only an indexed credential identifier and is never a Principal ID.
-    issuer: authguard:standalone
-    password:
-      minLength: 12
-    webauthn:
-      enabled: false
-      rpId: ""
-      rpOrigin: ""
-      rpName: AuthGuard
-  wallet:
-    enabled: false
-    domain: ""
-    uri: ""
-    statement: Sign in to AuthGuard
-    rpcTimeout: 5s
-    # CAIP-2 references and all RPC endpoints are server-controlled. No
-    # WalletConnect/Reown session or transport metadata is configured here.
-    chains:
-      eip155: {}
-      solana: []
-      bip122: {}
-  accountLinking:
-    # Supported strategies:
-    # - explicit (default): only authoritative Providers may create a Principal;
-    #   secondary identities require an authenticated explicit-link flow.
-    # - first-login: any previously unbound Provider identity may create a new
-    #   Principal and identity binding. Repeated callbacks for that exact
-    #   (provider, issuer, subject) resolve to the same Principal.
-    # first-login is suitable for 2C signup, but it never merges identities by
-    # email; linking different login methods still requires an authenticated
-    # explicit-link flow.
-    strategy: explicit
-    authoritativeProviders: []
-    allowLink: {}
-  token:
-    issuer: authguard-authn
-    audience: authguard
-    ttl: 5m
-    # Set base64 PKCS#8 PEM from AUTHGUARD__AUTHN__TOKEN__PRIVATE_KEY_B64,
-    # or use privateKey/privateKeyFile for a PEM source.
-    privateKey: ""
-    privateKeyB64: ""
-    privateKeyFile: ""
-
-authz:
-  # Product API consumed by the Dashboard and explicit API clients. It is
-  # isolated from the process-level mgmt listener below.
-  api:
-    # HTTPS origin for the console; empty derives the local listener address.
-    endpoint: ""
-    enabled: true
-    host: 0.0.0.0
-    port: 9090
-    # Keep empty in source. Inject AUTHGUARD__AUTHZ__API__TOKEN from a Secret.
-    token: ""
-  # Envoy verifies an AuthN-issued canonical token before forwarding it to
-  # extAuth. AuthZ never resolves provider issuer/subject pairs.
-  # An identity whose principal_id is absent from iam_principal is always
-  # rejected. Authentication-only 2C routes should omit ext_authz; 2C routes
-  # that need authorization use AuthN first-login to materialize the Principal.
-  identity:
-    token_header: authorization
-    principal_id_claim: principal_id
-    principal_kind_claim: principal_kind
-    # Values are internal stable Group Principal IDs, not provider group names.
-    groups_claim: authguard_group_ids
-  # Small scopes travel directly; large scopes use a Redis-backed opaque token.
-  scope_delivery:
-    direct_urn_limit: 32
-    max_direct_header_bytes: 8192
-    # Shared with workload adapters through the same Kubernetes Secret.
-    direct_context_hmac_key: ""
-    context_ttl: 30s
-    scope_token_ttl: 30s
-  # Optional API federation only. Login normalization and identity
-  # binding belong to authguard-authn and never run on the AuthZ hot path.
-  principal_discovery:
-    # keycloak/ldap/custom are pull discovery sources. Disabled entries are
-    # ignored at startup and by validation. At most ONE active provider per protocol is allowed
-    # (startup rejects
-    # duplicates), so a candidate is always unambiguous: every result
-    # carries its source provider_id + issuer. Control-plane materialization re-resolves
-    # it and requires the canonical principal_id already resolved by AuthN.
-    # Keycloak searches the Admin REST API with a confidential OAuth 2.0
-    # client (client_credentials grant). Keycloak is an optional external
-    # integration, never a runtime dependency or default deployment.
-    # keycloak:
-    #   - enabled: false
-    #     discovery_id: corporate-keycloak
-    #     base_url: https://sso.example.com
-    #     realm: example-corp
-    #     issuer: https://sso.example.com/realms/example-corp
-    #     # SA authentication: standard OIDC client_credentials. The SA lives
-    #     # inside the realm with view-users/view-groups realm-management
-    #     # roles — never a master admin. token_url overrides the well-known
-    #     # Keycloak token endpoint when the IdP is fronted by a gateway.
-    #     auth:
-    #       token_url: ""  # default: {base_url}/realms/{realm}/protocol/openid-connect/token
-    #       client_id: authguard-search
-    #       client_secret: ""  # or client_secret_file: /run/secrets/keycloak-client-secret
-    #     connect_timeout: 3s
-    #     request_timeout: 5s
-    #     max_page_size: 100
-    #     allow_insecure_http: false
-    #
-    # LDAP searches through RFC-4511 with RFC-4515 filters and RFC-2696
-    # paged results. Runtime query values are always RFC 4515 escaped.
-    # `object_filter` is a static administrator-supplied filter, e.g.
-    # `(&(objectClass=person)(cn={0}))`; `{0}` is replaced by the escaped
-    # search text. SA authentication is a direct simple bind on every
-    # connection — LDAP has no token exchange like the OIDC connectors.
-    # ldap:
-    #   - enabled: false
-    #     discovery_id: corporate-ldap
-    #     url: ldaps://ldap.example.com:636
-    #     issuer: https://ldap.example.com
-    #     base_dn: dc=example,dc=com
-    #     auth:
-    #       bind_dn: cn=authguard-readonly,ou=service,dc=example,dc=com
-    #       bind_password: ""  # or bind_password_file: /run/secrets/ldap-bind-password
-    #     user:
-    #       search_base: ou=people
-    #       object_filter: (&(objectClass=person)(|(uid={0})(mail={0})))
-    #       id_attribute: uid
-    #       name_attribute: cn
-    #       display_name_attribute: displayName
-    #       email_attribute: mail
-    #       enabled_attribute: ""  # e.g. shadowExpire or an AD userAccountControl bit
-    #       search_attributes: [uid, mail]
-    #     group:
-    #       search_base: ou=groups
-    #       object_filter: (&(objectClass=groupOfNames)(cn={0}))
-    #       id_attribute: cn
-    #       name_attribute: cn
-    #       display_name_attribute: displayName
-    #       search_attributes: [cn]
-    #     connect_timeout: 3s
-    #     request_timeout: 5s
-    #     max_page_size: 100
-    #     allow_insecure: false
-    #
-    # In-house identity systems (e.g. an enterprise DSP directory) integrate
-    # through configurable request/response mapping plus a pre-issued bearer
-    # JWT for management-plane search only. Login-time proprietary protocols
-    # and token translation belong to AuthN Provider adapters.
-    # custom:
-    #   - enabled: false
-    #     discovery_id: dsp-directory
-    #     url: https://dsp.example.com/identity
-    #     issuer: https://dsp.example.com
-    #     # The vendor API's bearer JWT; prefer jwt_token_file from a Secret.
-    #     jwt_token: ""  # or jwt_token_file: /run/secrets/dsp-jwt
-    #     request:
-    #       # Relative path; {{kind}} renders as user/workload/group.
-    #       path: api/v1/users/{{kind}}/search
-    #       text_param: search
-    #       offset_param: offset
-    #       limit_param: limit
-    #       external_id_param: id
-    #       # POST body template when the vendor API needs one; unknown
-    #       # placeholders stay literal. Omit for pure query-param APIs.
-    #       body_template: '{"query":"{{search}}","offset":{{offset}},"limit":{{limit}},"kind":"{{kind}}"}'
-    #     response:
-    #       # JSON-pointer (RFC 6901) path to the result array; empty means
-    #       # the payload itself is the array.
-    #       array_path: /data/items
-    #       id_attr: id
-    #       display_name_attr: displayName
-    #       username_attr: username
-    #       email_attr: email
-    #       enabled_attr: active
-    #       kind_attr: kind
-    #     connect_timeout: 3s
-    #     request_timeout: 5s
-    #     max_page_size: 100
-    #     allow_insecure_http: false
-    #
-    # SCIM runs in push mode: an external sync agent authenticates at the
-    # Envoy edge and provisions /scim/v2/Users or /scim/v2/Groups, which are
-    # ingested into Authguard storage as principal projections, so the
-    # hot AuthN path never calls the IdP. Sync-agent credentials remain in the
-    # external connector deployment and are not Authguard runtime config.
-    # Refer SCIM's specification: RFC-7643 core schema, RFC-7644 protocol.
-    # https://www.rfc-editor.org/rfc/rfc7643.html
-    # https://www.rfc-editor.org/rfc/rfc7644.html
-    # Industry adoption: AWS IAM Identity Center automates provisioning over
-    # SCIM the same way. https://docs.aws.amazon.com/singlesignon/latest/userguide/provision-automatically.html
-    scim:
-      enabled: false
-      # Use the same provider ID as AuthN when SCIM externalId represents the
-      # same issuer/subject; exact binding lookup then updates one Principal.
-      discovery_id: corporate-scim
-      # POST creates a canonical principal_id; PUT/PATCH/DELETE use the
-      # server-issued id returned by the SCIM resource.
-      issuer: https://idp.example.com/realms/example-corp
-  # On every allowed check Authguard re-signs the verified client identity as
-  # a short-lived JWT (RS256) carrying `authguardOrigin: true` and replaces
-  # the authorization header for the upstream microservice. All attributes of
-  # the client JWT are preserved — only the marker claim is added — so the
-  # microservice verifying this signature proves the request passed through
-  # Envoy Gateway and rejects clients calling its API directly. The RSA
-  # private key stays in Authguard (inject the base64-encoded PKCS#8 PEM as
-  # AUTHGUARD__AUTHZ__RESIGN__PRIVATE_KEY_B64); business
-  # workloads verify with the paired public key only.
-  # Disabled leaves the original identity token stripped without replacement.
-  resign:
-    enabled: false
-    # Effective expiry is min(max_ttl, source canonical JWT remaining lifetime).
-    max_ttl: 60s
-    private_key_b64: ""
+# The Generic Application Storage database configuration.
 storage:
   provider: SQLite
   bootstrap_policy: null
@@ -350,7 +72,7 @@ storage:
     # password can resolve from a secret store without leaking into the URL.
     url: ""  # e.g. postgres://host:5432/authguard
     username: ""
-    password: ""  # inject AUTHGUARD__STORAGE__POSTGRES__PASSWORD from a Secret
+    password: ""  # e.g, Use the 'AUTHGUARD__STORAGE__POSTGRES__PASSWORD' inject from environment.
     max_connections: 20
     min_connections: 0
     connect_timeout: 5s
@@ -358,8 +80,7 @@ storage:
     # Pings a pooled connection before handing it out (SELECT 1).
     validate_on_acquire: true
 
-# Local development defaults to an in-process cache. Helm overrides provider
-# to Redis so opaque scope tokens are shared by replicas.
+# The Generic Application Cache configuration.
 cache:
   provider: Memory # Memory | Redis
   memory:
@@ -368,7 +89,7 @@ cache:
     ttl: 1h
     eviction_policy: LRU
   redis:
-    nodes: ["redis://127.0.0.1:6379"]
+    nodes: ["rediss://127.0.0.1:6379"]
     username: "default"
     password: ""
     key_prefix: authguard
@@ -380,3 +101,228 @@ cache:
     min_retry_wait: 1280ms
     # Scope tokens require read-after-write consistency; keep replica reads off.
     read_from_replica: false
+
+# AuthN normalizes identity and issues canonical JWTs.
+authn:
+  canonical:
+    account_linking:
+      strategy: explicit
+      authoritative_providers: []
+      allow_link: {}
+    applications: {}
+    challenge_ttl: 5m
+    token:
+      issuer: authguard-authn
+      audience: authguard
+      ttl: 5m
+      private_key_base64: "" # ${AG_AUTHN_CANONICAL_TOKEN_PRIVATE_KEY_BASE64}
+      private_key_file: ""
+  # Applied only after an allowed external-authorization decision. The private
+  # signing key stays in Authguard; business workloads receive only its public key.
+  resign:
+    enabled: false
+    max_ttl: 60s
+    private_key_base64: "" # ${AG_AUTHN_RESIGN_PRIVATE_KEY_BASE64}
+    private_key_file: ""
+  standalone:
+    issuer: authguard:standalone
+    password:
+      enabled: false
+      min_length: 12
+      totp:
+        enabled: false
+        challenge_ttl: 1m
+        credential_encryption_key_base64: "" # ${AG_AUTHN_PASSWORD_TOTP_KEY_BASE64}
+        credential_encryption_key_file: ""
+        issuer: AuthGuard
+        digits: 6
+        step_seconds: 30
+        skew: 1
+    oidc:
+      enabled: false
+      authorization_code_ttl: 60s
+      session_ttl: 1h
+      clients: {}
+    wallet:
+      enabled: false
+      domain: ""
+      uri: ""
+      statement: Sign in to AuthGuard
+      rpc_timeout: 5s
+      chains:
+        eip155: {}
+        solana: []
+        bip122: {}
+    webauthn:
+      enabled: false
+      challenge_ttl: 2m
+      rp_id: ""
+      rp_origin: ""
+      rp_name: AuthGuard
+  federation:
+    ldap:
+      enabled: false
+      provider_id: corporate-ldap
+      issuer: ldaps://ldap.example.com
+      url: ldaps://ldap.example.com:636
+      tls: null
+      base_dn: dc=example,dc=com
+      bind_dn: cn=authguard-readonly,ou=service,dc=example,dc=com
+      bind_password: "" # ${AG_AUTHN_LDAP_BIND_PASSWORD}
+      bind_password_file: ""
+      user_filter: (&(objectClass=person)(|(uid={login})(mail={login})))
+      subject_attribute: entryUUID
+      display_name_attribute: displayName
+      connect_timeout: 3s
+      request_timeout: 5s
+      start_tls: false
+      allow_insecure: false
+    oidc:
+      enabled: false
+      provider_id: corporate-oidc
+      issuer: ""
+      client_id: ""
+      client_secret: "" # ${AG_AUTHN_OIDC_CLIENT_SECRET}
+      callback_url: ""
+      tls: null
+      scopes: [openid, profile, email]
+      userinfo: true
+      token_introspection: null
+      identity:
+        subject: $.sub
+        username: $.preferred_username
+        email: $.email
+    saml:
+      enabled: false
+      provider_id: corporate-saml
+      issuer: ""
+      entity_id: ""
+      metadata_url: ""
+      metadata_file: ""
+      callback_url: ""
+      tls: null
+      private_key_base64: ""
+      private_key_file: ""
+      certificate_base64: ""
+      certificate_file: ""
+      name_id_format: urn:oasis:names:tc:SAML:2.0:nameid-format:persistent
+      attribute_mapping: {}
+      request_timeout: 10s
+      allow_insecure_http: false
+    oauth2:
+      providers: {}
+      # github:
+      #   type: oauth2
+      #   client_id: <registered-client-id>
+      #   client_secret: ${AG_AUTHN_OAUTH2_GITHUB_SECRET}
+      #   callback_url: https://<application-host>/auth/federation/oauth2/github/callback
+
+# AuthZ consumes protocol-neutral identity and evaluates authorization policy.
+authz:
+  principal_discovery:
+    ldap:
+      enabled: false
+      discovery_id: corporate-ldap
+      issuer: ldaps://ldap.example.com
+      url: ldaps://ldap.example.com:636
+      tls: null
+      base_dn: dc=example,dc=com
+      auth:
+        bind_dn: cn=authguard-readonly,ou=service,dc=example,dc=com
+        bind_password: "" # ${AG_AUTHZ_LDAP_BIND_PASSWORD}
+        bind_password_file: ""
+      user:
+        search_base: ou=people
+        object_filter: (&(objectClass=person)(|(uid={0})(mail={0})))
+        id_attribute: entryUUID
+        name_attribute: cn
+        display_name_attribute: displayName
+        email_attribute: mail
+        enabled_attribute: ""
+        search_attributes: [uid, mail]
+      group:
+        search_base: ou=groups
+        object_filter: (&(objectClass=groupOfNames)(cn={0}))
+        id_attribute: cn
+        name_attribute: cn
+        display_name_attribute: displayName
+        search_attributes: [cn]
+      connect_timeout: 3s
+      request_timeout: 5s
+      max_page_size: 100
+      allow_insecure: false
+    scim:
+      enabled: false
+      discovery_id: corporate-scim
+      issuer: https://idp.example.com
+      endpoint: ""
+      tls: null
+      auth:
+        api_key: "" # ${AG_AUTHZ_SCIM_API_KEY}
+        private_key_jwt: null
+      connect_timeout: 3s
+      request_timeout: 5s
+      response_max_bytes: 1m
+      max_page_size: 100
+      allow_insecure_http: false
+    keycloak:
+      enabled: false
+      discovery_id: corporate-keycloak
+      base_url: ""
+      realm: ""
+      issuer: ""
+      tls: null
+      auth:
+        api_key: "" # ${AG_AUTHZ_KEYCLOAK_API_KEY}
+        private_key_jwt: null
+      connect_timeout: 3s
+      request_timeout: 5s
+      response_max_bytes: 1m
+      max_page_size: 100
+      allow_insecure_http: false
+    custom:
+      enabled: false
+      discovery_id: corporate-custom
+      endpoint: ""
+      issuer: ""
+      tls: null
+      auth:
+        api_key: "" # ${AG_AUTHZ_CUSTOM_API_KEY}
+        private_key_jwt: null
+      request_params:
+        path: api/v1/users/{{kind}}/search
+        text_param: search
+        offset_param: offset
+        limit_param: limit
+        external_id_param: id
+        body_template: null
+      response_extractor:
+        array_path: /data/items
+        id_attr: id
+        display_name_attr: displayName
+        username_attr: username
+        email_attr: email
+        enabled_attr: active
+        kind_attr: kind
+      connect_timeout: 3s
+      request_timeout: 5s
+      response_max_bytes: 1m
+      max_page_size: 100
+      allow_insecure_http: false
+  # JWT verification belongs to the Gateway; every Principal must still exist
+  # and be active in canonical IAM storage before authorization can succeed.
+  identity:
+    token_header: authorization
+    principal_id_claim: principal_id
+    principal_kind_claim: principal_kind
+    groups_claim: authguard_group_ids
+  scope_delivery:
+    direct_urn_limit: 32
+    max_direct_header_bytes: 8192
+    direct_context_hmac_key: "" # ${AG_AUTHZ_SCOPE_HMAC_KEY}
+    context_ttl: 30s
+    scope_token_ttl: 30s
+
+# CSI/Vault may project a KEY=VALUE bundle through AUTHGUARD__SECRETS__ENV_FILE.
+secrets:
+  env_file: ""

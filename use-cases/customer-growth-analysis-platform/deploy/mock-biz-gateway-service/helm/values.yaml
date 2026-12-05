@@ -1,6 +1,9 @@
 support:
   enabled: true
 global:
+  pki:
+    issuerRef: {name: authguard-ca, kind: Issuer, group: cert-manager.io}
+    ipAddresses: [127.0.0.1]  # direct forwarded-listener verification in this E2E namespace
   authguard:
     themeRevision: v3
     themeConfigMap: '{{ .Release.Name }}-authguard-theme-{{ .Values.global.authguard.themeRevision

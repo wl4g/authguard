@@ -57,7 +57,7 @@ impl SamlFederationHandler {
         let application = AppConfig::get();
         let authn = application.get_authn();
         let mut providers = BTreeMap::new();
-        for (id, properties) in &authn.providers {
+        for (id, properties) in &authn.provider_configs() {
             if let ProviderProperties::Saml(config) = properties {
                 let cache = server
                     .challenges
@@ -77,7 +77,7 @@ impl SamlFederationHandler {
                 .challenges
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("SAML requires the shared challenge cache"))?,
-            challenge_ttl: authn.challenge_ttl,
+            challenge_ttl: authn.canonical.challenge_ttl,
             capacity: Arc::new(tokio::sync::Semaphore::new(8)),
             metrics,
         }))

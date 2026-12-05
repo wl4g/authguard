@@ -54,6 +54,10 @@ class E2EOtherDefinitions:
             "Infrastructure: deployment and middleware initialization",
             "verifier.infra.s00_infrastructure",
         ),
+        "06": (
+            "Certificate and secret ownership, private/public issuers (render fixtures)",
+            "verifier.infra.s06_certificate_contracts",
+        ),
         "05": (
             "Transport: verified TLS and fail-closed upstream trust",
             "verifier.infra.s05_transport_tls",
@@ -145,6 +149,7 @@ class E2EOtherDefinitions:
         "03",
         "42",
         "04",
+        "06",
         "00",
         "05",
         "30",
@@ -212,6 +217,7 @@ class E2EOtherDefinitions:
                 **{
                     key: values[key]
                     for key in (
+                        "global",
                         "support",
                         "authguard",
                         "postgresql",
@@ -244,7 +250,7 @@ class E2EOtherDefinitions:
             "anvil": ("support", "anvil"),
             "solana": ("support", "solana"),
         }[component]
-        selected = {key: values[key] for key in keys if key in values}
+        selected = {key: values[key] for key in ("global", *keys) if key in values}
         if component == "authguard" and values.get("support", {}).get("enabled", False):
             selected["keycloak"] = {
                 key: values["keycloak"][key]
@@ -252,6 +258,8 @@ class E2EOtherDefinitions:
                     "realmSigningPrivateKey",
                     "realmSigningCertificate",
                     "resignJwtPrivateKey",
+                    "discoveryJwtPrivateKeyBase64",
+                    "discoveryJwtJwks",
                 )
             }
             selected["ldap"] = {"bindPassword": values["ldap"]["bindPassword"]}
@@ -293,6 +301,41 @@ class E2EOtherDefinitions:
                 for name, file in keys.items()
             }
         )
+        from cryptography.hazmat.primitives import serialization
+        import base64
+        import json
+
+        private = (cls.PROJECT_ROOT / "src/sdk/testdata/workload-key.pem").read_bytes()
+        public = (
+            serialization.load_pem_private_key(private, None)
+            .public_key()
+            .public_numbers()
+        )
+        encode = (
+            lambda number: base64.urlsafe_b64encode(
+                number.to_bytes((number.bit_length() + 7) // 8, "big")
+            )
+            .decode()
+            .rstrip("=")
+        )
+        values["keycloak"]["discoveryJwtPrivateKeyBase64"] = base64.b64encode(
+            private
+        ).decode()
+        values["keycloak"]["discoveryJwtJwks"] = json.dumps(
+            {
+                "keys": [
+                    {
+                        "kty": "RSA",
+                        "alg": "RS256",
+                        "use": "sig",
+                        "kid": "discovery",
+                        "n": encode(public.n),
+                        "e": encode(public.e),
+                    }
+                ]
+            }
+        )
+
         values["postgresql"][
             "initSQL"
         ] = E2EOtherDefinitions.AUTHGUARD_INIT_SQL_PATH.read_text()

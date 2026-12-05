@@ -7,16 +7,48 @@ services:
     - sh
     - -c
     command:
-    - exec solana-test-validator --bind-address="$$(hostname -i | cut -d' ' -f1)"
-      --rpc-port=8899 --faucet-port=8900 --ledger=/tmp/solana-ledger --quiet --limit-ledger-size=1000
-      --faucet-sol=10 --rpc-pubsub-max-active-subscriptions=16 --rpc-pubsub-notification-threads=0
+    - |
+      while [ "$$(cat /run/solana-network/ready 2>/dev/null)" != "$$(readlink /proc/self/ns/net)" ]; do sleep 0.1; done
+      exec solana-test-validator --bind-address=127.0.0.1 \
+      --rpc-port=18899 --faucet-port=18901 --ledger=/tmp/solana-ledger --quiet --limit-ledger-size=1000 \
+      --faucet-sol=10 --rpc-pubsub-max-active-subscriptions=16 --rpc-pubsub-notification-threads=0 \
       --rpc-pubsub-worker-threads=1 --rpc-pubsub-queue-capacity-items=32 --rpc-pubsub-queue-capacity-bytes=1048576
     ports:
     - 127.0.0.1::8899
+    - 127.0.0.1::8900
     security_opt:
     - seccomp=unconfined
     volumes:
     - solana-ledger:/tmp/solana-ledger
+    - solana-network:/run/solana-network:ro
     platform: ${AUTHGUARD_E2E_SOLANA_PLATFORM:?use util/images.py}
+  solana-network-init:
+    image: ${AUTHGUARD_E2E_SOLANA_NETWORK_INIT_IMAGE:?use util/images.py}
+    platform: ${AUTHGUARD_E2E_PLATFORM:-linux/amd64}
+    network_mode: service:solana
+    user: '0:0'
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/run]
+    volumes:
+    - solana-network:/run/solana-network
+    depends_on:
+      solana:
+        condition: service_started
+  solana-tls:
+    image: ${AUTHGUARD_E2E_ENVOY_IMAGE:?use util/images.py}
+    platform: ${AUTHGUARD_E2E_PLATFORM:-linux/amd64}
+    network_mode: service:solana
+    command: [-c, /etc/tls-proxy/config/envoy.yaml, --log-level, warning, --concurrency, '1']
+    volumes:
+    - ${AUTHGUARD_E2E_RUNTIME_DIR}/solana-tls-proxy.yaml:/etc/tls-proxy/config/envoy.yaml:ro
+    - ${AUTHGUARD_E2E_RUNTIME_DIR}/tls/solana:/etc/tls-proxy/tls:ro
+    depends_on:
+      solana-network-init:
+        condition: service_completed_successfully
+
 volumes:
   solana-ledger: null
+  solana-network: null

@@ -35,7 +35,10 @@ func NewNotificationClient() (*NotificationClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	roots := x509.NewCertPool()
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		return nil, err
+	}
 	if !roots.AppendCertsFromPEM(ca) {
 		return nil, fmt.Errorf("invalid notification CA")
 	}

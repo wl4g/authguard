@@ -140,12 +140,18 @@ AUTHGUARD_REQUIRED_PATHS = (
     "src/authz/src/principal/scim/mod.rs",
     "src/authz/src/principal/scim/model.rs",
     "src/authz/src/principal/scim/scim.rs",
+    "src/authz/src/principal/scim/discovery.rs",
     "src/authz/tests/principal/scim/mod.rs",
     "use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/helm/Chart.lock",
     "use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/helm/charts/authguard-charts-0.1.0.tgz",
     "use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/helm/templates/authguard-theme.yaml",
     "use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/helm/files/authguard-theme/customer-growth.svg",
     "use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/helm/files/authguard-theme/customer-growth.css",
+    "deploy/helm/authguard/bootstrap/authguard-authn.env.example",
+    "deploy/helm/authguard/bootstrap/authguard-authz.env.example",
+    "deploy/helm/authguard/bootstrap/setup-secret-common.sh",
+    "deploy/docker/authn.env.example",
+    "deploy/docker/authz.env.example",
     ".agents/skills/authguard-chart-integrator/SKILL.md",
     ".agents/skills/authguard-chart-integrator/agents/openai.yaml",
     ".agents/skills/authguard-chart-integrator/scripts/validate.py",
@@ -343,8 +349,14 @@ class E2ES01StructureVerifier(BaseVerifier):
         )
         try:
             with tarfile.open(archive, "r:gz") as chart:
+                members = set(chart.getnames())
                 for source in source_files:
                     member_name = f"authguard-charts/{source.relative_to(source_chart)}"
+                    if member_name not in members:
+                        errors.append(
+                            f"vendored AuthGuard Chart is missing {member_name}"
+                        )
+                        continue
                     member = chart.extractfile(member_name)
                     if member is None:
                         errors.append(
@@ -516,7 +528,9 @@ class E2ES01StructureVerifier(BaseVerifier):
             for component, reference in images.items():
                 mirrored = reference.startswith("registry.cn-shenzhen.aliyuncs.com/")
                 if mirrored != (source == "aliyun"):
-                    errors.append(f"Incorrect {source} image for {component}: {reference}")
+                    errors.append(
+                        f"Incorrect {source} image for {component}: {reference}"
+                    )
         for variable in ("IS_GFW", "AUTHGUARD_E2E_IMAGE_SOURCE", "E2E_IMAGE_NETWORK"):
             try:
                 E2EImagesDefinitions.source({variable: "invalid"})
@@ -527,8 +541,18 @@ class E2ES01StructureVerifier(BaseVerifier):
         # Network fixtures test classification only; all runtime images remain real.
         probe = E2EImagesDefinitions.detect_source.__wrapped__
         for failure, source in (
-            (error.HTTPError("https://registry-1.docker.io/v2/", 401, "auth", None, None), "global"),
-            (error.HTTPError("https://registry-1.docker.io/v2/", 429, "limit", None, None), "global"),
+            (
+                error.HTTPError(
+                    "https://registry-1.docker.io/v2/", 401, "auth", None, None
+                ),
+                "global",
+            ),
+            (
+                error.HTTPError(
+                    "https://registry-1.docker.io/v2/", 429, "limit", None, None
+                ),
+                "global",
+            ),
             (error.URLError("blocked"), "aliyun"),
         ):
             with patch("util.images.request.build_opener") as opener:
@@ -682,13 +706,19 @@ class E2ES01StructureVerifier(BaseVerifier):
                     errors.append(
                         f"{directory}: verification code belongs in Python scenario verifiers, not source/{relative}"
                     )
-        if (E2EOtherDefinitions.DEPLOY_DIR / "mock-biz-gateway-service/source").exists():
+        if (
+            E2EOtherDefinitions.DEPLOY_DIR / "mock-biz-gateway-service/source"
+        ).exists():
             errors.append(
                 "AuthGuard deployment configuration belongs in deploy/mock-biz-gateway-service/config"
             )
         for path in (root / "verifier").rglob("s[0-9][0-9]_*.py"):
             parts = path.relative_to(root / "verifier").parts
-            if not (len(parts) == 2 or len(parts) == 3 and parts[:2] in (("authn", "federation"), ("authn", "standalone"))):
+            if not (
+                len(parts) == 2
+                or len(parts) == 3
+                and parts[:2] in (("authn", "federation"), ("authn", "standalone"))
+            ):
                 errors.append(
                     f"{path}: scenarios must be one directory below verifier/"
                 )
@@ -707,12 +737,24 @@ class E2ES01StructureVerifier(BaseVerifier):
                 ),
                 None,
             )
-            module_name = "verifier." + path.relative_to(root / "verifier").with_suffix("").as_posix().replace("/", ".")
-            scenario_type = getattr(importlib.import_module(module_name), expected_name, None)
-            if verifier is None or not all(callable(getattr(scenario_type, method, None)) for method in ("deploy", "init", "verifier")):
+            module_name = "verifier." + path.relative_to(root / "verifier").with_suffix(
+                ""
+            ).as_posix().replace("/", ".")
+            scenario_type = getattr(
+                importlib.import_module(module_name), expected_name, None
+            )
+            if verifier is None or not all(
+                callable(getattr(scenario_type, method, None))
+                for method in ("deploy", "init", "verifier")
+            ):
                 errors.append(f"{path.name}: missing class lifecycle contract")
-            if scenario_type is not None and scenario_type.scenario_id != path.name[1:3]:
-                errors.append(f"{path.name}: scenario_id must match its registered filename")
+            if (
+                scenario_type is not None
+                and scenario_type.scenario_id != path.name[1:3]
+            ):
+                errors.append(
+                    f"{path.name}: scenario_id must match its registered filename"
+                )
 
             if any(
                 (
@@ -767,6 +809,7 @@ class E2ES01StructureVerifier(BaseVerifier):
             errors.append("scenario numbers must be unique")
         shared_modules = {
             "context.py",
+            "infra/tls_protocol.py",
             "authn/authn_protocol.py",
             "authn/standalone/oidc_topology.py",
             "authn/standalone/wallet.py",
@@ -950,7 +993,10 @@ class E2ES01StructureVerifier(BaseVerifier):
                 for component in ("anvil", "solana")
             )
         )
-        wallet_verifier_source = "\n".join(path.read_text() for path in (verifier_dir / "authn/standalone").glob("*wallet*.py"))
+        wallet_verifier_source = "\n".join(
+            path.read_text()
+            for path in (verifier_dir / "authn/standalone").glob("*wallet*.py")
+        )
         mock_idp_source = (
             E2EOtherDefinitions.DEPLOY_DIR
             / "mock-external-idp-service/source/app/server.py"
@@ -1064,10 +1110,18 @@ class E2ES01StructureVerifier(BaseVerifier):
                 "service.yaml",
             ),
             "gateway": (
-                "canonical-jwks-config-map.yaml",
+                "backend-tls.yaml",
+                "http-redirect-route.yaml",
+                "canonical-jwks-config.yaml",
                 "gateway.yaml",
                 "protected-route.yaml",
                 "security-policy.yaml",
+            ),
+            "certs": (
+                "selfsign-issuer.yaml",
+                "acme-issuer.yaml",
+                "certificates.yaml",
+                "_helpers.tpl",
             ),
             "platform": (
                 "runtime-config-map.yaml",
@@ -1209,13 +1263,40 @@ class E2ES01StructureVerifier(BaseVerifier):
                 )
             )
         )
+        chart_values = yaml.safe_load(helm_values_source)
+        if "certs" in chart_values or any(
+            name in chart_values["secrets"]
+            for name in ("files", "dns", "caCertificates", "serviceAccount")
+        ):
+            errors.append(
+                "Shared root certs/files/role settings must not duplicate per-service ownership"
+            )
+        for role in ("authn", "authz"):
+            owner = chart_values["authguard"][role]
+            if any(
+                name not in owner
+                for name in ("certs", "dns", "caCertificates", "serviceAccount")
+            ):
+                errors.append(
+                    f"authguard.{role} must own its certificate, trust, DNS and service-account settings"
+                )
+            for provider in ("kubernetes", "gcp", "aws", "vault"):
+                if role + "SecretName" not in chart_values["secrets"][provider]:
+                    errors.append(f"secrets.{provider} is missing {role}SecretName")
+        if (
+            chart_values["certmanager"]["enabled"] is not False
+            or "pki" not in chart_values["certmanager"]
+        ):
+            errors.append(
+                "The optional cert-manager controller and shared PKI policy must have independent configuration"
+            )
         theme_config_map_markers = (
             "automountServiceAccountToken: false",
             "readOnlyRootFilesystem: true",
             "/usr/share/nginx/html/assets/themes/custom",
             "global.authguard.themeConfigMap",
             "existingConfigMap",
-            'set $authnConfig "applications" $applications',
+            'set $canonical "applications" $applications',
         )
         theme_config_map_sources = (
             helm_web_source
@@ -1331,7 +1412,14 @@ class E2ES01StructureVerifier(BaseVerifier):
         docker_env = docker_root / ".env.example"
         docker_envoy = docker_root / "config/envoy.yaml"
         docker_authguard_config = docker_root / "config/authguard.yaml"
-        for path in (docker_compose, docker_env, docker_envoy, docker_authguard_config):
+        for path in (
+            docker_compose,
+            docker_env,
+            docker_envoy,
+            docker_authguard_config,
+            docker_root / "authn.env.example",
+            docker_root / "authz.env.example",
+        ):
             if not path.is_file():
                 errors.append(
                     f"Docker deployment is missing {path.relative_to(E2EOtherDefinitions.PROJECT_ROOT)}"
@@ -1350,9 +1438,14 @@ class E2ES01StructureVerifier(BaseVerifier):
                 if not line or line.startswith("#") or "=" not in line:
                     continue
                 key, _value = line.split("=", 1)
-                if not key.startswith("AUTHGUARD__") and key not in {"COMPOSE_PROFILES", "AUTHGUARD_TLS_DIR"}:
+                if not key.startswith("AUTHGUARD__") and key not in {
+                    "COMPOSE_PROFILES",
+                    "AUTHGUARD_TLS_DIR",
+                    "AUTHGUARD_AUTHN_ENV_FILE",
+                    "AUTHGUARD_AUTHZ_ENV_FILE",
+                }:
                     errors.append(
-                        "Docker .env exposes a non-reflected runtime key: " + key
+                        "Docker .env exposes an unsupported deployment key: " + key
                     )
         if docker_envoy.is_file():
             envoy_source = docker_envoy.read_text(encoding="utf-8")
@@ -1446,6 +1539,8 @@ class E2ES01StructureVerifier(BaseVerifier):
             )
             actual = {path.name for path in package.iterdir() if path.is_file()}
             expected = {f"{protocol}.rs", "model.rs", "mod.rs"}
+            if protocol == "scim":
+                expected.add("discovery.rs")
             if actual != expected:
                 errors.append(
                     f"{protocol} Principal package differs: actual={sorted(actual)}, expected={sorted(expected)}"
@@ -1499,7 +1594,7 @@ class E2ES01StructureVerifier(BaseVerifier):
             "Mock sources keep application layers; Python E2E scenarios verify deployed APIs and data",
             "AuthGuard common/AuthN/AuthZ source boundaries match the converged module contract",
             f"The {E2E_NAMESPACE} namespace isolates formal component resource names; SQL uses {E2E_SQL_PREFIX}; host forwards use 288xx",
-            "Kubernetes and Docker share 00 deployment -> 30 pre-authorization -> 10..23 authentication -> 31 row authorization -> 40/41 UI -> 50..52 observability; independent 01..04/42 fixtures run before the full topology",
+            "Kubernetes and Docker share 00 deployment -> 30 pre-authorization -> 10..23 authentication -> 31 row authorization -> 40/41 UI -> 50..52 observability; independent structure/data/release/UI/runtime/configuration fixtures run before the full topology",
             "Runner selects a deployer and supports one-shot or post-run cleanup of owned resources",
             "Docker Compose uses the same reflected AuthGuard keys, real dependencies, and Envoy PEP order as Helm",
             "Hosted Login theming uses an immutable Web image plus a business service Helm Chart local directory mounted as a ConfigMap",

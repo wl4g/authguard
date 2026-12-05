@@ -41,7 +41,7 @@ struct DefaultLdapSearchClient {
     url: String,
     bind_dn: String,
     bind_password: String,
-    connect_timeout: Duration,
+    settings: LdapConnSettings,
     request_timeout: Duration,
 }
 
@@ -62,7 +62,7 @@ impl LdapPrincipalDiscovery {
     /// attributes, empty bind credentials, and unsafe paging limits.
     pub fn new(config: &LdapPrincipalDiscoveryProperties) -> Result<Self, PrincipalDiscoveryError> {
         Self::validate_config(config)?;
-        let client = Arc::new(DefaultLdapSearchClient::new(config));
+        let client = Arc::new(DefaultLdapSearchClient::new(config)?);
         Ok(Self { config: config.clone(), client })
     }
 
@@ -246,6 +246,9 @@ impl LdapPrincipalDiscovery {
 
     fn search_filter(mapping: &LdapObjectMappingProperties, text: &str) -> String {
         let escaped = ldap_escape(text.trim());
+        if mapping.object_filter.contains("{0}") {
+            return mapping.object_filter.replace("{0}", &escaped);
+        }
         let candidates = mapping.search_attributes.iter().fold(String::new(), |mut out, name| {
             write!(out, "({name}=*{escaped}*)").expect("writing to String cannot fail");
             out
@@ -255,7 +258,8 @@ impl LdapPrincipalDiscovery {
 
     fn exact_filter(mapping: &LdapObjectMappingProperties, external_id: &str) -> String {
         let escaped = ldap_escape(external_id);
-        format!("(&{}({}={escaped}))", mapping.object_filter, mapping.id_attribute)
+        let base = mapping.object_filter.replace("{0}", "*");
+        format!("(&{base}({}={escaped}))", mapping.id_attribute)
     }
 
     fn map_entry(
@@ -455,20 +459,25 @@ impl IPrincipalDiscovery<PrincipalSearchQuery> for LdapPrincipalDiscovery {
 }
 
 impl DefaultLdapSearchClient {
-    fn new(config: &LdapPrincipalDiscoveryProperties) -> Self {
-        Self {
+    fn new(config: &LdapPrincipalDiscoveryProperties) -> Result<Self, PrincipalDiscoveryError> {
+        let mut settings = LdapConnSettings::new().set_conn_timeout(config.connect_timeout);
+        if let Some(tls) = authguard_common::utils::tls::client_config(config.tls.as_ref())
+            .map_err(|_| LdapPrincipalDiscovery::configuration_error("invalid LDAP TLS CA"))?
+        {
+            settings = settings.set_config(tls);
+        }
+        Ok(Self {
             provider_id: config.discovery_id.clone(),
             url: config.url.clone(),
             bind_dn: config.auth.bind_dn.clone(),
             bind_password: config.auth.bind_password.clone(),
-            connect_timeout: config.connect_timeout,
+            settings,
             request_timeout: config.request_timeout,
-        }
+        })
     }
 
     async fn bound_connection(&self) -> Result<ldap3::Ldap, PrincipalDiscoveryError> {
-        let settings = LdapConnSettings::new().set_conn_timeout(self.connect_timeout);
-        let (connection, mut ldap) = LdapConnAsync::with_settings(settings, &self.url)
+        let (connection, mut ldap) = LdapConnAsync::with_settings(self.settings.clone(), &self.url)
             .await
             .map_err(|error| self.transport_error("connect", &error))?;
         ldap3::drive!(connection);

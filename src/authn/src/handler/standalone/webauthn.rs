@@ -44,7 +44,7 @@ impl WebauthnStandaloneHandler {
     pub(crate) fn open(server: &AuthnServer) -> anyhow::Result<Option<Self>> {
         let application = AppConfig::get();
         let config = application.get_authn();
-        if !config.standalone.enabled || !config.standalone.webauthn.enabled {
+        if !config.standalone.webauthn.enabled {
             return Ok(None);
         }
         Ok(Some(Self {
@@ -59,7 +59,7 @@ impl WebauthnStandaloneHandler {
             password: PasswordVerifier::new(config.standalone.password.min_length)?,
             totp: server.totp.clone(),
             provider: WebauthnProvider::new(&config.standalone.webauthn)?,
-            challenge_ttl: config.challenge_ttl,
+            challenge_ttl: config.standalone.webauthn.challenge_ttl,
         }))
     }
 }

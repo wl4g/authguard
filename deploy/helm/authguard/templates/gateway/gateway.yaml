@@ -79,7 +79,7 @@ spec:
         mode: Terminate
         certificateRefs:
           - kind: Secret
-            name: {{ required "gateway.tls.certificateSecretName is required for HTTPS" $gateway.tls.certificateSecretName }}
+            name: {{ include "authguard.certs.secretName" (dict "root" . "component" "gateway") }}
       allowedRoutes:
         namespaces:
           from: All

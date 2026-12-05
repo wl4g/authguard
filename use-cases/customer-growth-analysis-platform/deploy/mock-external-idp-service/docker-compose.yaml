@@ -2,11 +2,15 @@ services:
   mock-idp:
     image: ${AUTHGUARD_E2E_MOCK_IDP_IMAGE:?use util/images.py}
     environment:
+      TLS_CERTIFICATE_FILE: /etc/mock-idp/tls/tls.crt
+      TLS_PRIVATE_KEY_FILE: /etc/mock-idp/tls/tls.key
       MOCK_IDP_GITHUB_CLIENT_SECRET: e2e-authguard-github-secret
       MOCK_IDP_GOOGLE_CLIENT_SECRET: e2e-authguard-google-secret
       MOCK_IDP_WECHAT_CLIENT_SECRET: e2e-authguard-wechat-secret
       MOCK_IDP_WECOM_CLIENT_SECRET: e2e-authguard-wecom-secret
       MOCK_IDP_QQ_CLIENT_SECRET: e2e-authguard-qq-secret
+    volumes:
+    - ${AUTHGUARD_E2E_RUNTIME_DIR}/tls/mock-idp:/etc/mock-idp/tls:ro
     ports:
     - 127.0.0.1::8080
     tmpfs:

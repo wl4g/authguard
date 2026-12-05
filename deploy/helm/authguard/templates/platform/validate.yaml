@@ -1,0 +1,18 @@
+{{/* Management HTTP is internal even when a dependency exposes its data plane. */}}
+{{- if and .Values.redis_cluster.enabled .Values.redis_cluster.metrics.enabled -}}
+{{- if ne .Values.redis_cluster.metrics.service.type "ClusterIP" -}}
+{{- fail "redis_cluster.metrics.service.type must be ClusterIP; management HTTP cannot be exposed externally" -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.certmanager.enabled .Values.certmanager.prometheus.enabled (not .Values.certmanager.prometheus.podmonitor.enabled) -}}
+{{- if ne .Values.certmanager.webhook.serviceType "ClusterIP" -}}
+{{- fail "certmanager.webhook.serviceType must be ClusterIP while its HTTP metrics port is enabled" -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.envoy_gateway.enabled (ne .Values.envoy_gateway.service.type "ClusterIP") -}}
+{{- range .Values.envoy_gateway.deployment.ports -}}
+{{- if or (eq .name "metrics") (eq (toString .targetPort) "19001") -}}
+{{- fail "envoy_gateway.service.type must be ClusterIP while its HTTP metrics port is enabled" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

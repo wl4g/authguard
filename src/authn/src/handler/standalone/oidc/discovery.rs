@@ -14,7 +14,7 @@ impl OidcStandaloneHandler {
             return Err(OidcError::request("Discovery does not accept query parameters"));
         }
         Ok(Json(json!({
-            "issuer": server.oidc.config.token.issuer,
+            "issuer": server.oidc.config.canonical.token.issuer,
             "authorization_endpoint": server.oidc.endpoint("/auth/oidc/authorize"),
             "token_endpoint": server.oidc.endpoint("/auth/oidc/token"),
             "userinfo_endpoint": server.oidc.endpoint("/auth/oidc/userinfo"),

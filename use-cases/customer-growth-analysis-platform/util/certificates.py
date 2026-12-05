@@ -4,6 +4,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import tempfile
+
+import yaml
 
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
@@ -12,6 +15,78 @@ from cryptography.hazmat.primitives import serialization
 class E2ECertificates:
     @staticmethod
     def install(infrastructure):
+        E2ECertificates._install_controller(infrastructure)
+        values = {
+            "fullnameOverride": "authguard",
+            "certmanager": {"enabled": False, "pki": {"issuerRef": {}}},
+            "authguard": {
+                name: {"enabled": False} for name in ("authn", "authz", "web")
+            },
+            "envoy_gateway": {
+                "enabled": False,
+                "ext_authz": {"enabled": False, "gateway": {"create": False}},
+            },
+            "postgresql": {"enabled": False},
+            "redis_cluster": {"enabled": False},
+            "jaeger": {"enabled": False},
+        }
+        E2ECertificates.prepare(
+            infrastructure,
+            infrastructure.pki_release,
+            infrastructure.helm_chart,
+            values,
+        )
+        infrastructure.helm_install(
+            infrastructure.pki_release, infrastructure.helm_chart, values, "--wait"
+        )
+        E2ECertificates.load_ca(infrastructure)
+
+    @staticmethod
+    def prepare(infrastructure, release, chart, values):
+        """Issue chart-owned identities before workloads and upstream certgen jobs start."""
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json") as payload:
+            json.dump(values, payload)
+            payload.flush()
+            rendered = infrastructure._run(
+                (
+                    "helm",
+                    "template",
+                    release,
+                    str(chart),
+                    "-n",
+                    infrastructure.namespace,
+                    "-f",
+                    payload.name,
+                )
+            ).output
+        certificates = [
+            item
+            for item in yaml.safe_load_all(rendered)
+            if item
+            and item.get("apiVersion") == "cert-manager.io/v1"
+            and item["kind"] in ("Certificate", "Issuer", "ClusterIssuer")
+        ]
+        if not certificates:
+            return
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml") as payload:
+            yaml.safe_dump_all(certificates, payload)
+            payload.flush()
+            infrastructure.kubectl(
+                "apply", "-n", infrastructure.namespace, "-f", payload.name
+            )
+        infrastructure.kubectl(
+            "wait",
+            "--for=condition=Ready",
+            "certificates",
+            "-n",
+            infrastructure.namespace,
+            "-l",
+            "app.kubernetes.io/instance=" + release,
+            "--timeout=" + str(infrastructure.context.timeout_seconds) + "s",
+        )
+
+    @staticmethod
+    def _install_controller(infrastructure):
         controllers = json.loads(
             infrastructure._run(
                 (
@@ -95,8 +170,17 @@ class E2ECertificates:
             infrastructure.cert_manager_release,
             infrastructure.helm_chart,
             {
-                "certmanager": {"enabled": True, **values},
-                "certs": {"enabled": False},
+                "certmanager": {
+                    "enabled": True,
+                    **values,
+                    "pki": {
+                        "issuerRef": {
+                            "name": "authguard-ca",
+                            "kind": "Issuer",
+                            "group": "cert-manager.io",
+                        }
+                    },
+                },
                 "authguard": {
                     component: {"enabled": False}
                     for component in ("authn", "authz", "web")
@@ -105,6 +189,7 @@ class E2ECertificates:
                     "enabled": False,
                     "ext_authz": {"enabled": False, "gateway": {"create": False}},
                 },
+                "jaeger": {"enabled": False},
                 "postgresql": {"enabled": False},
                 "redis_cluster": {"enabled": False},
             },
@@ -113,32 +198,52 @@ class E2ECertificates:
         )
 
     @staticmethod
+    def certificate(infrastructure, name):
+        encoded = infrastructure.kubectl(
+            "get",
+            "secret",
+            name,
+            "-n",
+            infrastructure.namespace,
+            "-o",
+            "jsonpath={.data.tls\\.crt}",
+        ).output.strip()
+        return base64.b64decode(encoded)
+
+    @staticmethod
+    def load_ca(infrastructure):
+        directory = infrastructure._transport_tls().ca_file.parent
+        ca = directory / "kubernetes-ca.pem"
+        ca.write_bytes(E2ECertificates.certificate(infrastructure, "authguard-ca"))
+        infrastructure.context.state["tls_ca_file"] = ca
+
+    @staticmethod
     def load_trust(infrastructure):
         infrastructure.kubectl(
             "wait",
             "--for=condition=Ready",
             "certificates",
             "--all",
+            "-n",
+            infrastructure.namespace,
             "--timeout=" + str(infrastructure.context.timeout_seconds) + "s",
         )
-
-        def certificate(name):
-            encoded = infrastructure.kubectl(
-                "get", "secret", name, "-o", "jsonpath={.data.tls\\.crt}"
+        E2ECertificates.load_ca(infrastructure)
+        pins = []
+        for name in (
+            "authguard-gateway-tls",
+            infrastructure.keycloak_service + "-tls",
+            infrastructure.mock_idp_service + "-tls",
+        ):
+            certificate = x509.load_pem_x509_certificate(
+                E2ECertificates.certificate(infrastructure, name)
             )
-            return base64.b64decode(encoded)
-
-        directory = infrastructure._transport_tls().ca_file.parent
-        ca = directory / "kubernetes-ca.pem"
-        ca.write_bytes(certificate("authguard-ca"))
-        gateway = x509.load_pem_x509_certificate(certificate("authguard-gateway-tls"))
-        public = gateway.public_key().public_bytes(
-            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
-        )
-        infrastructure.context.state["tls_ca_file"] = ca
-        infrastructure.context.state["tls_spki"] = base64.b64encode(
-            hashlib.sha256(public).digest()
-        ).decode()
+            public = certificate.public_key().public_bytes(
+                serialization.Encoding.DER,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+            pins.append(base64.b64encode(hashlib.sha256(public).digest()).decode())
+        infrastructure.context.state["tls_spki"] = ",".join(pins)
         infrastructure.details.append(
-            "cert-manager issued a common CA and independent Gateway/AuthN/AuthZ/Web/business server identities; only public CA material is exported to clients"
+            "All chart-owned server certificates are issued by cert-manager; only public CA material is exported to clients"
         )

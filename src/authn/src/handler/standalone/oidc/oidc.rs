@@ -16,10 +16,10 @@ impl OidcStandaloneHandler {
         metrics: authguard_common::apm::AuthnMetrics,
     ) -> anyhow::Result<Option<Arc<Self>>> {
         let config = authguard_common::config::AppConfig::get().get_authn().clone();
-        if !config.oidc.enabled {
+        if !config.standalone.oidc.enabled {
             return Ok(None);
         }
-        config.oidc.validate(&config.token)?;
+        config.standalone.oidc.validate(&config.canonical.token)?;
         Ok(Some(Arc::new(Self {
             metrics,
             capacity: tokio::sync::Semaphore::new(8),

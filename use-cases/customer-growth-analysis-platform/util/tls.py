@@ -13,7 +13,14 @@ from cryptography.x509.oid import NameOID
 
 
 class E2ETls:
-    def __init__(self, directory: Path, names: list[str], issuer: E2ETls | None = None):
+    def __init__(
+        self,
+        directory: Path,
+        names: list[str],
+        issuer: E2ETls | None = None,
+        *,
+        client_auth: bool = False,
+    ):
         directory.mkdir(parents=True, exist_ok=True)
         if issuer is None:
             key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -85,7 +92,10 @@ class E2ETls:
                 critical=False,
             )
             .add_extension(
-                x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]),
+                x509.ExtendedKeyUsage(
+                    [x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]
+                    + ([x509.oid.ExtendedKeyUsageOID.CLIENT_AUTH] if client_auth else [])
+                ),
                 critical=False,
             )
             .add_extension(

@@ -2,6 +2,8 @@
      prefix matches intentionally precede AuthN's public /auth/ API prefix. */}}
 {{- $web := .Values.authguard.web -}}
 {{- $ext := .Values.envoy_gateway.ext_authz -}}
+{{- $apiPort := "" -}}
+{{- if .Values.authguard.authz.enabled -}}{{- $apiPort = include "authguard.serverPort" (dict "root" . "role" "authz" "bind" "api_http_bind") -}}{{- end -}}
 {{- if and $web.enabled $web.route.enabled .Values.authguard.authn.enabled $ext.authnRoute.enabled }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -41,7 +43,7 @@ spec:
           port: {{ $web.service.port }}
 {{- end }}
 
-{{- if and $web.enabled $web.route.enabled .Values.authguard.authz.enabled .Values.authguard.authz.api.enabled $ext.authnRoute.enabled }}
+{{- if and $web.enabled $web.route.enabled .Values.authguard.authz.enabled $apiPort $ext.authnRoute.enabled }}
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute

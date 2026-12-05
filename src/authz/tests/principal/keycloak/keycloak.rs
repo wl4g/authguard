@@ -179,6 +179,10 @@ fn test_config(base_url: String) -> KeycloakPrincipalDiscoveryProperties {
         realm: "customer-growth".to_string(),
         allow_insecure_http: true,
         max_page_size: 2,
+        auth: crate::config::DiscoveryAuthProperties {
+            api_key: "admin-token".into(),
+            ..Default::default()
+        },
         ..KeycloakPrincipalDiscoveryProperties::default()
     }
 }
@@ -307,14 +311,9 @@ async fn resolves_group_reference_using_namespaced_external_id() {
 }
 
 #[tokio::test]
-async fn client_credentials_token_is_reused_until_refresh() {
+async fn api_key_discovery_does_not_call_token_endpoint() {
     let (base_url, state, server) = start_server().await;
-    let provider = KeycloakPrincipalDiscovery::with_client_credentials(
-        &test_config(base_url),
-        "authguard-federation",
-        "not-logged-secret",
-    )
-    .expect("provider");
+    let provider = KeycloakPrincipalDiscovery::new(&test_config(base_url)).expect("provider");
     let mut query = PrincipalSearchQuery::new("alice@example.com");
     query.per_provider_limit = 2;
     query.cursors.insert("corporate-keycloak".to_string(), "20".to_string());
@@ -323,19 +322,14 @@ async fn client_credentials_token_is_reused_until_refresh() {
     provider.discover(query.clone()).await.expect("first search");
     provider.discover(query).await.expect("second search");
 
-    assert_eq!(state.token_requests.load(Ordering::Relaxed), 1);
+    assert_eq!(state.token_requests.load(Ordering::Relaxed), 0);
     server.abort();
 }
 
 #[tokio::test]
 async fn invalid_provider_cursor_fails_before_http_request() {
     let (base_url, state, server) = start_server().await;
-    let provider = KeycloakPrincipalDiscovery::with_client_credentials(
-        &test_config(base_url),
-        "authguard-federation",
-        "not-logged-secret",
-    )
-    .expect("provider");
+    let provider = KeycloakPrincipalDiscovery::new(&test_config(base_url)).expect("provider");
     let mut query = PrincipalSearchQuery::new("alice@example.com");
     query.cursors.insert("corporate-keycloak:users".to_string(), "invalid".to_string());
 
@@ -349,12 +343,7 @@ async fn invalid_provider_cursor_fails_before_http_request() {
 #[tokio::test]
 async fn group_only_search_does_not_call_the_user_endpoint() {
     let (base_url, state, server) = start_server().await;
-    let provider = KeycloakPrincipalDiscovery::with_client_credentials(
-        &test_config(base_url),
-        "authguard-federation",
-        "not-logged-secret",
-    )
-    .expect("provider");
+    let provider = KeycloakPrincipalDiscovery::new(&test_config(base_url)).expect("provider");
     let mut query = PrincipalSearchQuery::new("growth-team");
     query.kinds.insert(PrincipalKind::Group);
 
@@ -363,7 +352,7 @@ async fn group_only_search_does_not_call_the_user_endpoint() {
     assert_eq!(page.principals.len(), 1);
     assert_eq!(page.principals[0].kind, PrincipalKind::Group);
     assert_eq!(page.principals[0].reference.external_id, "group:growth-team-id");
-    assert_eq!(state.token_requests.load(Ordering::Relaxed), 1);
+    assert_eq!(state.token_requests.load(Ordering::Relaxed), 0);
     assert_eq!(state.user_searches.load(Ordering::Relaxed), 0);
     assert_eq!(state.group_searches.load(Ordering::Relaxed), 1);
     server.abort();
@@ -372,12 +361,7 @@ async fn group_only_search_does_not_call_the_user_endpoint() {
 #[tokio::test]
 async fn default_search_queries_users_and_groups_with_independent_cursors() {
     let (base_url, state, server) = start_server().await;
-    let provider = KeycloakPrincipalDiscovery::with_client_credentials(
-        &test_config(base_url),
-        "authguard-federation",
-        "not-logged-secret",
-    )
-    .expect("provider");
+    let provider = KeycloakPrincipalDiscovery::new(&test_config(base_url)).expect("provider");
     let mut query = PrincipalSearchQuery::new("mixed-principal");
     query.per_provider_limit = 2;
     query.cursors.insert("corporate-keycloak:users".to_string(), "20".to_string());
@@ -388,7 +372,7 @@ async fn default_search_queries_users_and_groups_with_independent_cursors() {
     assert_eq!(page.principals.len(), 4);
     assert_eq!(state.user_searches.load(Ordering::Relaxed), 1);
     assert_eq!(state.group_searches.load(Ordering::Relaxed), 1);
-    assert_eq!(state.token_requests.load(Ordering::Relaxed), 1);
+    assert_eq!(state.token_requests.load(Ordering::Relaxed), 0);
     assert_eq!(page.next_cursors.get("corporate-keycloak:users").map(String::as_str), Some("22"));
     assert_eq!(page.next_cursors.get("corporate-keycloak:groups").map(String::as_str), Some("42"));
     server.abort();
@@ -397,12 +381,7 @@ async fn default_search_queries_users_and_groups_with_independent_cursors() {
 #[tokio::test]
 async fn resolve_rejects_issuer_mismatch_before_requesting_a_token() {
     let (base_url, state, server) = start_server().await;
-    let provider = KeycloakPrincipalDiscovery::with_client_credentials(
-        &test_config(base_url),
-        "authguard-federation",
-        "not-logged-secret",
-    )
-    .expect("provider");
+    let provider = KeycloakPrincipalDiscovery::new(&test_config(base_url)).expect("provider");
     let reference = ExternalPrincipalRef {
         provider_id: "corporate-keycloak".to_string(),
         issuer: "https://attacker.example/realms/customer-growth".to_string(),
@@ -446,12 +425,7 @@ fn rejects_configuration_with_surrounding_whitespace() {
 #[tokio::test]
 async fn oversized_search_text_fails_before_requesting_a_token() {
     let (base_url, state, server) = start_server().await;
-    let provider = KeycloakPrincipalDiscovery::with_client_credentials(
-        &test_config(base_url),
-        "authguard-federation",
-        "not-logged-secret",
-    )
-    .expect("provider");
+    let provider = KeycloakPrincipalDiscovery::new(&test_config(base_url)).expect("provider");
     let query = PrincipalSearchQuery::new("x".repeat(PrincipalSearchQuery::MAX_TEXT_BYTES + 1));
 
     let result = provider.discover(query).await;

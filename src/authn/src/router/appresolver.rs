@@ -44,7 +44,7 @@ impl<'a> ApplicationResolver<'a> {
         let Some(host) = self.request_host()? else {
             return Ok(None);
         };
-        Ok(self.config.applications.iter().find_map(|(id, application)| {
+        Ok(self.config.canonical.applications.iter().find_map(|(id, application)| {
             application.hosts.contains(&host).then(|| ResolvedApplication {
                 id: id.clone(),
                 display_name: application.display_name.clone(),
@@ -67,12 +67,12 @@ impl<'a> ApplicationResolver<'a> {
         }
         // The authorization server owns this opaque continuation. Its flow cookie
         // and one-time cache record are validated by /auth/oidc/authorize itself.
-        if self.config.oidc.enabled {
+        if self.config.standalone.oidc.enabled {
             if let Some(interaction_id) =
                 destination.strip_prefix("/auth/oidc/authorize?interaction_id=")
             {
                 let host = self.headers.get(header::HOST).and_then(|value| value.to_str().ok());
-                let issuer = reqwest::Url::parse(&self.config.token.issuer).ok();
+                let issuer = reqwest::Url::parse(&self.config.canonical.token.issuer).ok();
                 let origin = host.zip(issuer.as_ref()).and_then(|(host, issuer)| {
                     reqwest::Url::parse(&format!("{}://{host}", issuer.scheme())).ok()
                 });

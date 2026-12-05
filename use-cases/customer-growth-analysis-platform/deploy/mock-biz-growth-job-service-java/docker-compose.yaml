@@ -7,11 +7,13 @@ services:
       AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY: e2e-authguard-access-context-hmac-key
       OTEL_TRACES_SAMPLER: always_on
       OTEL_TRACING_ENABLED: 'true'
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
-      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
-      AUTHGUARD_OTEL_GRPC_ENDPOINT: http://jaeger:4317
+      OTEL_EXPORTER_OTLP_CERTIFICATE: /etc/authguard/tls/ca.crt
+      SSL_CERT_FILE: /etc/authguard/tls/ca.crt
+      OTEL_EXPORTER_OTLP_ENDPOINT: https://jaeger:4318
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: https://jaeger:4318/v1/traces
+      AUTHGUARD_OTEL_GRPC_ENDPOINT: https://jaeger:4317
       OTEL_SERVICE_NAME: spring-jdbc
-      DATABASE_URL: jdbc:postgresql://postgresql:5432/e2e_authguard_customer_growth?sslmode=disable&currentSchema=e2e_authguard_customer_growth_spring_jdbc
+      DATABASE_URL: jdbc:postgresql://postgresql:5432/e2e_authguard_customer_growth?sslmode=verify-full&sslrootcert=/etc/authguard/tls/ca.crt&currentSchema=e2e_authguard_customer_growth_spring_jdbc
       DATABASE_USERNAME: e2e_authguard_customer_growth_spring_jdbc
       DATABASE_PASSWORD: e2e-authguard-customer-growth-spring-jdbc-password
       DATABASE_SCHEMA: e2e_authguard_customer_growth_spring_jdbc
@@ -56,11 +58,13 @@ services:
       AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY: e2e-authguard-access-context-hmac-key
       OTEL_TRACES_SAMPLER: always_on
       OTEL_TRACING_ENABLED: 'true'
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
-      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
-      AUTHGUARD_OTEL_GRPC_ENDPOINT: http://jaeger:4317
+      OTEL_EXPORTER_OTLP_CERTIFICATE: /etc/authguard/tls/ca.crt
+      SSL_CERT_FILE: /etc/authguard/tls/ca.crt
+      OTEL_EXPORTER_OTLP_ENDPOINT: https://jaeger:4318
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: https://jaeger:4318/v1/traces
+      AUTHGUARD_OTEL_GRPC_ENDPOINT: https://jaeger:4317
       OTEL_SERVICE_NAME: spring-jpa
-      DATABASE_URL: jdbc:postgresql://postgresql:5432/e2e_authguard_customer_growth?sslmode=disable&currentSchema=e2e_authguard_customer_growth_spring_jpa
+      DATABASE_URL: jdbc:postgresql://postgresql:5432/e2e_authguard_customer_growth?sslmode=verify-full&sslrootcert=/etc/authguard/tls/ca.crt&currentSchema=e2e_authguard_customer_growth_spring_jpa
       DATABASE_USERNAME: e2e_authguard_customer_growth_spring_jpa
       DATABASE_PASSWORD: e2e-authguard-customer-growth-spring-jpa-password
       DATABASE_SCHEMA: e2e_authguard_customer_growth_spring_jpa

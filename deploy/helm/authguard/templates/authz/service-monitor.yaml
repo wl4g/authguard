@@ -23,7 +23,7 @@ spec:
         serverName: {{ printf "%s.%s.svc" (include "authguard.fullname" .) .Release.Namespace | quote }}
         ca:
           secret:
-            name: {{ .Values.authguard.authz.tls.certificateSecretName }}
+            name: {{ include "authguard.certs.secretName" (dict "root" . "component" "authz") }}
             key: ca.crt
       path: {{ .Values.authguard.mgmt.metricsPath }}
       interval: {{ $serviceMonitor.interval }}

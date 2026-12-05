@@ -25,6 +25,7 @@ class E2EImagesDefinitions:
     )
     LOCAL_IMAGES = {
         "notification": "registry.cn-shenzhen.aliyuncs.com/wl4g/e2e-authguard-customer-growth-notification:e2e-local",
+        "solana-network-init": "registry.cn-shenzhen.aliyuncs.com/wl4g/e2e-authguard-customer-growth-solana-network-init:e2e-local",
         "authguard": "registry.cn-shenzhen.aliyuncs.com/wl4g/authguard:e2e-local",
         "web": "registry.cn-shenzhen.aliyuncs.com/wl4g/authguard-web:e2e-local",
         "mock-idp": "registry.cn-shenzhen.aliyuncs.com/wl4g/e2e-authguard-customer-growth-mock-idp:e2e-local",
@@ -112,6 +113,7 @@ class E2EImagesDefinitions:
         "postgres": "AUTHGUARD_E2E_POSTGRES_IMAGE",
         "anvil": "AUTHGUARD_E2E_ANVIL_IMAGE",
         "solana": "AUTHGUARD_E2E_SOLANA_IMAGE",
+        "solana-network-init": "AUTHGUARD_E2E_SOLANA_NETWORK_INIT_IMAGE",
         "go-sqlx": "AUTHGUARD_E2E_GO_SQLX_IMAGE",
         "rust-sqlx": "AUTHGUARD_E2E_RUST_SQLX_IMAGE",
         "python-sqlalchemy": "AUTHGUARD_E2E_PYTHON_SQLALCHEMY_IMAGE",
@@ -131,6 +133,7 @@ class E2EImagesDefinitions:
         "RUNTIME_IMAGE": "debian",
     }
     HELM_IMAGES = {
+        "global.images.envoy": "envoy",
         "notification.image": "notification",
         "keycloak.image": "keycloak",
         "ldap.image": "ldap",

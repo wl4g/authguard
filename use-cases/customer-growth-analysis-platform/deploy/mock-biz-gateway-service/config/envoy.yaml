@@ -1,7 +1,7 @@
 admin:
   access_log_path: /dev/null
   address:
-    socket_address: { address: 0.0.0.0, port_value: 19000 }
+    socket_address: { address: 127.0.0.1, port_value: 19001 }
 
 static_resources:
   listeners:
@@ -188,7 +188,36 @@ static_resources:
             - name: envoy.filters.http.router
               typed_config:
                 '@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+    # The native admin API stays process-local; only this TLS facade is exposed.
+    - name: admin_tls
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 19000 }
+      filter_chains:
+        - transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              common_tls_context:
+                tls_certificates:
+                  - certificate_chain: { filename: /etc/envoy/tls/tls.crt }
+                    private_key: { filename: /etc/envoy/tls/tls.key }
+          filters:
+            - name: envoy.filters.network.tcp_proxy
+              typed_config:
+                '@type': type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy
+                stat_prefix: admin_tls
+                cluster: envoy_admin
   clusters:
+    - name: envoy_admin
+      type: STATIC
+      connect_timeout: 1s
+      load_assignment:
+        cluster_name: envoy_admin
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: 127.0.0.1, port_value: 19001 }
     - name: authn_http
       transport_socket:
         name: envoy.transport_sockets.tls
@@ -253,6 +282,18 @@ static_resources:
         cluster_name: authz_grpc
         endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: authz, port_value: 8080 } } } }] }]
     - name: jaeger_otlp
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: jaeger
+          common_tls_context:
+            validation_context:
+              trusted_ca: { filename: /etc/envoy/tls/ca.crt }
+              match_typed_subject_alt_names:
+                - san_type: DNS
+                  matcher: { exact: jaeger }
+            alpn_protocols: [h2]
       type: STRICT_DNS
       connect_timeout: 2s
       typed_extension_protocol_options:

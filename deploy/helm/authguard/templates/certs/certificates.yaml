@@ -1,45 +1,29 @@
-{{- $settings := .Values.certs -}}
-{{- if $settings.enabled }}
 {{- $root := . -}}
-{{- $certificates := dict -}}
-{{- range $component := list "authn" "authz" "web" -}}
-  {{- $config := index $root.Values.authguard $component -}}
-  {{- if $config.enabled -}}
-    {{- $service := include "authguard.fullname" $root -}}
-    {{- if ne $component "authz" -}}{{- $service = printf "%s-%s" $service $component -}}{{- end -}}
-    {{- $_ := set $certificates $component (dict "secretName" $config.tls.certificateSecretName "dnsNames" (list $service (printf "%s.%s.svc" $service $root.Release.Namespace) (printf "%s.%s.svc.cluster.local" $service $root.Release.Namespace))) -}}
-  {{- end -}}
-{{- end -}}
-{{- $gateway := .Values.envoy_gateway.ext_authz.gateway -}}
-{{- if $gateway.create -}}
-  {{- $names := concat .Values.envoy_gateway.ext_authz.authnRoute.hostnames .Values.envoy_gateway.ext_authz.authguardRoute.hostnames .Values.authguard.web.route.dashboard.hostnames -}}
-  {{- range $application := .Values.authguard.authn.applications -}}
-    {{- $names = concat $names $application.hosts -}}
-  {{- end -}}
-  {{- $_ := set $certificates "gateway" (dict "secretName" $gateway.tls.certificateSecretName "dnsNames" (uniq $names)) -}}
-{{- end -}}
-{{- $certificates = mergeOverwrite $certificates (deepCopy $settings.certificates) -}}
+{{- $certificates := include "authguard.certs.specs" . | fromYaml -}}
 {{- $secretNames := dict -}}
-{{- if $settings.createIssuer -}}{{- $_ := set $secretNames $settings.issuerRef.name true -}}{{- end -}}
+{{- if eq (include "authguard.certs.managedIssuer" .) "true" -}}
+{{- $_ := set $secretNames (printf "%s-ca" (include "authguard.fullname" .)) true -}}
+{{- end -}}
 {{- range $name, $certificate := $certificates }}
-{{- $secretName := default (printf "%s-tls" $name) $certificate.secretName -}}
-{{- if hasKey $secretNames $secretName -}}{{- fail (printf "duplicate TLS Secret %s" $secretName) -}}{{- end -}}
-{{- $_ := set $secretNames $secretName true -}}
-{{- $dnsNames := default list $certificate.dnsNames -}}
-{{- with $certificate.serviceName -}}
-  {{- $dnsNames = concat (list . (printf "%s.%s.svc" . $root.Release.Namespace) (printf "%s.%s.svc.cluster.local" . $root.Release.Namespace)) $dnsNames | uniq -}}
-{{- end }}
+{{- if hasKey $secretNames $certificate.secretName -}}{{- fail (printf "duplicate TLS Secret %s" $certificate.secretName) -}}{{- end -}}
+{{- $_ := set $secretNames $certificate.secretName true }}
 ---
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
-  name: {{ $secretName }}
+  name: {{ $certificate.secretName }}
   labels:
     {{- include "authguard.labels" $root | nindent 4 }}
+  annotations:
+    meta.helm.sh/release-name: {{ $root.Release.Name | quote }}
+    meta.helm.sh/release-namespace: {{ $root.Release.Namespace | quote }}
 spec:
-  secretName: {{ $secretName }}
+  secretName: {{ $certificate.secretName }}
+  {{- with $certificate.commonName }}
+  commonName: {{ . | quote }}
+  {{- end }}
   dnsNames:
-    {{- toYaml (required (printf "certs.certificates.%s.dnsNames must include its real hostnames" $name) $dnsNames) | nindent 4 }}
+    {{- toYaml (required (printf "%s.certs.dnsNames is required" $name) $certificate.dnsNames) | nindent 4 }}
   {{- with $certificate.ipAddresses }}
   ipAddresses:
     {{- toYaml . | nindent 4 }}
@@ -51,8 +35,12 @@ spec:
     size: 2048
     encoding: PKCS8
     rotationPolicy: Always
-  usages: [digital signature, key encipherment, server auth]
+  usages:
+    {{- toYaml (default (list "digital signature" "key encipherment" "server auth") $certificate.usages) | nindent 4 }}
   issuerRef:
-    {{- toYaml (default $settings.issuerRef $certificate.issuerRef) | nindent 4 }}
-{{- end }}
+    {{- if $certificate.issuerRef }}
+    {{- toYaml $certificate.issuerRef | nindent 4 }}
+    {{- else }}
+    {{- include "authguard.certs.issuerRef" $root | nindent 4 }}
+    {{- end }}
 {{- end }}

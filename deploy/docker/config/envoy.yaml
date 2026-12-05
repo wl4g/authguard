@@ -114,7 +114,7 @@ static_resources:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
                       providers:
                         authguard_authn:
-                          issuer: http://localhost:8080
+                          issuer: https://localhost:8080
                           audiences: [authguard]
                           from_headers:
                             - name: authorization

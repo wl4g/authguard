@@ -42,11 +42,13 @@ use Authorization Code + S256 PKCE for users, and configure the existing four-la
 5. Use exactly one top-level `authguard-middleware:` map in business `values.yaml`. Put
    `enabled: false`, the AuthGuard Chart values unchanged, and business integration fields under
    that map; never add a parallel AuthGuard root. Configure only required components and runtime
-   dependencies, reuse the service's secret mechanism, and never commit secret values. Prefix
+   dependencies, reuse separate AuthN/AuthZ credential sources, and never commit secret values.
+   Use the shared `certmanager.pki` infrastructure issuer, per-component `certs`, and role-owned
+   `caCertificates`, `dns`, and `serviceAccount` settings. Prefix
    child overrides accordingly, for example `authguard-middleware.authguard.authz.enabled`.
 6. Follow the TLS transport contract: HTTPS-only application routes plus HTTP-to-HTTPS redirects, verified TLS to all application backends,
    backend certificate/CA mounts, and TLS for gRPC ext_authz/scope resolution; no mTLS.
-   Configure host-derived `authn.applications`, safe HTTPS return URIs, Gateway routes, protected
+   Configure host-derived `authn.canonical.applications`, safe HTTPS return URIs, Gateway routes, protected
    route labels, and namespace grants from the actual service topology. Route the browser-facing
    business Web workload through the same Gateway origin as `/auth/*`; never validate UI behavior
    through its NodePort, port-forward, or direct Service address. Keep the normal service release
@@ -58,9 +60,13 @@ use Authorization Code + S256 PKCE for users, and configure the existing four-la
 8. Run `scripts/validate.py` to verify the pinned GHCR dependency, lock/tgz, opt-in values, lint,
    and both disabled/enabled renders. Add `--application-id` for Application validation. Use its
    explicit deployment arguments only for an authorized disposable or designated test namespace.
-9. For deployment validation, wait atomically for the explicit middleware release, inspect Helm
+9. For deployment validation, first prepare chart-owned Issuer/Certificate resources and wait for
+   readiness before workloads and Envoy certgen start; a platform cert-manager controller must
+   already be ready. Then wait atomically for the explicit middleware release, inspect Helm
    status and workload readiness, then exercise the relevant metadata, Hosted Login, AuthN, and
-   protected-route smoke paths. Remove the test release only when cleanup is authorized.
+   protected-route smoke paths. Follow the repository's unified E2E runner for functional tests;
+   in Authguard this is `use-cases/customer-growth-analysis-platform/runner.py`. Remove the test
+   release only when cleanup is authorized.
 10. Complete the React integration above and its build/browser validation when a business UI exists.
 11. Report dependency/version/digest, values and ownership decisions, render and deployment
     evidence, optional theme files, and any operator-supplied secrets still required. Do not publish

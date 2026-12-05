@@ -1,4 +1,6 @@
 {{- if .Values.authguard.authz.enabled }}
+{{- $apiPort := include "authguard.serverPort" (dict "root" . "role" "authz" "bind" "api_http_bind") -}}
+
 apiVersion: v1
 kind: Service
 metadata:
@@ -19,7 +21,7 @@ spec:
       port: {{ .Values.authguard.authz.service.scopeGrpcPort }}
       targetPort: scope-grpc
       appProtocol: grpc
-    {{- if .Values.authguard.authz.api.enabled }}
+    {{- if $apiPort }}
     - name: api
       port: {{ .Values.authguard.authz.service.apiPort }}
       targetPort: api

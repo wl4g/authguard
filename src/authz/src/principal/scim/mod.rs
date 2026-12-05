@@ -19,6 +19,9 @@
 //! unsupported complex PATCH paths and filters fail with a SCIM error instead
 //! of being silently accepted.
 
+mod discovery;
+pub use discovery::ScimSearchDiscovery;
+
 #[path = "scim.rs"]
 mod implementation;
 mod model;

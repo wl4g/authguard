@@ -14,8 +14,9 @@ const TEST_PRIVATE_KEY: &str = include_str!(concat!(
 #[test]
 fn every_protocol_uses_the_same_canonical_jwt_claims() {
     let mut config = AuthnProperties::default();
-    config.standalone.enabled = true;
-    config.token.private_key = TEST_PRIVATE_KEY.to_string();
+    config.standalone.password.enabled = true;
+    config.canonical.token.private_key_base64 =
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, TEST_PRIVATE_KEY);
     let issuer = OidcIssuer::from_config(&config).expect("token issuer");
     let principal = AuthenticatedPrincipalContext {
         principal_id: "01a2347d-6762-72ab-aa5e-eda3f2f01672".to_string(),
@@ -68,15 +69,18 @@ fn every_protocol_uses_the_same_canonical_jwt_claims() {
 #[test]
 fn canonical_issuer_accepts_a_base64_pkcs8_key() {
     let mut config = AuthnProperties::default();
-    config.standalone.enabled = true;
-    config.token.private_key_b64 = STANDARD.encode(TEST_PRIVATE_KEY);
+    config.standalone.password.enabled = true;
+    config.canonical.token.private_key_base64 =
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, TEST_PRIVATE_KEY);
+    config.canonical.token.private_key_file = "/unreadable/key.pem".into();
     OidcIssuer::from_config(&config).expect("base64 canonical token key");
 }
 
 #[test]
 fn authority_session_deadline_caps_the_local_sso_session() {
     let mut config = AuthnProperties::default();
-    config.token.private_key = TEST_PRIVATE_KEY.to_string();
+    config.canonical.token.private_key_base64 =
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, TEST_PRIVATE_KEY);
     let issuer = OidcIssuer::from_config(&config).unwrap();
     let mut authentication = AuthenticationResult::new(
         ExternalIdentity {

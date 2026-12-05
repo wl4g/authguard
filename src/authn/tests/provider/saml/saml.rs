@@ -203,8 +203,8 @@ async fn metadata_rotation_signed_requests_and_sp_descriptor_are_consistent() {
     let metadata =
         Fixture::metadata(&[Fixture::certificate(OTHER_KEY), fixture.certificate.clone()], true);
     let config = SamlProviderProperties {
-        private_key_b64: STANDARD.encode(KEY),
-        certificate_b64: STANDARD.encode(&fixture.certificate),
+        private_key_base64: STANDARD.encode(KEY),
+        certificate_base64: STANDARD.encode(&fixture.certificate),
         ..Fixture::config()
     };
     let provider = SamlProvider::from_metadata(
@@ -328,8 +328,8 @@ async fn rejects_missing_authentication_statement_multiple_assertions_and_unsign
 #[test]
 fn private_sp_credentials_are_not_printed_by_config_debug() {
     let config = SamlProviderProperties {
-        private_key_b64: "do-not-print-private-key".into(),
-        certificate_b64: "large-certificate".into(),
+        private_key_base64: "do-not-print-private-key".into(),
+        certificate_base64: "large-certificate".into(),
         ..Fixture::config()
     };
     let debug = format!("{config:?}");

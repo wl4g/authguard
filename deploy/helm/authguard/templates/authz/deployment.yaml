@@ -1,5 +1,7 @@
 {{- if .Values.authguard.authz.enabled }}
 {{- $provider := include "authguard.secretsProvider" . -}}
+{{- $apiPort := include "authguard.serverPort" (dict "root" . "role" "authz" "bind" "api_http_bind") -}}
+{{- $role := dict "root" . "role" "authz" -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -23,7 +25,7 @@ spec:
         checksum/config: {{ include "authguard.runtimeConfigChecksum" . }}
         checksum/secrets: {{ .Values.secrets | toJson | sha256sum }}
         {{- if eq $provider "vault" }}
-        {{- include "authguard.vaultAnnotations" . | nindent 8 }}
+        {{- include "authguard.vaultAnnotations" $role | nindent 8 }}
         {{- end }}
         {{- with .Values.authguard.authz.podAnnotations }}
         {{- toYaml . | nindent 8 }}
@@ -34,7 +36,7 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
-      serviceAccountName: {{ include "authguard.serviceAccountName" . }}
+      serviceAccountName: {{ include "authguard.serviceAccountName" $role }}
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 30
       securityContext:
@@ -58,25 +60,24 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
           env:
+            - { name: SSL_CERT_FILE, value: /etc/authguard/tls/ca.crt }
+            {{- if .Values.authguard.authz.caCertificates }}
+            - { name: SSL_CERT_DIR, value: /etc/authguard/ca }
+            {{- end }}
             - name: AUTHGUARD__SERVER__DEPLOYMENT__REPLICA_COUNT
               value: {{ .Values.authguard.authz.replicaCount | quote }}
-            {{- if or (eq $provider "gcp") (eq $provider "aws") }}
-            - name: AUTHGUARD__SECRETS__ENV_FILE
-              value: {{ include "authguard.csiSecretsMountPath" . }}/env
-            {{- else if eq $provider "vault" }}
-            - name: AUTHGUARD__SECRETS__ENV_FILE
-              value: /vault/secrets/env
-            {{- end }}
-          {{- if and (eq $provider "kubernetes") .Values.secrets.kubernetes.existingSecret }}
+            {{- include "authguard.roleSecretEnv" $role | nindent 12 }}
+            {{- include "authguard.middlewareSecretEnv" . | nindent 12 }}
+          {{- if eq $provider "kubernetes" }}
           envFrom:
             - secretRef:
-                name: {{ .Values.secrets.kubernetes.existingSecret }}
+                name: {{ include "authguard.roleSecretName" $role }}
           {{- end }}
           ports:
-            - { name: authz-grpc, containerPort: {{ .Values.authguard.authz.service.grpcPort }}, protocol: TCP }
-            - { name: scope-grpc, containerPort: {{ .Values.authguard.authz.service.scopeGrpcPort }}, protocol: TCP }
-            {{- if .Values.authguard.authz.api.enabled }}
-            - { name: api, containerPort: {{ .Values.authguard.authz.service.apiPort }}, protocol: TCP }
+            - { name: authz-grpc, containerPort: {{ include "authguard.serverPort" (dict "root" . "role" "authz" "bind" "ext_auth_grpc_bind") }}, protocol: TCP }
+            - { name: scope-grpc, containerPort: {{ include "authguard.serverPort" (dict "root" . "role" "authz" "bind" "scope_grpc_bind") }}, protocol: TCP }
+            {{- if $apiPort }}
+            - { name: api, containerPort: {{ $apiPort }}, protocol: TCP }
             {{- end }}
             {{- if .Values.authguard.mgmt.enabled }}
             - { name: mgmt, containerPort: {{ .Values.authguard.mgmt.port }}, protocol: TCP }
@@ -109,34 +110,23 @@ spec:
           resources:
             {{- toYaml .Values.authguard.authz.resources | nindent 12 }}
           volumeMounts:
+            {{- include "authguard.roleSecretMount" $role | nindent 12 }}
             - name: tls
               mountPath: /etc/authguard/tls
               readOnly: true
             - name: config
               mountPath: /etc/authguard
               readOnly: true
-            {{- if or (eq $provider "gcp") (eq $provider "aws") }}
-            - name: csi-secrets
-              mountPath: {{ include "authguard.csiSecretsMountPath" . }}
-              readOnly: true
-            {{- end }}
             - name: tmp
               mountPath: /tmp
       volumes:
+        {{- include "authguard.roleSecretVolumes" $role | nindent 8 }}
         - name: tls
           secret:
-            secretName: {{ required "authguard.authz.tls.certificateSecretName is required" .Values.authguard.authz.tls.certificateSecretName }}
+            secretName: {{ include "authguard.certs.secretName" (dict "root" . "component" "authz") }}
         - name: config
           configMap:
             name: {{ include "authguard.fullname" . }}-config
-        {{- if or (eq $provider "gcp") (eq $provider "aws") }}
-        - name: csi-secrets
-          csi:
-            driver: secrets-store.csi.k8s.io
-            readOnly: true
-            volumeAttributes:
-              secretProviderClass: {{ printf "%s-%s-secrets" (include "authguard.fullname" .) $provider }}
-        {{- end }}
         - name: tmp
           emptyDir: {}
       {{- with .Values.authguard.authz.nodeSelector }}

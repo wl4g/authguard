@@ -187,9 +187,9 @@ async fn search_escapes_untrusted_text_before_building_rfc4515_filter() {
     let requests = fake.requests.lock().await;
     assert_eq!(requests.len(), 1);
     assert_eq!(
-            requests[0].filter,
-            "(&(objectClass=inetOrgPerson)(|(uid=*alice\\2a\\29\\28uid=\\2a\\29*)(cn=*alice\\2a\\29\\28uid=\\2a\\29*)(mail=*alice\\2a\\29\\28uid=\\2a\\29*)))"
-        );
+        requests[0].filter,
+        "(&(objectClass=inetOrgPerson)(|(uid=*alice\\2a\\29\\28uid=\\2a\\29*)(cn=*alice\\2a\\29\\28uid=\\2a\\29*)(mail=*alice\\2a\\29\\28uid=\\2a\\29*)))"
+    );
     assert!(ldap3::parse_filter(&requests[0].filter).is_ok());
 }
 
@@ -315,4 +315,20 @@ async fn unsupported_enabled_value_fails_closed() {
     let result = provider.discover(query).await;
 
     assert!(matches!(result, Err(PrincipalDiscoveryError::InvalidResponse { .. })));
+}
+
+#[test]
+fn administrator_filter_interpolates_only_escaped_search_values() {
+    let mapping = LdapObjectMappingProperties {
+        object_filter: "(&(objectClass=person)(|(uid={0})(mail={0})))".into(),
+        id_attribute: "mid".into(),
+        search_attributes: vec!["uid".into(), "email".into()],
+        ..Default::default()
+    };
+    let filter = LdapPrincipalDiscovery::search_filter(&mapping, "alice*)(|(uid=*))");
+    assert!(!filter.contains("{0}"));
+    assert!(filter.contains(r"\2a\29\28"));
+    assert!(ldap3::parse_filter(&filter).is_ok());
+    let resolved = LdapPrincipalDiscovery::exact_filter(&mapping, "person-1");
+    assert_eq!(resolved, "(&(&(objectClass=person)(|(uid=*)(mail=*)))(mid=person-1))");
 }

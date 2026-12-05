@@ -11,7 +11,7 @@ Protected workloads resolve x-authguard-scope-token with:
   AUTHGUARD_GRPC_TLS=true
   AUTHGUARD_GRPC_TLS_CA_FILE=<mounted backend CA PEM file>
 
-The console reads authz.api.endpoint from YAML, configured with the Service DNS name:
+The console derives its HTTPS address from server.authz.api_http_bind:
   authguard --config /etc/authguard/authguard.yaml console status
 
 AuthGuard product APIs are available on Service port {{ .Values.authguard.authz.service.apiPort }}.
@@ -21,14 +21,9 @@ Configure AuthN Providers, canonical JWT keys, and a real policy before routing 
 Import the authorization policy into Authguard storage as a post-deploy step
 (POST /api/v1/policy) — it is not part of authguard.authguard-config.
 
-{{- if eq (include "authguard.secretsProvider" .) "kubernetes" }}
-{{- if not .Values.secrets.kubernetes.existingSecret }}
-WARNING: secrets.kubernetes.existingSecret is empty — no environment
-secrets are injected. Authguard fails closed at startup unless the required
-AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY (plus admin/connector secrets as configured)
-is provided through the secrets provider or an externally managed Secret.
-{{- end }}
-{{- end }}
+Credentials are loaded separately from secrets.<provider>.authnSecretName and authzSecretName.
+Kubernetes role Secrets are also mounted under /etc/authguard/secrets for *_file sources.
+
 {{- if and $ext.gateway.create $ext.tracing.enabled }}
 
 Envoy data-plane traces are exported with OpenTelemetry to:

@@ -1,76 +1,306 @@
-# Shared Docker Compose runtime configuration. Secrets and feature switches are
-# supplied exclusively by deploy/docker/.env through the same AUTHGUARD__... keys
-# used by the Helm Secret payload.
+# Shared runtime schema; each role loads only its own secret payload.
 server:
-  authn_port: 8082
-  service_name: authguard-authz
-  host: 0.0.0.0
-  port: 8080
-  scope_port: 8081
+  authn:
+    service_name: authguard-authn
+    api_http_bind: 0.0.0.0:8082
+  authz:
+    service_name: authguard-authz
+    api_http_bind: 0.0.0.0:9090
+    ext_auth_grpc_bind: 0.0.0.0:8080
+    scope_grpc_bind: 0.0.0.0:8081
+    api_key: ${AG_AUTHZ_API_KEY}
+  tls:
+    certificate_base64: ''
+    private_key_base64: ''
+    certificate_file: /etc/authguard/tls/tls.crt
+    private_key_file: /etc/authguard/tls/tls.key
   shutdown_timeout: 15s
-  request: { max_message_bytes: 1048576, timeout: 5s }
-  response: { max_message_bytes: 1048576 }
-  performance: { worker_threads: 2, max_in_flight_requests: 4096 }
-  deployment: { replica_count: 1 }
-
-secrets: { env_file: "" }
-
+  request:
+    max_message_bytes: 1048576
+    timeout: 5s
+  response:
+    max_message_bytes: 1048576
+  performance:
+    worker_threads: 2
+    max_in_flight_requests: 4096
+  deployment:
+    replica_count: 1
 logging:
   mode: JSON
   level: info,tower_http=info
-
 mgmt:
   enabled: true
   host: 0.0.0.0
   port: 9091
   context_path: /
-  health: { liveness_path: /healthz, readiness_path: /readyz }
-  metrics: { enabled: true, path: /metrics }
-  otel: { enabled: false, endpoint: "", protocol: grpc, timeout: 5s, sample_rate: 1.0 }
-
+  health:
+    liveness_path: /healthz
+    readiness_path: /readyz
+  metrics:
+    enabled: true
+    path: /metrics
+  otel:
+    enabled: false
+    endpoint: https://jaeger:4317
+    protocol: grpc
+    timeout: 5s
+    sample_rate: 1.0
+storage:
+  provider: Postgres
+  bootstrap_policy: null
+  sqlite:
+    url: sqlite://authguard.db
+    max_connections: 1
+    connect_timeout: 5s
+  postgres:
+    url: postgresql://postgresql:5432/authguard?sslmode=verify-full&sslrootcert=/etc/authguard/tls/ca.crt
+    username: authguard
+    password: ''
+    max_connections: 20
+    min_connections: 0
+    connect_timeout: 5s
+    idle_timeout: 10m
+    validate_on_acquire: true
+cache:
+  provider: Redis
+  memory:
+    initial_capacity: 32
+    max_capacity: 65535
+    ttl: 1h
+    eviction_policy: LRU
+  redis:
+    nodes:
+    - rediss://redis:6379
+    username: default
+    password: ''
+    key_prefix: authguard
+    connection_timeout: 3s
+    response_timeout: 6s
+    retries: 8
+    max_retry_wait: 65s
+    min_retry_wait: 1280ms
+    read_from_replica: false
 authn:
-  challengeTtl: 5m
-  providers: {}
-  applications:
-    authguard:
-      hosts: [localhost, 127.0.0.1]
-      returnUris: [https://localhost:8080/**, https://127.0.0.1:8080/**]
-  oidc:
-    enabled: false
-    clients:
+  canonical:
+    account_linking:
+      strategy: explicit
+      authoritative_providers: []
+      allow_link: {}
+    applications:
       authguard:
-        grantTypes: [authorization_code]
-        tokenEndpointAuthMethod: none
-        redirectUris: [https://localhost:8080/auth/oidc/callback]
-        scopes: [openid, profile, api]
-        browserSession: true
-  totp: { enabled: false, issuer: AuthGuard, digits: 6, stepSeconds: 30, skew: 1 , credentialEncryptionKey: "" }
+        hosts:
+        - localhost
+        - 127.0.0.1
+        return_uris:
+        - https://localhost:8080/**
+        - https://127.0.0.1:8080/**
+    challenge_ttl: 5m
+    token:
+      issuer: https://localhost:8080
+      audience: authguard
+      ttl: 5m
+      private_key_base64: ${AG_AUTHN_CANONICAL_TOKEN_PRIVATE_KEY_BASE64}
+      private_key_file: ''
+  resign:
+    enabled: false
+    max_ttl: 60s
+    private_key_base64: ${AG_AUTHN_RESIGN_PRIVATE_KEY_BASE64}
+    private_key_file: ''
   standalone:
-    enabled: false
     issuer: authguard:standalone
-    password: { minLength: 12 }
-    webauthn: { enabled: false, rpId: "", rpOrigin: "", rpName: AuthGuard }
-  wallet:
-    enabled: false
-    domain: ""
-    uri: ""
-    statement: Sign in to AuthGuard
-    rpcTimeout: 5s
-    chains: { eip155: {}, solana: [], bip122: {} }
-  accountLinking:
-    strategy: explicit
-    authoritativeProviders: []
-    allowLink: {}
-  token:
-    issuer: https://localhost:8080
-    audience: authguard
-    ttl: 5m
-    privateKey: ""
-    privateKeyB64: ""
-    privateKeyFile: ""
-
+    password:
+      enabled: false
+      min_length: 12
+      totp:
+        enabled: false
+        challenge_ttl: 1m
+        credential_encryption_key_base64: ${AG_AUTHN_PASSWORD_TOTP_KEY_BASE64}
+        credential_encryption_key_file: ''
+        issuer: AuthGuard
+        digits: 6
+        step_seconds: 30
+        skew: 1
+    oidc:
+      enabled: false
+      authorization_code_ttl: 60s
+      session_ttl: 1h
+      clients:
+        authguard:
+          grant_types:
+          - authorization_code
+          token_endpoint_auth_method: none
+          redirect_uris:
+          - https://localhost:8080/auth/oidc/callback
+          scopes:
+          - openid
+          - profile
+          - api
+          browser_session: true
+    wallet:
+      enabled: false
+      domain: ''
+      uri: ''
+      statement: Sign in to AuthGuard
+      rpc_timeout: 5s
+      chains:
+        eip155: {}
+        solana: []
+        bip122: {}
+    webauthn:
+      enabled: false
+      challenge_ttl: 2m
+      rp_id: ''
+      rp_origin: ''
+      rp_name: AuthGuard
+  federation:
+    ldap:
+      enabled: false
+      provider_id: corporate-ldap
+      issuer: ldaps://ldap.example.com
+      url: ldaps://ldap.example.com:636
+      tls: null
+      base_dn: dc=example,dc=com
+      bind_dn: cn=authguard-readonly,ou=service,dc=example,dc=com
+      bind_password: ''
+      bind_password_file: ''
+      user_filter: (&(objectClass=person)(|(uid={login})(mail={login})))
+      subject_attribute: entryUUID
+      display_name_attribute: displayName
+      connect_timeout: 3s
+      request_timeout: 5s
+      start_tls: false
+      allow_insecure: false
+    oidc:
+      enabled: false
+      provider_id: corporate-oidc
+      issuer: ''
+      client_id: ''
+      client_secret: ''
+      callback_url: ''
+      tls: null
+      scopes:
+      - openid
+      - profile
+      - email
+      userinfo: true
+      token_introspection: null
+      identity:
+        subject: $.sub
+        username: $.preferred_username
+        email: $.email
+    saml:
+      enabled: false
+      provider_id: corporate-saml
+      issuer: ''
+      entity_id: ''
+      metadata_url: ''
+      metadata_file: ''
+      callback_url: ''
+      tls: null
+      private_key_base64: ''
+      private_key_file: ''
+      certificate_base64: ''
+      certificate_file: ''
+      name_id_format: urn:oasis:names:tc:SAML:2.0:nameid-format:persistent
+      attribute_mapping: {}
+      request_timeout: 10s
+      allow_insecure_http: false
+    oauth2:
+      providers: {}
 authz:
-  api: { enabled: true, host: 0.0.0.0, port: 9090, endpoint: "https://authz:9090", token: "" }
+  principal_discovery:
+    ldap:
+      enabled: false
+      discovery_id: corporate-ldap
+      issuer: ldaps://ldap.example.com
+      url: ldaps://ldap.example.com:636
+      tls: null
+      base_dn: dc=example,dc=com
+      auth:
+        bind_dn: cn=authguard-readonly,ou=service,dc=example,dc=com
+        bind_password: ''
+        bind_password_file: ''
+      user:
+        search_base: ou=people
+        object_filter: (&(objectClass=person)(|(uid={0})(mail={0})))
+        id_attribute: entryUUID
+        name_attribute: cn
+        display_name_attribute: displayName
+        email_attribute: mail
+        enabled_attribute: ''
+        search_attributes:
+        - uid
+        - mail
+      group:
+        search_base: ou=groups
+        object_filter: (&(objectClass=groupOfNames)(cn={0}))
+        id_attribute: cn
+        name_attribute: cn
+        display_name_attribute: displayName
+        search_attributes:
+        - cn
+      connect_timeout: 3s
+      request_timeout: 5s
+      max_page_size: 100
+      allow_insecure: false
+    scim:
+      enabled: false
+      discovery_id: corporate-scim
+      issuer: https://idp.example.com
+      endpoint: ''
+      tls: null
+      auth:
+        api_key: ''
+        private_key_jwt: null
+      connect_timeout: 3s
+      request_timeout: 5s
+      response_max_bytes: 1m
+      max_page_size: 100
+      allow_insecure_http: false
+    keycloak:
+      enabled: false
+      discovery_id: corporate-keycloak
+      base_url: ''
+      realm: ''
+      issuer: ''
+      tls: null
+      auth:
+        api_key: ''
+        private_key_jwt: null
+      connect_timeout: 3s
+      request_timeout: 5s
+      response_max_bytes: 1m
+      max_page_size: 100
+      allow_insecure_http: false
+    custom:
+      enabled: false
+      discovery_id: corporate-custom
+      endpoint: ''
+      issuer: ''
+      tls: null
+      auth:
+        api_key: ''
+        private_key_jwt: null
+      request_params:
+        path: api/v1/users/{{kind}}/search
+        text_param: search
+        offset_param: offset
+        limit_param: limit
+        external_id_param: id
+        body_template: null
+      response_extractor:
+        array_path: /data/items
+        id_attr: id
+        display_name_attr: displayName
+        username_attr: username
+        email_attr: email
+        enabled_attr: active
+        kind_attr: kind
+      connect_timeout: 3s
+      request_timeout: 5s
+      response_max_bytes: 1m
+      max_page_size: 100
+      allow_insecure_http: false
   identity:
     token_header: authorization
     principal_id_claim: principal_id
@@ -79,37 +309,8 @@ authz:
   scope_delivery:
     direct_urn_limit: 32
     max_direct_header_bytes: 8192
-    direct_context_hmac_key: ""
+    direct_context_hmac_key: ${AG_AUTHZ_SCOPE_HMAC_KEY}
     context_ttl: 30s
     scope_token_ttl: 30s
-  principal_discovery: { keycloak: [], ldap: [], custom: [], scim: { enabled: false, discovery_id: corporate-scim, issuer: "" } }
-  resign: { enabled: false, max_ttl: 60s, private_key_b64: "" }
-
-storage:
-  provider: Postgres
-  bootstrap_policy: null
-  sqlite: { url: sqlite:///tmp/authguard.db, max_connections: 1, connect_timeout: 5s }
-  postgres:
-    url: postgresql://postgresql:5432/authguard?sslmode=disable
-    username: authguard
-    password: ""
-    max_connections: 20
-    min_connections: 0
-    connect_timeout: 5s
-    idle_timeout: 10m
-    validate_on_acquire: true
-
-cache:
-  provider: Redis
-  memory: { initial_capacity: 32, max_capacity: 65535, ttl: 1h, eviction_policy: LRU }
-  redis:
-    nodes: [redis://redis:6379]
-    username: default
-    password: ""
-    key_prefix: authguard
-    connection_timeout: 3s
-    response_timeout: 6s
-    retries: 8
-    max_retry_wait: 65s
-    min_retry_wait: 1280ms
-    read_from_replica: false
+secrets:
+  env_file: ''

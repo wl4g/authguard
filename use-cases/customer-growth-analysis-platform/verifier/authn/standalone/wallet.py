@@ -266,18 +266,17 @@ class WalletProtocolVerifier(AuthnProtocolVerifier):
             raise RuntimeError(f"invalid local Solana genesis hash: {genesis_hash!r}")
         return genesis_hash[:32]
 
-    @staticmethod
-    def _json_rpc(port: int, method: str, params: list[Any] | None = None) -> Any:
+    def _json_rpc(self, port: int, method: str, params: list[Any] | None = None) -> Any:
         payload = json.dumps(
             {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or []}
         ).encode()
         outgoing = request.Request(
-            f"http://127.0.0.1:{port}",
+            f"https://127.0.0.1:{port}",
             data=payload,
             method="POST",
             headers={"Content-Type": "application/json"},
         )
-        with request.urlopen(outgoing, timeout=15) as response:
+        with request.urlopen(outgoing, timeout=15, context=self.tls_context()) as response:
             body = json.loads(response.read())
         if not isinstance(body, dict) or "error" in body or "result" not in body:
             raise RuntimeError(f"JSON-RPC {method} failed: {body}")

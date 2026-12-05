@@ -126,6 +126,14 @@ class BaseVerifier:
     def tls_context(self):
         return ssl.create_default_context(cafile=str(self.infrastructure.tls_ca_file))
 
+    def envoy_admin_url(self, port: int, path: str) -> str:
+        # Kubernetes admin is loopback-only and reached through the API server tunnel.
+        scheme = "https" if self.context.deployer == "docker" else "http"
+        return f"{scheme}://127.0.0.1:{port}{path}"
+
+    def envoy_admin_context(self):
+        return self.tls_context() if self.context.deployer == "docker" else None
+
     def step(self, label: str, operation: Callable[[], T]) -> T:
         self._step_number += 1
         step = f"{self.scenario_id}.{self._step_number:02d}"
@@ -234,7 +242,9 @@ class BaseVerifier:
     def _verify_envoy_runtime_filter_chain(self) -> None:
         with self._forward_envoy_admin() as port:
             with request.urlopen(
-                f"http://127.0.0.1:{port}/config_dump", timeout=15
+                self.envoy_admin_url(port, "/config_dump"),
+                timeout=15,
+                context=self.envoy_admin_context(),
             ) as response:
                 config_dump = json.loads(response.read())
         if self.context.deployer == "kubernetes":
@@ -301,12 +311,14 @@ class BaseVerifier:
     def _export_verifier_trace(self, trace: E2ETrace) -> None:
         with self._forward_service(self.jaeger_service, 4318) as collector_port:
             export_request = request.Request(
-                f"http://127.0.0.1:{collector_port}/v1/traces",
+                f"https://127.0.0.1:{collector_port}/v1/traces",
                 data=trace.otlp_json(),
                 method="POST",
                 headers={"Content-Type": "application/json"},
             )
-            with request.urlopen(export_request, timeout=15) as response:
+            with request.urlopen(
+                export_request, timeout=15, context=self.tls_context()
+            ) as response:
                 if response.status not in {200, 202}:
                     raise RuntimeError(
                         f"Jaeger OTLP export returned HTTP {response.status}"
@@ -314,7 +326,8 @@ class BaseVerifier:
 
     def _jaeger_query(self, port: int) -> JaegerQueryClient:
         return JaegerQueryClient(
-            base_url=f"http://127.0.0.1:{port}",
+            base_url=f"https://127.0.0.1:{port}",
+            context=self.tls_context(),
             timeout_seconds=min(self.context.timeout_seconds, 90),
         )
 

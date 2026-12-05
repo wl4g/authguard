@@ -76,3 +76,5 @@ pub fn deserialize_id<'de, D: serde::Deserializer<'de>>(
 #[cfg(test)]
 #[path = "../../tests/utils/mod.rs"]
 mod tests;
+
+pub mod key_material;

@@ -60,7 +60,7 @@ spec:
       volumes:
         - name: tls
           secret:
-            secretName: {{ required "authguard.web.tls.certificateSecretName is required" .Values.authguard.web.tls.certificateSecretName }}
+            secretName: {{ include "authguard.certs.secretName" (dict "root" . "component" "web") }}
         - name: tmp
           emptyDir: {}
         - name: nginx-cache

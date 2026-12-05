@@ -59,7 +59,7 @@ impl AuthguardFixture {
                 .unwrap();
         }
         let principals = crate::provider::principal::PrincipalProvider::new(
-            config.account_linking.clone(),
+            config.canonical.account_linking.clone(),
             repository.clone(),
         );
         let oidc = Arc::new(OidcIssuer::from_config(&config).unwrap());
@@ -90,10 +90,11 @@ impl AuthguardFixture {
 
     fn config() -> AuthnProperties {
         let mut config = AuthnProperties::default();
-        config.token.issuer = "https://login.authguard.example".to_string();
-        config.token.private_key = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/jwt-keys/resign-jwt-key.pem")).to_string();
-        config.oidc = OidcAuthnProperties { enabled: true, ..OidcAuthnProperties::default() };
-        config.oidc.clients.insert(
+        config.canonical.token.issuer = "https://login.authguard.example".to_string();
+        config.canonical.token.private_key_base64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/jwt-keys/resign-jwt-key.pem")));
+        config.standalone.oidc =
+            OidcAuthnProperties { enabled: true, ..OidcAuthnProperties::default() };
+        config.standalone.oidc.clients.insert(
             "biz-app".to_string(),
             OidcClientProperties {
                 grants: BTreeSet::from([OidcGrantType::AuthorizationCode]),
@@ -103,7 +104,7 @@ impl AuthguardFixture {
                 ..OidcClientProperties::default()
             },
         );
-        config.oidc.clients.insert(
+        config.standalone.oidc.clients.insert(
             "browser".to_string(),
             OidcClientProperties {
                 grants: BTreeSet::from([OidcGrantType::ClientCredentials]),
@@ -116,7 +117,7 @@ impl AuthguardFixture {
                 ..OidcClientProperties::default()
             },
         );
-        config.oidc.validate(&config.token).unwrap();
+        config.standalone.oidc.validate(&config.canonical.token).unwrap();
         config
     }
 
@@ -204,7 +205,10 @@ impl AuthguardFixture {
         let public = self.server.oidc.jwks().unwrap();
         assert!(public["keys"][0]["kid"].is_string());
         let key = authguard_common::utils::jwt::load_signing_key(
-            &self.server.oidc.config.token.private_key,
+            &String::from_utf8(
+                self.server.oidc.config.canonical.token.private_key_bytes().unwrap().unwrap(),
+            )
+            .unwrap(),
         )
         .unwrap();
         let pem = authguard_common::utils::jwt::public_key_pem(&key).unwrap();
@@ -375,6 +379,7 @@ async fn code_expiry_concurrent_redemption_and_disabled_users() {
     Arc::get_mut(&mut Arc::get_mut(&mut fixture.server).unwrap().oidc)
         .unwrap()
         .config
+        .standalone
         .oidc
         .code_ttl = std::time::Duration::from_secs(1);
     let response = fixture.authorize(Some(&fixture.cookie)).await;

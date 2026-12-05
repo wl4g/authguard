@@ -1,5 +1,6 @@
 {{- if .Values.authguard.authn.enabled }}
 {{- $provider := include "authguard.secretsProvider" . -}}
+{{- $role := dict "root" . "role" "authn" -}}
 {{- $runtime := include "authguard.runtimeConfig" . | fromYaml -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -22,12 +23,12 @@ spec:
         checksum/config: {{ include "authguard.runtimeConfigChecksum" . }}
         checksum/secrets: {{ .Values.secrets | toJson | sha256sum }}
         {{- if eq $provider "vault" }}
-        {{- include "authguard.vaultAnnotations" . | nindent 8 }}
+        {{- include "authguard.vaultAnnotations" $role | nindent 8 }}
         {{- end }}
       labels:
         {{- include "authguard.authnSelectorLabels" . | nindent 8 }}
     spec:
-      serviceAccountName: {{ include "authguard.serviceAccountName" . }}
+      serviceAccountName: {{ include "authguard.serviceAccountName" $role }}
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
@@ -49,23 +50,20 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
           env:
-            - name: AUTHGUARD__SERVER__SERVICE_NAME
-              value: authguard-authn
-            {{- if or (eq $provider "gcp") (eq $provider "aws") }}
-            - name: AUTHGUARD__SECRETS__ENV_FILE
-              value: {{ include "authguard.csiSecretsMountPath" . }}/env
-            {{- else if eq $provider "vault" }}
-            - name: AUTHGUARD__SECRETS__ENV_FILE
-              value: /vault/secrets/env
+            - { name: SSL_CERT_FILE, value: /etc/authguard/tls/ca.crt }
+            {{- if .Values.authguard.authn.caCertificates }}
+            - { name: SSL_CERT_DIR, value: /etc/authguard/ca }
             {{- end }}
-          {{- if and (eq $provider "kubernetes") .Values.secrets.kubernetes.existingSecret }}
+            {{- include "authguard.roleSecretEnv" $role | nindent 12 }}
+            {{- include "authguard.middlewareSecretEnv" . | nindent 12 }}
+          {{- if eq $provider "kubernetes" }}
           envFrom:
             - secretRef:
-                name: {{ .Values.secrets.kubernetes.existingSecret }}
+                name: {{ include "authguard.roleSecretName" $role }}
           {{- end }}
           ports:
             - name: http
-              containerPort: {{ dig "server" "authn_port" 8082 $runtime }}
+              containerPort: {{ include "authguard.serverPort" (dict "root" . "role" "authn" "bind" "api_http_bind") }}
             {{- if .Values.authguard.mgmt.enabled }}
             - name: mgmt
               containerPort: {{ .Values.authguard.mgmt.port }}
@@ -83,34 +81,23 @@ spec:
           resources:
             {{- toYaml .Values.authguard.authn.resources | nindent 12 }}
           volumeMounts:
+            {{- include "authguard.roleSecretMount" $role | nindent 12 }}
             - name: tls
               mountPath: /etc/authguard/tls
               readOnly: true
             - name: config
               mountPath: /etc/authguard
               readOnly: true
-            {{- if or (eq $provider "gcp") (eq $provider "aws") }}
-            - name: csi-secrets
-              mountPath: {{ include "authguard.csiSecretsMountPath" . }}
-              readOnly: true
-            {{- end }}
             - name: tmp
               mountPath: /tmp
       volumes:
+        {{- include "authguard.roleSecretVolumes" $role | nindent 8 }}
         - name: tls
           secret:
-            secretName: {{ required "authguard.authn.tls.certificateSecretName is required" .Values.authguard.authn.tls.certificateSecretName }}
+            secretName: {{ include "authguard.certs.secretName" (dict "root" . "component" "authn") }}
         - name: config
           configMap:
             name: {{ include "authguard.fullname" . }}-config
-        {{- if or (eq $provider "gcp") (eq $provider "aws") }}
-        - name: csi-secrets
-          csi:
-            driver: secrets-store.csi.k8s.io
-            readOnly: true
-            volumeAttributes:
-              secretProviderClass: {{ printf "%s-%s-secrets" (include "authguard.fullname" .) $provider }}
-        {{- end }}
         - name: tmp
           emptyDir: {}
 {{- end }}
