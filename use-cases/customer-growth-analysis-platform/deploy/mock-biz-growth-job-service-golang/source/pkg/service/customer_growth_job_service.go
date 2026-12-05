@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 
-	"authguard/sdk/golang/pkg/sdk/authz/access"
+	"authguard/sdk/golang/pkg/sdk/authz"
 	"authguard/sdk/golang/pkg/sdk/authz/model"
 	"authguard/use-cases/customer-growth-analysis-platform/deploy/mock-biz-growth-job-service-golang/source/pkg/authorization"
 	"authguard/use-cases/customer-growth-analysis-platform/deploy/mock-biz-growth-job-service-golang/source/pkg/dto"
@@ -13,14 +13,15 @@ import (
 
 type CustomerGrowthJobService struct {
 	repository *repository.CustomerGrowthJobRepository
+	authz      *authz.AuthguardAuthzClient
 }
 
-func NewCustomerGrowthJobService(repository *repository.CustomerGrowthJobRepository) *CustomerGrowthJobService {
-	return &CustomerGrowthJobService{repository: repository}
+func NewCustomerGrowthJobService(repository *repository.CustomerGrowthJobRepository, authzClient *authz.AuthguardAuthzClient) *CustomerGrowthJobService {
+	return &CustomerGrowthJobService{repository: repository, authz: authzClient}
 }
 
 func (s *CustomerGrowthJobService) CreateJob(ctx context.Context, request dto.CreateCustomerGrowthJobRequest) (dto.CustomerGrowthJobDTO, error) {
-	scope, err := scopeForAction(ctx, authorization.ActionCreate)
+	scope, err := s.scopeForAction(ctx, authorization.ActionCreate)
 	if err != nil {
 		return dto.CustomerGrowthJobDTO{}, err
 	}
@@ -40,7 +41,7 @@ func (s *CustomerGrowthJobService) CreateJob(ctx context.Context, request dto.Cr
 }
 
 func (s *CustomerGrowthJobService) GetJob(ctx context.Context, id int64) (dto.CustomerGrowthJobDTO, bool, error) {
-	scope, err := scopeForAction(ctx, authorization.ActionRead)
+	scope, err := s.scopeForAction(ctx, authorization.ActionRead)
 	if err != nil {
 		return dto.CustomerGrowthJobDTO{}, false, err
 	}
@@ -52,7 +53,7 @@ func (s *CustomerGrowthJobService) GetJob(ctx context.Context, id int64) (dto.Cu
 }
 
 func (s *CustomerGrowthJobService) UpdateJob(ctx context.Context, id int64, request dto.UpdateCustomerGrowthJobRequest) (dto.CustomerGrowthJobDTO, error) {
-	scope, err := scopeForAction(ctx, authorization.ActionUpdate)
+	scope, err := s.scopeForAction(ctx, authorization.ActionUpdate)
 	if err != nil {
 		return dto.CustomerGrowthJobDTO{}, err
 	}
@@ -74,7 +75,7 @@ func (s *CustomerGrowthJobService) UpdateJob(ctx context.Context, id int64, requ
 }
 
 func (s *CustomerGrowthJobService) DeleteJob(ctx context.Context, id int64) error {
-	scope, err := scopeForAction(ctx, authorization.ActionDelete)
+	scope, err := s.scopeForAction(ctx, authorization.ActionDelete)
 	if err != nil {
 		return err
 	}
@@ -82,7 +83,7 @@ func (s *CustomerGrowthJobService) DeleteJob(ctx context.Context, id int64) erro
 }
 
 func (s *CustomerGrowthJobService) ListVisibleJobs(ctx context.Context, request dto.CustomerGrowthJobSearchRequest) ([]dto.CustomerGrowthJobDTO, error) {
-	scope, err := scopeForAction(ctx, authorization.ActionRead)
+	scope, err := s.scopeForAction(ctx, authorization.ActionRead)
 	if err != nil {
 		return nil, err
 	}
@@ -99,8 +100,8 @@ func (s *CustomerGrowthJobService) ListVisibleJobs(ctx context.Context, request 
 	return toDTOs(entities), nil
 }
 
-func scopeForAction(ctx context.Context, action string) (model.SqlScope, error) {
-	return access.CurrentScopeForAction(ctx, action, authorization.CustomerGrowthJobResourceMapping())
+func (s *CustomerGrowthJobService) scopeForAction(ctx context.Context, action string) (model.SqlScope, error) {
+	return s.authz.CurrentScopeForAction(ctx, action, authorization.CustomerGrowthJobResourceMapping())
 }
 
 func toEntity(request dto.CreateCustomerGrowthJobRequest) entity.CustomerGrowthJobEntity {

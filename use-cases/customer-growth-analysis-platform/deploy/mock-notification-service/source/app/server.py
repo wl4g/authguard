@@ -6,7 +6,7 @@ import logging
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from sdk.authz.access import HeaderAccessContextResolver
+from sdk.authz import AuthguardAuthzClient
 
 ACTION = "customer-growth.notification.send"
 RESOURCE = "urn:iam:prod:notification:global:example-corp:channel/customer-growth"
@@ -15,7 +15,7 @@ RESOURCE = "urn:iam:prod:notification:global:example-corp:channel/customer-growt
 class NotificationServer(ThreadingHTTPServer):
     def __init__(self, address):
         super().__init__(address, NotificationHandler)
-        self.resolver = HeaderAccessContextResolver.from_env()
+        self.access_filter = AuthguardAuthzClient.from_env().for_access_filter()
         self.lock = threading.Lock()
         self.arrivals = 0
         self.deliveries = []
@@ -56,22 +56,23 @@ class NotificationHandler(BaseHTTPRequestHandler):
         with self.server.lock:
             self.server.arrivals += 1
         try:
-            context = self.server.resolver.resolve(self)
-            if (
-                context is None
-                or context.action != ACTION
-                or context.resource_urn != RESOURCE
-            ):
-                return self.reply(403, {"code": "invalid_api_authorization"})
-            length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 16384:
-                return self.reply(400, {"code": "invalid_notification"})
-            body = json.loads(self.rfile.read(length))
-            if not isinstance(body.get("jobRunId"), str) or not isinstance(
-                body.get("growthRate"), (int, float)
-            ):
-                return self.reply(400, {"code": "invalid_notification"})
-        except (ValueError, TypeError):
+            with self.server.access_filter.enter(self) as access_scope:
+                context = access_scope.request_access
+                if (
+                    context is None
+                    or context.action != ACTION
+                    or context.resource_urn != RESOURCE
+                ):
+                    return self.reply(403, {"code": "invalid_api_authorization"})
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 16384:
+                    return self.reply(400, {"code": "invalid_notification"})
+                body = json.loads(self.rfile.read(length))
+                if not isinstance(body.get("jobRunId"), str) or not isinstance(
+                    body.get("growthRate"), (int, float)
+                ):
+                    return self.reply(400, {"code": "invalid_notification"})
+        except (ValueError, TypeError, PermissionError):
             return self.reply(403, {"code": "invalid_api_authorization"})
         delivery = {
             **body,

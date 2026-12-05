@@ -141,7 +141,7 @@ fn access_context_codec_emits_v3_canonical_fields() {
 
 #[test]
 fn access_context_codec_rejects_noncanonical_field_names() {
-    let now = authguard_common::epoch_seconds();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let noncanonical_json = serde_json::json!({
         "version": 3,
         "subject_id": "noncanonical-revenue-analyst",
@@ -358,7 +358,7 @@ fn test_context() -> AccessContext {
             deny_resource_urns: vec!["urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit".to_string()],
             policy_revision: 1,
         },
-        authguard_common::epoch_seconds(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(),
         std::time::Duration::from_secs(30),
     )
 }

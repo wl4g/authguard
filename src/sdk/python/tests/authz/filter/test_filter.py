@@ -7,7 +7,7 @@ import unittest
 from typing import Any
 from unittest.mock import patch
 
-from sdk.authz import access
+from sdk.authz import AuthguardAuthzClient, access
 from sdk.authz.access import (
     ACCESS_CONTEXT_HMAC_KEY_ENV,
     HeaderAccessContextResolver,
@@ -16,11 +16,9 @@ from sdk.authz.access import (
     GrpcScopeTokenClient,
     GrpcAccessContextResolver,
 )
-from sdk.authz.filter import AccessFilter, AccessMiddleware
+from sdk.authz.filter import AccessFilter
 from sdk.authz.model import AccessContext, RequestAccess
 from sdk.authz.util import (
-    ACCESS_CONTEXT_HEADER,
-    SCOPE_TOKEN_HEADER,
     encode_access_context,
     sign_access_context,
     sign_encoded_access_context,
@@ -166,7 +164,7 @@ class PythonAdapterFilterTest(unittest.TestCase):
             start_response("200 OK", [])
             return [b"ok"]
 
-        middleware = AccessMiddleware(app)
+        middleware = AuthguardAuthzClient.from_env().for_wsgi_middleware(app)
         environ = {"HTTP_X_AUTHGUARD_CONTEXT": signed_context()}
 
         response = list(middleware(environ, lambda _status, _headers: None))
@@ -185,7 +183,7 @@ class PythonAdapterFilterTest(unittest.TestCase):
             return [b"unexpected"]
 
         response = list(
-            AccessMiddleware(app)({}, lambda status, _headers: statuses.append(status))
+            AuthguardAuthzClient.from_env().for_wsgi_middleware(app)({}, lambda status, _headers: statuses.append(status))
         )
 
         self.assertEqual([b"Unauthorized"], response)
@@ -203,7 +201,7 @@ class PythonAdapterFilterTest(unittest.TestCase):
             start_response("200 OK", [])
             return [b"ok"]
 
-        middleware = AccessMiddleware(app, GrpcAccessContextResolver(client))
+        middleware = AuthguardAuthzClient(GrpcAccessContextResolver(client)).for_wsgi_middleware(app)
         environ = {"HTTP_X_AUTHGUARD_SCOPE_TOKEN": "ags_scope"}
 
         self.assertEqual(

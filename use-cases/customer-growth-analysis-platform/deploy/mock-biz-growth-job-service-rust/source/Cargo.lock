@@ -127,16 +127,22 @@ name = "authguard-sdk-rust"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "authguard-common",
+ "base64 0.22.1",
+ "hmac",
  "http",
+ "prost",
  "reqwest",
+ "rsa",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
  "tonic",
+ "tonic-prost",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]

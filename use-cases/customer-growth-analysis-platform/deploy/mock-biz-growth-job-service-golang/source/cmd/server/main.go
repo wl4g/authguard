@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"authguard/sdk/golang/pkg/sdk/authz"
 	"authguard/sdk/golang/pkg/sdk/authz/access"
-	authfilter "authguard/sdk/golang/pkg/sdk/authz/filter"
 	"authguard/sdk/golang/pkg/sdk/authz/util"
 	"authguard/use-cases/customer-growth-analysis-platform/deploy/mock-biz-growth-job-service-golang/source/pkg/controller"
 	"authguard/use-cases/customer-growth-analysis-platform/deploy/mock-biz-growth-job-service-golang/source/pkg/dto"
@@ -41,33 +41,21 @@ func main() {
 	}
 	defer tracer.Shutdown(context.Background())
 
-	jobRepository := repository.NewCustomerGrowthJobRepository(database)
-	jobService := service.NewCustomerGrowthJobService(jobRepository)
-	jobController := controller.NewCustomerGrowthJobController(jobService)
-	headerResolver, err := access.NewHeaderAccessContextResolverFromEnv()
+	authzClient, err := authz.NewAuthguardAuthzClientFromEnv()
 	if err != nil {
-		log.Fatalf("initialize Authguard direct-context resolver: %v", err)
+		log.Fatalf("initialize Authguard authorization client: %v", err)
 	}
-	resolvers := []access.IAccessContextResolver{headerResolver}
-	var tokenResolver *access.GRPCAccessContextResolver
-	if strings.TrimSpace(os.Getenv(access.GRPCTargetEnv)) != "" {
-		resolver, err := access.NewGRPCAccessContextResolverFromEnv()
-		if err != nil {
-			log.Fatalf("initialize Authguard scope resolver: %v", err)
-		}
-		tokenResolver = &resolver
-		resolvers = append(resolvers, resolver)
-	}
-	if tokenResolver != nil {
-		defer tokenResolver.Close()
-	}
+	defer authzClient.Close()
+	jobRepository := repository.NewCustomerGrowthJobRepository(database)
+	jobService := service.NewCustomerGrowthJobService(jobRepository, authzClient)
+	jobController := controller.NewCustomerGrowthJobController(jobService)
 
 	notificationClient, err := notification.NewNotificationClient()
 	if err != nil {
 		log.Fatalf("initialize notification client: %v", err)
 	}
 	analysis := job.NewCustomerGrowthAnalysisJob(notificationClient)
-	authorized := authfilter.NewAccessMiddleware(resolvers...).Wrap(newJobHandler(jobController, analysis))
+	authorized := authzClient.ForHTTPMiddleware().Wrap(newJobHandler(jobController, analysis))
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(response http.ResponseWriter, _ *http.Request) {
 		response.WriteHeader(http.StatusOK)

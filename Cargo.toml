@@ -6,7 +6,6 @@ members = [
   "src/authn",
   "src/authz",
 ]
-exclude = ["src/sdk/rust"]
 
 [workspace.package]
 version = "0.1.0"

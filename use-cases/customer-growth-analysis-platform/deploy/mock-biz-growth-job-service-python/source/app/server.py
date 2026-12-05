@@ -21,12 +21,8 @@ from app.service.customer_growth_job_service import CustomerGrowthJobService
 from app.telemetry import instrument
 from app.job.customer_growth_analysis_job import CustomerGrowthAnalysisJob
 from app.notification.notification_client import NotificationClient
-from sdk.authz.access import (
-    AccessContextUnavailable,
-    HeaderAccessContextResolver,
-    GrpcAccessContextResolver,
-)
-from sdk.authz.filter import AccessMiddleware
+from sdk.authz import AuthguardAuthzClient
+from sdk.authz.access import AccessContextUnavailable
 from sdk.authz.util import configure_logger
 
 
@@ -170,10 +166,8 @@ def create_app() -> Flask:
         return str(error), 403
 
     original_wsgi = app.wsgi_app
-    resolvers = [HeaderAccessContextResolver.from_env()]
-    if os.getenv("AUTHGUARD_GRPC_TARGET", "").strip():
-        resolvers.append(GrpcAccessContextResolver.from_env())
-    secured_wsgi = AccessMiddleware(original_wsgi, *resolvers)
+    authz_client = AuthguardAuthzClient.from_env()
+    secured_wsgi = authz_client.for_wsgi_middleware(original_wsgi)
 
     def authguard_wsgi(environ: dict[str, Any], start_response: Any) -> Any:
         if environ.get("PATH_INFO") in {"/healthz", "/workflows/logout-proof"}:

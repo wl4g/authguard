@@ -1,10 +1,7 @@
 use std::{cell::RefCell, env, error::Error, fmt, sync::Arc, time::Instant};
 
+use crate::sdk::authz::model::AccessContextSigner;
 use async_trait::async_trait;
-use authguard_common::{
-    access_context_v1::access_context_service_client::AccessContextServiceClient,
-    AccessContextSigner,
-};
 use tonic::transport::{Channel, ClientTlsConfig, Endpoint};
 
 use crate::sdk::authz::{
@@ -130,7 +127,7 @@ pub trait ScopeTokenClient: Send + Sync {
 
 #[derive(Debug, Clone)]
 pub struct GrpcScopeTokenClient {
-    client: AccessContextServiceClient<Channel>,
+    client: tonic::client::Grpc<Channel>,
 }
 
 impl GrpcScopeTokenClient {
@@ -168,7 +165,7 @@ impl GrpcScopeTokenClient {
                 .tls_config(ClientTlsConfig::new().with_webpki_roots())
                 .map_err(|error| AccessError::Resolver(error.to_string()))?;
         }
-        Ok(Self { client: AccessContextServiceClient::new(endpoint.connect_lazy()) })
+        Ok(Self { client: tonic::client::Grpc::new(endpoint.connect_lazy()) })
     }
 }
 
@@ -178,7 +175,17 @@ impl ScopeTokenClient for GrpcScopeTokenClient {
         let started = Instant::now();
         tracing::debug!(event = "authguard.scope_token.grpc.started", resolver_mode = "grpc",);
         let mut client = self.client.clone();
-        match client.resolve_scope(token.to_string()).await {
+        client.ready().await.map_err(|error| AccessError::Resolver(error.to_string()))?;
+        let response: Result<tonic::Response<String>, tonic::Status> = client
+            .unary(
+                tonic::Request::new(token.to_string()),
+                http::uri::PathAndQuery::from_static(
+                    "/authguard.access.v1.AccessContextService/ResolveScope",
+                ),
+                tonic_prost::ProstCodec::default(),
+            )
+            .await;
+        match response {
             Ok(response) => {
                 tracing::debug!(
                     event = "authguard.scope_token.grpc.succeeded",

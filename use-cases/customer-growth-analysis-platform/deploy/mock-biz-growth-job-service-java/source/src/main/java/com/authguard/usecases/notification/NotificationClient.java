@@ -1,7 +1,8 @@
 package com.authguard.usecases.notification;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.wl4g.authguard.sdk.authn.AuthguardWorkloadSAClient;
+import com.wl4g.authguard.sdk.authn.AuthguardAuthnClient;
+import com.wl4g.authguard.sdk.authn.workloadidentity.WorkloadIdentityClient;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -18,7 +19,7 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class NotificationClient {
-  private final AuthguardWorkloadSAClient authnClient = AuthguardWorkloadSAClient.fromEnvironment();
+  private final WorkloadIdentityClient authnClient = AuthguardAuthnClient.forWorkloadIdentity();
   private final ObjectMapper mapper = new ObjectMapper();
   private final HttpClient http;
   private final URI endpoint = URI.create(System.getenv("NOTIFICATION_URL"));

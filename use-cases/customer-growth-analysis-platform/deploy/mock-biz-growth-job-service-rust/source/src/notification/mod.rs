@@ -1,10 +1,12 @@
-use authguard_sdk_rust::sdk::authn::AuthguardWorkloadSAClient;
+use authguard_sdk_rust::sdk::authn::{
+    workloadidentity::WorkloadIdentityClient, AuthguardAuthnClient,
+};
 use serde_json::Value;
 use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct NotificationClient {
-    authn: Arc<AuthguardWorkloadSAClient>,
+    authn: Arc<WorkloadIdentityClient>,
     http: reqwest::Client,
     endpoint: String,
 }
@@ -22,7 +24,7 @@ impl NotificationClient {
             .timeout(std::time::Duration::from_secs(10))
             .build()?;
         Ok(Self {
-            authn: Arc::new(AuthguardWorkloadSAClient::from_env()?),
+            authn: Arc::new(AuthguardAuthnClient::for_workload_identity()?),
             http,
             endpoint: std::env::var("NOTIFICATION_URL")?,
         })

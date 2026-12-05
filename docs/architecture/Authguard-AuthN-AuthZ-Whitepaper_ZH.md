@@ -137,7 +137,7 @@ JPG 用于文档展示；同目录 SVG 仅保留为可编辑源文件。
 | 13 数据约束 | 业务 SDK 验证 scope，将 URN 范围转换为 SQL/对象谓词。R 过滤读取范围，U/D 限制受影响行，C 验证新对象 owner/tenant/parent；opaque scope 才经 gRPC 向 AuthZ 解析。 |
 | 14 集团策略变更同步 | 集团 LDAP/DSP 的离职、禁用或组/项目归属变化，由原生 SCIM client 或同步代理读取事件/对账，经 SCIM Users/Groups 写入 AuthZ 的本地投影。落库后新 Check 使用本地状态；组/准入事实参与判定仍有 R1/R2 差距。 |
 
-**当前实现对受保护的 R 和 CUD 都执行接口级 `ext_authz`，不是仅检查 CUD。** R 的行范围及 CUD 的目标/行约束仍需业务 SDK/处理器落实，URL 放行不能替代它们。接口契约见 [Gateway 策略](../../deploy/helm/authguard/templates/gateway/security-policy.yaml)、[AuthZ Check](../../src/authz/src/handler/authorization.rs#L751) 与 [SQL scope 编译](../../src/common/src/utils/sql.rs#L87)。
+**当前实现对受保护的 R 和 CUD 都执行接口级 `ext_authz`，不是仅检查 CUD。** R 的行范围及 CUD 的目标/行约束仍需业务 SDK/处理器落实，URL 放行不能替代它们。接口契约见 [Gateway 策略](../../deploy/helm/authguard/templates/gateway/security-policy.yaml)、[AuthZ Check](../../src/authz/src/handler/authorization.rs#L751) 与 [SQL scope 编译](../../src/sdk/rust/src/sdk/authz/model/sql.rs#L87)。
 
 本地密码校验只使用本地 credential 数据；LDAP 校验需要目录查询和用户 bind；OIDC 验证 ID Token 并可查询 UserInfo，OAuth2-like 按实际 token/identity 契约取稳定身份。无论来源如何，第 7 步都要回到 AuthGuard 身份投影。登录依赖所选上游的可用性；已认证业务请求与目录同步分属不同路径。
 
@@ -396,7 +396,7 @@ SA 直接访问原生资源时，AuthGuard 不接管 AuthN 或 AuthZ：
 
 AuthN 与 AuthZ 默认共享一个逻辑 IAM schema。`iam_principal` 为 canonical 投影；AuthN 拥有 `iam_principal_identity` 与 `iam_credential`；AuthZ 拥有 `iam_action`、`iam_role`、`iam_role_action` 与 `iam_role_binding`。业务资源不复制到 IAM；瞬态证明和 challenge 不持久化为 IAM 实体。企业准入与成员关系投影是目标契约，需要实现差距中说明的数据模型补齐。
 
-两个进程读取同一份 `authguard.yaml`，各自解析职责范围；配置优先级为 `defaults < YAML < AUTHGUARD__... environment`。共享 `authguard-common` 不得造成 AuthN/SDK 依赖 AuthZ 策略实现。PostgreSQL 用于多副本持久化，Redis 用于跨副本瞬态数据；仅配置这两者不等于已经具备策略一致性。
+两个进程读取同一份 `authguard.yaml`，各自解析职责范围；配置优先级为 `defaults < YAML < AUTHGUARD__... environment`。共享 `authguard-common` 不得造成 AuthN 依赖 AuthZ 策略实现。四语言 SDK 独立定义协议模型，Rust SDK 不依赖服务端包。`AuthguardAuthnClient` 只提供静态工厂，创建并复用 `authn/workloadidentity/` 下的 `WorkloadIdentityClient`；`AuthguardAuthzClient` 统一提供框架适配与 action 绑定的 SQL scope，内部按 `authz/{access,filter,model,util}` 分包。PostgreSQL 用于多副本持久化，Redis 用于跨副本瞬态数据；仅配置这两者不等于已经具备策略一致性。
 
 服务 CLI 仅以 `--config` / `-c` 指定配置；AuthN 监听 `server.host:server.authn_port`，console 从 `authz.api.host/port/token` 读取目标与凭据。metadata v2 使用 `federation.{ldap,oauth2,oidc,saml}.{enabled,providers}` 与 `standalone.{password,webauthn,wallet,oidc}` 叶级开关，品牌信息为 `bizApp`，原生 RP 信息为 `standalone.oidc`，不保留扁平兼容字段。OIDC 不支持的参数、类型、认证方式和端点均明确拒绝并记录 `warn`，不记录凭据值；UserInfo 仅支持 Authorization bearer。
 
@@ -461,7 +461,7 @@ Hosted Login Web 路由为 `GET /auth/login`、`GET /auth/oidc/callback`、`GET 
 | [`migration`](../../migration/20260904195419/) | PostgreSQL/SQLite DDL 与 DML：canonical Principal/identity 唯一约束、独立 credential 与资源授权目录 |
 | [`Envoy SecurityPolicy`](../../deploy/helm/authguard/templates/gateway/security-policy.yaml) | 受保护业务路由 canonical JWT + `ext_authz`，`failOpen: false` |
 | [`AuthZ evaluator`](../../src/authz/src/handler/policy/mod.rs) | URL-to-URN、RoleBinding、显式 DENY 与默认拒绝 |
-| [`SDK / SQL`](../../src/common/src/utils/sql.rs) | 签名/opaque scope 与显式列映射的 allow/deny SQL 编译 |
+| [`SDK / SQL`](../../src/sdk/rust/src/sdk/authz/util/mod.rs) | 签名/opaque scope 与显式列映射的 allow/deny SQL 编译 |
 | [`Principal connectors`](../../src/authz/src/handler/principal.rs) | Keycloak/LDAP/HTTP discovery 与 SCIM subset 管理面投影 |
 
 ### 重要差距与修复优先级

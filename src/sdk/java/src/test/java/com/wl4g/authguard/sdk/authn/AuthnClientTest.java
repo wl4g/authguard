@@ -1,5 +1,7 @@
 package com.wl4g.authguard.sdk.authn;
 
+import com.wl4g.authguard.sdk.authn.workloadidentity.WorkloadIdentityClient;
+
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -51,10 +53,10 @@ class AuthnClientTest {
   }
 
   @AfterEach void stop() { if (server != null) server.stop(0); }
-  private AuthguardWorkloadSAClient.Builder builder() { return AuthguardWorkloadSAClient.builder(endpoint, "workload:中").keyId("primary").privateKeyFile(java.nio.file.Path.of("../testdata/workload-key.pem")).allowInsecureLoopback(true); }
+  private WorkloadIdentityClient.WorkloadIdentityBuilder builder() { return WorkloadIdentityClient.builder(endpoint, "workload:中").keyId("primary").privateKeyFile(java.nio.file.Path.of("../testdata/workload-key.pem")).allowInsecureLoopback(true); }
 
   @Test void singleflightBasicEncodingAndConditionalInvalidation() throws Exception {
-    var client = builder().build();
+    var client = AuthguardAuthnClient.forWorkloadIdentity(builder());
     var pool = Executors.newFixedThreadPool(16);
     try {
       var tasks = new ArrayList<java.util.concurrent.Future<String>>();
@@ -79,7 +81,7 @@ class AuthnClientTest {
     status = 401;
     reply = "{\"error\":\"invalid_client\",\"error_description\":\"secret:+ 中 token-1\"}";
     for (int index = 0; index < 8; index++) {
-      var error = assertThrows(AuthguardWorkloadSAClient.AuthguardWorkloadSAException.class, client::getAccessToken);
+      var error = assertThrows(WorkloadIdentityClient.WorkloadIdentityException.class, client::getAccessToken);
       assertEquals("invalid_client", error.code());
       assertFalse(error.getMessage().contains("secret:"));
     }
@@ -93,31 +95,31 @@ class AuthnClientTest {
       Files.write(file,key);
       var client=builder().privateKeyFile(file).build(); client.getAccessToken();
       Files.writeString(file,"invalid private key"); client.invalidateAccessToken(null);
-      assertThrows(AuthguardWorkloadSAClient.AuthguardWorkloadSAException.class,client::getAccessToken);
+      assertThrows(WorkloadIdentityClient.WorkloadIdentityException.class,client::getAccessToken);
       assertEquals(1,requests.get());
       Files.write(file,key); client.invalidateAccessToken(null); client.getAccessToken();
       Files.delete(file); client.invalidateAccessToken(null);
-      assertThrows(AuthguardWorkloadSAClient.AuthguardWorkloadSAException.class,client::getAccessToken);
+      assertThrows(WorkloadIdentityClient.WorkloadIdentityException.class,client::getAccessToken);
     } finally { Files.deleteIfExists(file); }
   }
 
   @Test void malformedResponsesRedirectsAndBoundedStreamDeadline() {
     for (String value : new String[]{"null", "[]", "{}", "{\"access_token\":\"x\",\"token_type\":\"Bearer\",\"expires_in\":true}", "{\"access_token\":\"x\",\"token_type\":\"Bearer\",\"expires_in\":0}", "{\"access_token\":\"x\\nsecret\",\"token_type\":\"Bearer\",\"expires_in\":600}"}) {
       reply = value;
-      assertThrows(AuthguardWorkloadSAClient.AuthguardWorkloadSAException.class, builder().build()::getAccessToken);
+      assertThrows(WorkloadIdentityClient.WorkloadIdentityException.class, AuthguardAuthnClient.forWorkloadIdentity(builder())::getAccessToken);
     }
     status = 302;
-    assertThrows(AuthguardWorkloadSAClient.AuthguardWorkloadSAException.class, builder().build()::getAccessToken);
+    assertThrows(WorkloadIdentityClient.WorkloadIdentityException.class, AuthguardAuthnClient.forWorkloadIdentity(builder())::getAccessToken);
     status = 200; slowBody = true;
     var client = builder().timeout(Duration.ofMillis(60)).build();
     long started = System.nanoTime();
-    assertThrows(AuthguardWorkloadSAClient.AuthguardWorkloadSAException.class, client::getAccessToken);
+    assertThrows(WorkloadIdentityClient.WorkloadIdentityException.class, client::getAccessToken);
     assertTrue(System.nanoTime() - started < Duration.ofSeconds(1).toNanos(), "streaming body exceeded the total deadline");
   }
 
   @Test void configurationRejectsInsecureAndAmbiguousSources() {
     for (String url : new String[]{"http://example.com/auth/token", "https://user:secret@example.com/auth/token", "https://example.com/auth/token#fragment"}) {
-      assertThrows(IllegalArgumentException.class, () -> AuthguardWorkloadSAClient.builder(url, "browser").keyId("primary").privateKeyFile(java.nio.file.Path.of("../testdata/workload-key.pem")).allowInsecureLoopback(true).build());
+      assertThrows(IllegalArgumentException.class, () -> WorkloadIdentityClient.builder(url, "browser").keyId("primary").privateKeyFile(java.nio.file.Path.of("../testdata/workload-key.pem")).allowInsecureLoopback(true).build());
     }
     assertThrows(IllegalArgumentException.class, () -> builder().keyId("").build());
   }
@@ -125,7 +127,7 @@ class AuthnClientTest {
   @Test @Tag("e2e")
   void testAuthguardAuthnClientExample() {
     Assumptions.assumeTrue("true".equals(System.getenv("AUTHGUARD_E2E_SDK_EXAMPLE")), "Invoked by the platform E2E runner");
-    var client = AuthguardWorkloadSAClient.fromEnvironment();
+    var client = AuthguardAuthnClient.forWorkloadIdentity();
     var first = client.getAccessToken();
     if (!first.equals(client.getAccessToken())) throw new IllegalStateException("Authguard cache check failed");
     client.invalidateAccessToken(first);

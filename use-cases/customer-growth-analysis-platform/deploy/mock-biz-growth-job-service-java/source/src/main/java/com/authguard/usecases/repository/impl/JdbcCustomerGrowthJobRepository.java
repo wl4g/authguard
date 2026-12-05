@@ -1,15 +1,18 @@
-package com.authguard.usecases.repository;
+package com.authguard.usecases.repository.impl;
 
-import com.wl4g.authguard.sdk.authz.model.AuthguardTypes.SqlScope;
+import com.authguard.usecases.entity.CustomerGrowthJobEntity.CustomerGrowthJobQueryCriteria;
 import com.authguard.usecases.entity.CustomerGrowthJobEntity;
+import com.authguard.usecases.repository.CustomerGrowthJobRepository;
+import com.wl4g.authguard.sdk.authz.model.AuthguardTypes.SqlScope;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
-import org.springframework.context.annotation.Profile;
 
+/** Data values are bound parameters; SQL scope structure comes only from the SDK compiler. */
 @Repository
 @Profile("jdbc")
 public class JdbcCustomerGrowthJobRepository implements CustomerGrowthJobRepository {

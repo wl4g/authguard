@@ -4,7 +4,7 @@ import base64
 import json
 import unittest
 
-from sdk.authz import access
+from sdk.authz import AuthguardAuthzClient, access
 from sdk.authz.access import AccessContextUnavailable
 from sdk.authz.model import AccessContext, AccessGrantSet, PathMap, ResourceSqlMapping, SegmentMap, SqlScope
 from sdk.authz.util import current_scope, current_scope_for_action, decode_access_context, encode_access_context, parse_urn_pattern
@@ -144,7 +144,7 @@ class PythonAdapterUtilTest(unittest.TestCase):
             ).request_access()
         )
 
-        scope = current_scope_for_action("customer-growth.job.read", customer_growth_job_mapping())
+        scope = AuthguardAuthzClient.current_scope_for_action("customer-growth.job.read", customer_growth_job_mapping())
 
         self.assert_scope(
             scope,

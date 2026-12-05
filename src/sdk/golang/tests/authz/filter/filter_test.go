@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"authguard/sdk/golang/pkg/sdk/authz"
 	"authguard/sdk/golang/pkg/sdk/authz/access"
 	"authguard/sdk/golang/pkg/sdk/authz/filter"
 	"authguard/sdk/golang/pkg/sdk/authz/model"
@@ -147,7 +148,7 @@ func TestSecondEntryDoesNotReusePreviousRequestAccess(t *testing.T) {
 }
 
 func TestFrameworkAdapterScopesDirectContextToRequest(t *testing.T) {
-	middleware := filter.NewAccessMiddleware(directResolver(t))
+	middleware := authz.NewAuthguardAuthzClient(directResolver(t)).ForHTTPMiddleware()
 	handler := middleware.Wrap(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		if _, ok := access.RequestAccess(request.Context()); !ok {
 			t.Fatal("request access missing")
@@ -185,7 +186,7 @@ func TestFrameworkAdapterResolvesScopeToken(t *testing.T) {
 		}
 		return mustEncode(t, sampleAccessContext()), nil
 	})
-	middleware := filter.NewAccessMiddleware(access.NewGRPCAccessContextResolver(client))
+	middleware := authz.NewAuthguardAuthzClient(access.NewGRPCAccessContextResolver(client)).ForHTTPMiddleware()
 	handler := middleware.Wrap(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		requestAccess, ok := access.RequestAccess(request.Context())
 		if !ok || requestAccess.PrincipalID != "revenue-analyst" {
@@ -345,7 +346,7 @@ func directResolver(t *testing.T) access.HeaderAccessContextResolver {
 
 func directFilter(t *testing.T) filter.AccessFilter {
 	t.Helper()
-	return filter.NewAccessFilter(directResolver(t))
+	return authz.NewAuthguardAuthzClient(directResolver(t)).ForAccessFilter()
 }
 
 func sampleAccessContext() model.AccessContext {

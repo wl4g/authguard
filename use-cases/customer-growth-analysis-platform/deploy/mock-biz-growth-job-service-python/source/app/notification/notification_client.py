@@ -4,7 +4,7 @@ import json
 import os
 import ssl
 from urllib import request
-from sdk.authn import AuthguardWorkloadSAClient
+from sdk.authn import AuthguardAuthnClient
 
 
 class NoRedirect(request.HTTPRedirectHandler):
@@ -14,7 +14,7 @@ class NoRedirect(request.HTTPRedirectHandler):
 
 class NotificationClient:
     def __init__(self):
-        self.authn_client = AuthguardWorkloadSAClient.from_env()
+        self.authn_client = AuthguardAuthnClient.for_workload_identity()
         self.endpoint = os.environ["NOTIFICATION_URL"]
         context = ssl.create_default_context(
             cafile=os.environ["AUTHGUARD__SDK__AUTHN__TLS_CA_FILE"]

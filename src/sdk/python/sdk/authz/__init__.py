@@ -1,3 +1,4 @@
+from .authz_client import AuthguardAuthzClient
 from sdk.authz.access import (
     ACCESS_CONTEXT_HMAC_KEY_ENV,
     HeaderAccessContextResolver,
@@ -41,6 +42,7 @@ from sdk.authz.util import (
 )
 
 __all__ = [
+    "AuthguardAuthzClient",
     "AccessFilter",
     "ACCESS_CONTEXT_VERSION",
     "AccessContext",

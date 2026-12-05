@@ -145,10 +145,19 @@ SDK configuration belongs to `sdk.authn.*`: use the shared `AUTHGUARD__` prefix,
 double underscores between levels, and single underscores within leaf names.
 Inject `AUTHGUARD__SDK__AUTHN__TOKEN_ENDPOINT`, `AUTHGUARD__SDK__AUTHN__CLIENT_ID`,
 `AUTHGUARD__SDK__AUTHN__PRIVATE_KEY_FILE`, `AUTHGUARD__SDK__AUTHN__KEY_ID`, optional `AUTHGUARD__SDK__AUTHN__SCOPE`/`AUTHGUARD__SDK__AUTHN__TLS_CA_FILE`
-into each business Pod and construct one `AuthguardWorkloadSAClient` per identity. The four SDK languages
-(Rust/Go/Java/Python; Java serves JDBC and JPA) refresh and cache in memory with single-flight.
+into each business Pod. `AuthguardAuthnClient` is a static factory, never instantiated.
+Call `forWorkloadIdentity()` (`for_workload_identity()` in Rust/Python,
+`AuthguardAuthnClient.ForWorkloadIdentity()` in Go) once per identity, and reuse the returned
+`WorkloadIdentityClient` feature from `authn/workloadidentity/`; related options, builders and
+errors use the `WorkloadIdentity` prefix. Rust/Go/Java/Python (Java serves JDBC and JPA)
+refresh and cache in memory with single-flight.
 Use HTTPS and mounted credentials. A 401 may conditionally invalidate the token used; a 403 does
 not trigger reauthentication, and the SDK never replays business writes.
+
+Configure `AuthguardAuthzClient.fromEnv()` (language-equivalent `from_env` or
+`NewAuthguardAuthzClientFromEnv`) once for inbound authorization. Use its Spring interceptor,
+HTTP/WSGI adapter and action-bound scope entry points; keep SQL values in driver-bound
+parameters. SDK protocol models are independent of Authguard server packages.
 
 Production OIDC/TOTP challenges require shared Redis. An in-process cache is accepted only for
 an issuer on literal loopback/localhost development. Principal-owned `authn.totp` factors

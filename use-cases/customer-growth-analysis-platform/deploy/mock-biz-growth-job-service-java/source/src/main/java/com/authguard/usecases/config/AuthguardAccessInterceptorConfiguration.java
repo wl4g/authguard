@@ -1,6 +1,6 @@
 package com.authguard.usecases.config;
 
-import com.wl4g.authguard.sdk.authz.access.AuthguardAccess;
+import com.wl4g.authguard.sdk.authz.AuthguardAuthzClient;
 import com.wl4g.authguard.sdk.authz.filter.AuthguardAccessInterceptor;
 import com.wl4g.authguard.sdk.authz.util.AuthguardUtils;
 import org.slf4j.Logger;
@@ -28,13 +28,7 @@ public class AuthguardAccessInterceptorConfiguration implements WebMvcConfigurer
 
   @Bean(destroyMethod = "close")
   public AuthguardAccessInterceptor authguardAccessInterceptor() {
-    if (AuthguardAccess.isGrpcTargetConfigured()) {
-      return new AuthguardAccessInterceptor(
-          AuthguardAccess.HeaderAccessContextResolver.fromEnvironment(),
-          AuthguardAccess.GrpcAccessContextResolver.fromEnvironment());
-    }
-    return new AuthguardAccessInterceptor(
-        AuthguardAccess.HeaderAccessContextResolver.fromEnvironment());
+    return AuthguardAuthzClient.fromEnv().forSpringInterceptor();
   }
 
   @Override

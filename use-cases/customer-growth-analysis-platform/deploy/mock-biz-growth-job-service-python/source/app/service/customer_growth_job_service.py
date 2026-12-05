@@ -10,7 +10,7 @@ from app.dto.customer_growth_job_dto import (
 from app.entity.customer_growth_job_entity import CustomerGrowthJobEntity, CustomerGrowthJobQueryCriteria
 from app.repository.sqlalchemy_customer_growth_job_repository import CustomerGrowthJobRepository
 from sdk.authz.model import SqlScope
-from sdk.authz.util import current_scope_for_action
+from sdk.authz import AuthguardAuthzClient
 
 
 class CustomerGrowthJobService:
@@ -64,7 +64,7 @@ class CustomerGrowthJobService:
 
 
 def _scope_for_action(action: str) -> SqlScope:
-    return current_scope_for_action(action, customer_growth_job_mapping())
+    return AuthguardAuthzClient.current_scope_for_action(action, customer_growth_job_mapping())
 
 
 def _to_entity(request: CreateCustomerGrowthJobRequest) -> CustomerGrowthJobEntity:

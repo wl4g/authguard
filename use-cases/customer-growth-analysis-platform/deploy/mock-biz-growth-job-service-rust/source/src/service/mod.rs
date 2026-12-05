@@ -9,7 +9,7 @@ use crate::{
     entity::{CustomerGrowthJobEntity, CustomerGrowthJobQueryCriteria},
     repository::CustomerGrowthJobRepository,
 };
-use authguard_sdk_rust::sdk::authz::{util, RequestAccess};
+use authguard_sdk_rust::sdk::authz::{AuthguardAuthzClient, RequestAccess};
 
 #[derive(Debug, Clone)]
 pub struct CustomerGrowthJobService {
@@ -115,7 +115,7 @@ fn scope_for_action(
     action: &str,
 ) -> anyhow::Result<authguard_sdk_rust::sdk::authz::model::SqlScope> {
     let mapping = customer_growth_job_mapping();
-    Ok(util::scope_for_action(access, action, &mapping)?)
+    Ok(AuthguardAuthzClient::scope_for_action(access, action, &mapping)?)
 }
 
 fn to_entity(request: CreateCustomerGrowthJobRequest) -> CustomerGrowthJobEntity {
