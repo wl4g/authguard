@@ -341,7 +341,7 @@ async fn post_search_then_resolution_binds_one_escaped_identity() {
     }
     let bodies = state.bodies.lock().unwrap();
     assert_eq!(bodies.len(), 4);
-    for pair in bodies.chunks_exact(2) {
+    for pair in bodies.as_chunks::<2>().0 {
         assert_eq!(pair[0]["external_id"], "{{external_id}}");
         assert_eq!(pair[1]["external_id"], text);
         assert_eq!(pair[0]["vendor"], "{{vendor}}");
