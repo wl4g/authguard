@@ -14,11 +14,21 @@ pub(crate) struct TotpService {
 }
 
 impl TotpService {
+    pub(crate) fn from_config(config: TotpAuthnProperties) -> anyhow::Result<Self> {
+        let bytes = authguard_common::utils::key_material::material_bytes(
+            &config.credential_encryption_key_base64,
+            &config.credential_encryption_key_file,
+        )?
+        .ok_or_else(|| anyhow::anyhow!("TOTP credential encryption key is required"))?;
+        let encoded = STANDARD.encode(bytes);
+        Self::new(config, &encoded)
+    }
+
     pub(crate) fn new(config: TotpAuthnProperties, encryption_key: &str) -> anyhow::Result<Self> {
         let key =
             STANDARD.decode(encryption_key).or_else(|_| URL_SAFE_NO_PAD.decode(encryption_key))?;
         if key.len() != 32 {
-            anyhow::bail!("authn.totp.credentialEncryptionKey must encode 32 bytes");
+            anyhow::bail!("authn.standalone.password.totp.credential_encryption_key_base64 or credential_encryption_key_file must encode 32 bytes");
         }
         Ok(Self {
             config,

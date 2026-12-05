@@ -1,11 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use reqwest::{Client, StatusCode, Url};
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 use crate::config::KeycloakPrincipalDiscoveryProperties;
 use crate::model::PrincipalKind;
@@ -14,9 +12,9 @@ use crate::principal::{
     PrincipalDiscoveryError, PrincipalProjection, PrincipalSearchPage, PrincipalSearchQuery,
 };
 
-use super::model::{
-    CachedBearerToken, KeycloakEndpoints, KeycloakGroup, KeycloakUser, TokenResponse,
-};
+use super::model::{KeycloakEndpoints, KeycloakGroup, KeycloakUser};
+use authguard_common::principal::auth::bearer_provider;
+use authguard_common::principal::http::{discovery_client, response_json};
 
 /// Keycloak Admin REST principal provider.
 ///
@@ -32,18 +30,9 @@ pub struct KeycloakPrincipalDiscovery {
     users_endpoint: Url,
     groups_endpoint: Url,
     max_page_size: u32,
+    response_max_bytes: usize,
     client: Client,
     bearer_tokens: Arc<dyn BearerTokenProvider>,
-}
-
-/// OAuth 2.0 client-credentials source with an in-process expiry cache.
-struct ClientCredentialsBearerTokenProvider {
-    provider_id: String,
-    client: Client,
-    token_endpoint: Url,
-    client_id: String,
-    client_secret: String,
-    cached: Mutex<Option<CachedBearerToken>>,
 }
 
 impl KeycloakPrincipalDiscovery {
@@ -68,38 +57,35 @@ impl KeycloakPrincipalDiscovery {
             users_endpoint: endpoints.users,
             groups_endpoint: endpoints.groups,
             max_page_size: config.max_page_size,
+            response_max_bytes: config.response_max_bytes,
             client,
             bearer_tokens,
         })
     }
 
-    /// Creates a provider that obtains and caches its own service-account token.
+    /// Opens an API-key or OIDC-authenticated discovery client.
     ///
     /// # Errors
-    ///
-    /// Returns an error for invalid provider configuration or empty client
-    /// credentials. The secret is used only in the token request and is never
-    /// included in provider errors.
-    pub fn with_client_credentials(
+    /// Rejects missing authentication, unsafe endpoints or invalid TLS material.
+    pub fn new(
         config: &KeycloakPrincipalDiscoveryProperties,
-        client_id: impl Into<String>,
-        client_secret: impl Into<String>,
     ) -> Result<Self, PrincipalDiscoveryError> {
         let endpoints = KeycloakEndpoints::from_config(config)?;
         let client = build_client(config)?;
-        let bearer_tokens = Arc::new(ClientCredentialsBearerTokenProvider::new(
-            config.discovery_id.clone(),
+        let bearer_tokens = bearer_provider(
+            &config.discovery_id,
+            &config.auth,
             client.clone(),
-            endpoints.token,
-            client_id.into(),
-            client_secret.into(),
-        )?);
+            endpoints.token.as_str(),
+            config.allow_insecure_http,
+        )?;
         Ok(Self {
             provider_id: config.discovery_id.clone(),
             issuer: endpoints.issuer,
             users_endpoint: endpoints.users,
             groups_endpoint: endpoints.groups,
             max_page_size: config.max_page_size,
+            response_max_bytes: config.response_max_bytes,
             client,
             bearer_tokens,
         })
@@ -220,10 +206,11 @@ impl KeycloakPrincipalDiscovery {
         let cursor_key = self.cursor_key(Self::GROUPS_CURSOR_STREAM);
         let offset = self.stream_offset(query, Self::GROUPS_CURSOR_STREAM)?;
         let limit = query.per_provider_limit.min(self.max_page_size);
+        let token = self.token().await?;
         let response = self
             .client
             .get(self.groups_endpoint.clone())
-            .bearer_auth(self.token().await?)
+            .bearer_auth(&token)
             .query(&[
                 ("search", query.text.trim().to_string()),
                 ("first", offset.to_string()),
@@ -233,12 +220,12 @@ impl KeycloakPrincipalDiscovery {
             .send()
             .await
             .map_err(|error| transport_error(&self.provider_id, "search_groups", &error))?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.bearer_tokens.invalidate_bearer_token(&token).await;
+        }
         ensure_success(&self.provider_id, "search_groups", response.status())?;
         let groups: Vec<KeycloakGroup> =
-            response.json().await.map_err(|_| PrincipalDiscoveryError::InvalidResponse {
-                provider_id: self.provider_id.clone(),
-                message: "group search response is not a valid group array".to_string(),
-            })?;
+            response_json(&self.provider_id, response, self.response_max_bytes).await?;
         let has_next = groups.len() == limit as usize;
         let principals =
             groups.into_iter().map(|group| self.map_group(group)).collect::<Result<Vec<_>, _>>()?;
@@ -259,8 +246,9 @@ impl KeycloakPrincipalDiscovery {
         let limit = query.per_provider_limit.min(self.max_page_size);
         let workload_only = query.supports_kind(PrincipalKind::Workload)
             && !query.supports_kind(PrincipalKind::User);
+        let token = self.token().await?;
         let mut request =
-            self.client.get(self.users_endpoint.clone()).bearer_auth(self.token().await?).query(&[
+            self.client.get(self.users_endpoint.clone()).bearer_auth(&token).query(&[
                 ("first", offset.to_string()),
                 ("max", limit.to_string()),
                 ("briefRepresentation", "false".to_string()),
@@ -282,12 +270,12 @@ impl KeycloakPrincipalDiscovery {
             .send()
             .await
             .map_err(|error| transport_error(&self.provider_id, "search_users", &error))?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.bearer_tokens.invalidate_bearer_token(&token).await;
+        }
         ensure_success(&self.provider_id, "search_users", response.status())?;
         let users: Vec<KeycloakUser> =
-            response.json().await.map_err(|_| PrincipalDiscoveryError::InvalidResponse {
-                provider_id: self.provider_id.clone(),
-                message: "user search response is not a valid user array".to_string(),
-            })?;
+            response_json(&self.provider_id, response, self.response_max_bytes).await?;
         let has_next = users.len() == limit as usize;
         let mut principals = Vec::with_capacity(users.len());
         for user in users {
@@ -380,30 +368,28 @@ impl IPrincipalDiscovery<PrincipalSearchQuery> for KeycloakPrincipalDiscovery {
                 )
             })?
             .push(group_id.unwrap_or(&reference.external_id));
+        let token = self.token().await?;
         let response = self
             .client
             .get(endpoint)
-            .bearer_auth(self.token().await?)
+            .bearer_auth(&token)
             .send()
             .await
             .map_err(|error| transport_error(&self.provider_id, "resolve", &error))?;
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.bearer_tokens.invalidate_bearer_token(&token).await;
+        }
         ensure_success(&self.provider_id, "resolve", response.status())?;
         let principal = if group_id.is_some() {
             let group: KeycloakGroup =
-                response.json().await.map_err(|_| PrincipalDiscoveryError::InvalidResponse {
-                    provider_id: self.provider_id.clone(),
-                    message: "resolve response is not a valid group".to_string(),
-                })?;
+                response_json(&self.provider_id, response, self.response_max_bytes).await?;
             self.map_group(group)?
         } else {
             let user: KeycloakUser =
-                response.json().await.map_err(|_| PrincipalDiscoveryError::InvalidResponse {
-                    provider_id: self.provider_id.clone(),
-                    message: "resolve response is not a valid user".to_string(),
-                })?;
+                response_json(&self.provider_id, response, self.response_max_bytes).await?;
             self.map_user(user)?
         };
         if principal.reference.external_id != reference.external_id {
@@ -436,115 +422,28 @@ impl KeycloakEndpoints {
         };
         let users = append_segments(&base, &["admin", "realms", config.realm.trim(), "users"])?;
         let groups = append_segments(&base, &["admin", "realms", config.realm.trim(), "groups"])?;
-        let token = if config.auth.token_url.is_empty() {
+        let token_override =
+            config.auth.private_key_jwt.as_ref().map_or("", |jwt| jwt.token_endpoint.as_str());
+        let token = if token_override.is_empty() {
             append_segments(
                 &base,
                 &["realms", config.realm.trim(), "protocol", "openid-connect", "token"],
             )?
         } else {
-            parse_endpoint("auth.token_url", &config.auth.token_url, config.allow_insecure_http)?
+            parse_endpoint(
+                "auth.private_key_jwt.token_endpoint",
+                token_override,
+                config.allow_insecure_http,
+            )?
         };
         Ok(Self { issuer, users, groups, token })
-    }
-}
-
-impl ClientCredentialsBearerTokenProvider {
-    fn new(
-        provider_id: String,
-        client: Client,
-        token_endpoint: Url,
-        client_id: String,
-        client_secret: String,
-    ) -> Result<Self, PrincipalDiscoveryError> {
-        if client_id.trim().is_empty() || client_id.trim() != client_id || client_secret.is_empty()
-        {
-            return Err(PrincipalDiscoveryError::InvalidConfiguration(
-                "Keycloak client_id must be canonical and client_secret must not be empty"
-                    .to_string(),
-            ));
-        }
-        Ok(Self {
-            provider_id,
-            client,
-            token_endpoint,
-            client_id,
-            client_secret,
-            cached: Mutex::new(None),
-        })
-    }
-
-    fn cache_token(
-        &self,
-        response: TokenResponse,
-    ) -> Result<CachedBearerToken, PrincipalDiscoveryError> {
-        if !response.token_type.eq_ignore_ascii_case("bearer")
-            || response.access_token.trim().is_empty()
-            || response.access_token.trim() != response.access_token
-            || response.expires_in == 0
-        {
-            return Err(PrincipalDiscoveryError::InvalidResponse {
-                provider_id: self.provider_id.clone(),
-                message: "token response requires a Bearer access_token and positive expires_in"
-                    .to_string(),
-            });
-        }
-        let expiry = response.expires_in.min(24 * 60 * 60);
-        Ok(CachedBearerToken {
-            value: response.access_token,
-            refresh_at: Instant::now()
-                + Duration::from_secs(expiry.saturating_sub(expiry.min(30)).max(1)),
-        })
-    }
-}
-
-#[async_trait]
-impl BearerTokenProvider for ClientCredentialsBearerTokenProvider {
-    async fn bearer_token(&self) -> Result<String, PrincipalDiscoveryError> {
-        let mut cached = self.cached.lock().await;
-        if let Some(token) = cached.as_ref().filter(|token| Instant::now() < token.refresh_at) {
-            return Ok(token.value.clone());
-        }
-        let response = self
-            .client
-            .post(self.token_endpoint.clone())
-            .form(&[
-                ("grant_type", "client_credentials"),
-                ("client_id", &self.client_id),
-                ("client_secret", &self.client_secret),
-            ])
-            .send()
-            .await
-            .map_err(|error| transport_error(&self.provider_id, "client_credentials", &error))?;
-        if !response.status().is_success() {
-            return Err(PrincipalDiscoveryError::Authentication {
-                provider_id: self.provider_id.clone(),
-            });
-        }
-        let token = self.cache_token(response.json::<TokenResponse>().await.map_err(|_| {
-            PrincipalDiscoveryError::InvalidResponse {
-                provider_id: self.provider_id.clone(),
-                message: "token endpoint returned invalid JSON".to_string(),
-            }
-        })?)?;
-        let value = token.value.clone();
-        cached.replace(token);
-        Ok(value)
     }
 }
 
 fn build_client(
     config: &KeycloakPrincipalDiscoveryProperties,
 ) -> Result<Client, PrincipalDiscoveryError> {
-    Client::builder()
-        .connect_timeout(config.connect_timeout)
-        .timeout(config.request_timeout)
-        .user_agent(concat!("authguard/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|error| {
-            PrincipalDiscoveryError::InvalidConfiguration(format!(
-                "cannot construct Keycloak HTTP client: {error}"
-            ))
-        })
+    discovery_client(config.tls.as_ref(), config.connect_timeout, config.request_timeout)
 }
 
 fn ensure_success(

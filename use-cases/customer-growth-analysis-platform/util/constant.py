@@ -22,11 +22,11 @@ class E2EOtherDefinitions:
     USE_CASE_DIR = E2E_DIR
     PROJECT_ROOT = USE_CASE_DIR.parents[1]
     DEPLOY_DIR = E2E_DIR / "deploy"
-    AUTHGUARD_DOCKERFILE = DEPLOY_DIR / "mock-gateway-service" / "Dockerfile"
+    AUTHGUARD_DOCKERFILE = DEPLOY_DIR / "mock-biz-gateway-service" / "Dockerfile"
     AUTHGUARD_WEB_DOCKERFILE = (
-        DEPLOY_DIR / "mock-gateway-service" / "web" / "Dockerfile"
+        DEPLOY_DIR / "mock-biz-gateway-service" / "web" / "Dockerfile"
     )
-    AUTHGUARD_CONFIG_DIR = DEPLOY_DIR / "mock-gateway-service" / "config"
+    AUTHGUARD_CONFIG_DIR = DEPLOY_DIR / "mock-biz-gateway-service" / "config"
     AUTHGUARD_INIT_SQL_PATH = AUTHGUARD_CONFIG_DIR / "init.sql"
     SCENARIOS_PATH = E2E_DIR / "verifier" / "scenarios.json"
     AUTHGUARD_JWT_KEYS_DIR = AUTHGUARD_CONFIG_DIR / "jwt-keys"
@@ -53,6 +53,14 @@ class E2EOtherDefinitions:
         "00": (
             "Infrastructure: deployment and middleware initialization",
             "verifier.infra.s00_infrastructure",
+        ),
+        "06": (
+            "Certificate and secret ownership, private/public issuers (render fixtures)",
+            "verifier.infra.s06_certificate_contracts",
+        ),
+        "05": (
+            "Transport: verified TLS and fail-closed upstream trust",
+            "verifier.infra.s05_transport_tls",
         ),
         "30": (
             "AuthZ: federation and administrator pre-authorization",
@@ -141,7 +149,9 @@ class E2EOtherDefinitions:
         "03",
         "42",
         "04",
+        "06",
         "00",
+        "05",
         "30",
         "10",
         "11",
@@ -166,7 +176,7 @@ class E2EOtherDefinitions:
     )
     COMPONENTS = {
         "notification": "mock-notification-service",
-        "authguard": "mock-gateway-service",
+        "authguard": "mock-biz-gateway-service",
         "keycloak": "keycloak",
         "ldap": "ldap",
         "mock-idp": "mock-external-idp-service",
@@ -207,6 +217,7 @@ class E2EOtherDefinitions:
                 **{
                     key: values[key]
                     for key in (
+                        "global",
                         "support",
                         "authguard",
                         "postgresql",
@@ -239,7 +250,7 @@ class E2EOtherDefinitions:
             "anvil": ("support", "anvil"),
             "solana": ("support", "solana"),
         }[component]
-        selected = {key: values[key] for key in keys if key in values}
+        selected = {key: values[key] for key in ("global", *keys) if key in values}
         if component == "authguard" and values.get("support", {}).get("enabled", False):
             selected["keycloak"] = {
                 key: values["keycloak"][key]
@@ -247,6 +258,8 @@ class E2EOtherDefinitions:
                     "realmSigningPrivateKey",
                     "realmSigningCertificate",
                     "resignJwtPrivateKey",
+                    "discoveryJwtPrivateKeyBase64",
+                    "discoveryJwtJwks",
                 )
             }
             selected["ldap"] = {"bindPassword": values["ldap"]["bindPassword"]}
@@ -288,6 +301,41 @@ class E2EOtherDefinitions:
                 for name, file in keys.items()
             }
         )
+        from cryptography.hazmat.primitives import serialization
+        import base64
+        import json
+
+        private = (cls.PROJECT_ROOT / "src/sdk/testdata/workload-key.pem").read_bytes()
+        public = (
+            serialization.load_pem_private_key(private, None)
+            .public_key()
+            .public_numbers()
+        )
+        encode = (
+            lambda number: base64.urlsafe_b64encode(
+                number.to_bytes((number.bit_length() + 7) // 8, "big")
+            )
+            .decode()
+            .rstrip("=")
+        )
+        values["keycloak"]["discoveryJwtPrivateKeyBase64"] = base64.b64encode(
+            private
+        ).decode()
+        values["keycloak"]["discoveryJwtJwks"] = json.dumps(
+            {
+                "keys": [
+                    {
+                        "kty": "RSA",
+                        "alg": "RS256",
+                        "use": "sig",
+                        "kid": "discovery",
+                        "n": encode(public.n),
+                        "e": encode(public.e),
+                    }
+                ]
+            }
+        )
+
         values["postgresql"][
             "initSQL"
         ] = E2EOtherDefinitions.AUTHGUARD_INIT_SQL_PATH.read_text()

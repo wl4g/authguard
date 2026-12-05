@@ -6,8 +6,8 @@ Keycloak remains an external OIDC or Principal-discovery integration.
 ## Template layout
 
 The Chart keeps every rendered resource with its owning boundary:
-`authn/`, `authz/`, `web/`, `gateway/`, and `platform/` for shared runtime
-configuration, secret-store bindings, and the ServiceAccount. Only Helm's
+`authn/`, `authz/`, `web/`, `gateway/`, `certs/`, and `platform/` for shared runtime
+configuration, role-specific secret-store bindings and ServiceAccounts. Only Helm's
 `_helpers.tpl` and release `NOTES.txt` remain at the template root.
 
 For request-path review, start with these non-overlapping route owners:
@@ -38,58 +38,67 @@ When bundled PostgreSQL is enabled, AuthN and AuthZ wait for its ready Service
 before starting. This keeps database initialization outside their normal connection
 timeout. Disabling `postgresql.enabled` removes that startup gate.
 
-## 1. Prepare
+## 1. Prepare role credentials
 
-Require Helm 3, a writable StorageClass, and an existing Kubernetes cluster.
-Create one logical Secret payload; all active values must be single-line.
-
-```bash
-cp deploy/helm/authguard/bootstrap/authguard-secret.env.example authguard-secrets.env && \
-${EDITOR:-vi} authguard-secrets.env
-```
-
-The required base keys are PostgreSQL, Redis, canonical JWT, AuthZ HMAC, and
-the AuthZ API token. Optional provider credentials use their matching
-`AUTHGUARD__...` path; see the [Secret template](bootstrap/authguard-secret.env.example) for examples.
-
-## 2. Initialise the Secret source
-
-[Kubernetes Secret setup](bootstrap/setup-secret-k8s.sh) is the default and works with bundled PostgreSQL and Redis:
+Require Helm 3, kubectl, an existing cluster, and a ready platform cert-manager controller.
+AuthN and AuthZ use independent credential payloads. Native PostgreSQL and Redis generate
+and retain their own password Secrets by default; both services reference only the required
+password keys. Existing native credential Secrets remain configurable through upstream values.
 
 ```bash
-deploy/helm/authguard/bootstrap/setup-secret-k8s.sh \
-  --secret-file "$PWD/authguard-secrets.env"
+cp deploy/helm/authguard/bootstrap/authguard-authn.env.example authguard-authn.env
+cp deploy/helm/authguard/bootstrap/authguard-authz.env.example authguard-authz.env
 ```
 
-For a managed Secret store, run one setup command and keep the generated values
-file for step 3:
+Replace active placeholders without printing their contents. AuthN owns canonical JWT,
+MFA and upstream login credentials. AuthZ owns its admin API key, scope HMAC, discovery
+credentials and optional allowed-decision re-signing key. The latter has the logical
+`authn.resign` configuration path but is used only by the AuthZ decision process.
 
-| Source | Setup command | Values file |
+## 2. Initialise credential sources
+
+The Kubernetes helper creates one role Secret per invocation:
+
+```bash
+deploy/helm/authguard/bootstrap/setup-secret-k8s.sh --component authn --secret-file "$PWD/authguard-authn.env"
+deploy/helm/authguard/bootstrap/setup-secret-k8s.sh --component authz --secret-file "$PWD/authguard-authz.env"
+```
+
+Cloud/Vault helpers use the same `--component authn|authz` selection and produce one
+role-specific values override. Merge both role overrides when installing the Chart.
+Their optional Kubernetes mirrors require `--kubernetes-mirror`; middleware passwords
+and cloud-backed app credentials do not require copying complete role payloads.
+
+| Source | Role helper | Generated values |
 | --- | --- | --- |
-| [GCP](bootstrap/setup-secret-gcp.sh) | `deploy/helm/authguard/bootstrap/setup-secret-gcp.sh --project PROJECT --account ACCOUNT --secret-file FILE` | `authguard-gcp-values.yaml` |
-| [AWS](bootstrap/setup-secret-aws.sh) | `deploy/helm/authguard/bootstrap/setup-secret-aws.sh --profile PROFILE --region REGION --cluster EKS_CLUSTER --secret-file FILE` | `authguard-aws-values.yaml` |
-| [Vault](bootstrap/setup-secret-vault.sh) | `deploy/helm/authguard/bootstrap/setup-secret-vault.sh --secret-file FILE` | `authguard-vault-values.yaml` |
+| GCP | `setup-secret-gcp.sh --component ROLE --project PROJECT --account ACCOUNT --secret-file FILE` | `authguard-gcp-ROLE-values.yaml` |
+| AWS | `setup-secret-aws.sh --component ROLE --profile PROFILE --region REGION --cluster CLUSTER --secret-file FILE` | `authguard-aws-ROLE-values.yaml` |
+| Vault | `setup-secret-vault.sh --component ROLE --secret-file FILE` | `authguard-vault-ROLE-values.yaml` |
 
-Use `--help` on a setup script for common flags. Optional IaC templates are
-generated without cloud writes via `setup-secret-gcp.sh --write-replication-policy FILE`
-or `setup-secret-aws.sh --write-kms-key-policy FILE`.
+The scripts live under `bootstrap/`; `--help` documents identities, encryption policy
+and platform prerequisites. They do not print secret values. Role-specific GCP/AWS
+SecretProviderClasses and Vault annotations prevent mounting the other role's payload.
 
 ## 3. Install or upgrade
+
+Issue and wait for the Chart's `Certificate` resources before installing workloads and
+Envoy's certgen job; the integration skill and E2E runner perform this preparation.
+Use one shared platform Issuer/ClusterIssuer where available, or the automatic private CA
+for an isolated environment. The optional cert-manager controller must be ready first.
 
 ```bash
 AUTHGUARD_VERSION=$(helm show chart oci://ghcr.io/wl4g/authguard-charts | awk '/^version:/ { print $2; exit }')
 helm upgrade --install authguard oci://ghcr.io/wl4g/authguard-charts \
   --version "$AUTHGUARD_VERSION" \
   --namespace authguard --create-namespace \
-  --set secrets.kubernetes.existingSecret=authguard-secrets \
-  --set authguard.authn.image.repository=ghcr.io/wl4g/authguard \
-  --set authguard.authz.image.repository=ghcr.io/wl4g/authguard \
-  --set authguard.web.image.repository=ghcr.io/wl4g/authguard-web
+  --set fullnameOverride=authguard \
+  --set secrets.kubernetes.authnSecretName=authguard-authn-secrets \
+  --set secrets.kubernetes.authzSecretName=authguard-authz-secrets
 ```
 
-For GCP, AWS, or Vault append `-f authguard-<provider>-values.yaml`. Do not put
-Secret values in Helm `--set` arguments. Bundled middleware defaults to Aliyun
-mirrors; product image paths above may be replaced with an approved registry.
+For GCP, AWS or Vault append both generated role values files. Never pass secret values
+through Helm `--set`. Public business hostnames and OIDC clients must match the actual
+application; storage, cache and telemetry remain independently configurable.
 
 ## 4. Verify and configure
 
@@ -107,7 +116,7 @@ external storage by overriding that one runtime configuration block.
 
 For Hosted Login, set `authguard.authn.applications` with each
 trusted business host, display name, optional `/auth/assets/...` logo/theme,
-and HTTPS `returnUris`. The chart overlays that map onto the runtime
+and HTTPS `return_uris`. The chart overlays that map onto the runtime
 configuration, including when `authguard.authguard-config` is replaced. Keep
 the AuthGuard Web image immutable.
 
@@ -140,12 +149,12 @@ authguard:
       applications:
         example-app:
           hosts: [app.example.com]
-          displayName: Example App
+          display_name: Example App
           logo: /auth/assets/themes/custom/example-app.svg
           theme:
             id: example-app
             stylesheet: /auth/assets/themes/custom/example-app.css
-          returnUris: [https://app.example.com/**]
+          return_uris: [https://app.example.com/**]
 ```
 
 ```yaml
@@ -191,7 +200,7 @@ helm upgrade --install business ./business
 its actual name. The Customer Growth reference uses `support.enabled=false`.
 
 The complete executable reference is
-[`use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/helm`](../../../use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/helm):
+[`use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/helm`](../../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/helm):
 its default business release disables AuthGuard, while a second release enables
 the vendored tgz and packages `files/authguard-theme/`. The real Chromium E2E
 verifies both that ConfigMap mount and the no-theme fallback.
@@ -213,7 +222,7 @@ AuthN HTTPRoute owns `/.well-known/*` and the remaining `/auth/*`. This leaves
 an application's `/api/*` and `/*` routes to its own chart. Enable
 `authguard-middleware.authguard.web.route.dashboard` only on a dedicated AuthGuard Dashboard hostname.
 
-The Gateway has one listener, so Hosted Login remains on the application's
+Application routes attach to the HTTPS listener, so Hosted Login remains on the application's
 browser origin. Label each protected business `HTTPRoute` with
 `authguard.io/protected: "true"`; the chart's route-scoped SecurityPolicy then
 applies canonical JWT validation and fail-closed `ext_authz` only there. The
@@ -226,16 +235,84 @@ For a local non-Kubernetes deployment, use the [Docker Compose guide](../../dock
 Native OIDC user/workload configuration is documented in
 [the protocol guide](../../../docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#native-oidc).
 
-AuthN reads its listen socket from the shared YAML `server.host` / `server.authn_port` (default
-8082). `authguard.authn.service.port` controls the Kubernetes Service port; the container target
-is derived from the rendered YAML. Service CLI configuration uses only `--config` / `-c`.
-SAML SP providers use the same `authn.providers` map and Secret injection as other federation
-protocols; see the [whitepaper](../../../docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#521-saml-20-federation)
-for metadata trust, signed request/callback configuration and certificate rotation. Public
-capability metadata v2 separates federation providers and standalone leaf enable flags.
+Runtime addresses come from `server.authn` and `server.authz`: `service_name`,
+`api_http_bind`, `ext_auth_grpc_bind` and `scope_grpc_bind`. The shared YAML uses snake_case
+keys throughout. A null AuthZ `api_http_bind` disables its administration HTTP API; in default
+Chart values, setting `authguard.authz.service.apiPort=null` generates that configuration.
+The console derives the HTTPS origin from this binding and uses the configured certificate
+chain; service certificates include loopback SANs unless explicitly overridden.
 
-When the Chart creates a Gateway, `envoy_gateway.ext_authz.gateway.tls.enabled=true`
-adds an HTTPS listener alongside HTTP. Set `tls.port` and `tls.certificateSecretName`
-to a pre-provisioned `kubernetes.io/tls` Secret in the release namespace. Public and
-protected HTTPRoutes attach to both listeners; an externally managed Gateway retains
-its existing TLS configuration. Workload SDK token endpoints require HTTPS.
+AuthN configuration is ordered `canonical`, `resign`, `standalone`, `federation`; AuthZ is
+ordered `principal_discovery`, `identity`, `scope_delivery`. Federation and discovery protocol
+entries are single configurations except `authn.federation.oauth2.providers`. Protocol field
+names and attribute values such as SCIM `displayName` retain their wire spelling.
+
+## TLS identities and trust
+
+The Gateway exposes application routes only on HTTPS. Its HTTP listener returns 308
+redirects, preserving host, path, query and method. Native AuthN/AuthZ/Web, PostgreSQL,
+Redis and Jaeger listeners use automatically issued certificates; BackendTLSPolicy
+verifies each routed backend against the CA in its own managed TLS Secret. Internal
+management listeners also use HTTPS. Application clients do not need mTLS certificates.
+Redis Cluster's native encrypted peer bus requires client authentication between nodes;
+its managed identity therefore has server/client usages while the Redis client API
+keeps `tls.authClients=false`. PostgreSQL uses TLS with password authentication.
+
+`certmanager.enabled=false` reuses a platform controller. For a new isolated cluster, the
+vendored `charts/certmanager-v1.21.3.tgz` installs that controller; wait for its webhook
+before creating project issuers. Shared issuer policy belongs to `certmanager.pki`:
+
+```yaml
+certmanager:
+  enabled: false
+  pki:
+    issuerRef: {}  # automatic private CA; set a platform issuer to reuse it
+    acme:
+      enabled: false
+      email: ""
+      server: https://acme-v02.api.letsencrypt.org/directory
+      solvers: []  # cert-manager DNS01 solvers
+```
+
+A parent Chart can provide `global.pki.issuerRef` once for AuthGuard and its own business
+services. Use a ClusterIssuer when services span namespaces. AuthGuard issues certificates
+only for resources it owns; business Charts issue their own `Certificate` resources using
+that shared issuer. The signing CA's private key never mounts in application pods.
+
+Per-service identity overrides live beside each component: `authguard.authn.certs`,
+`authguard.authz.certs`, `authguard.web.certs`, `envoy_gateway.ext_authz.gateway.certs`,
+`postgresql.certs`, `redis_cluster.certs`, and `jaeger.certs`. Empty maps derive DNS names,
+Secret names, 90-day lifetimes and 15-day renewal windows. No per-API or per-replica key
+configuration is needed. Envoy control-plane and Redis peer identities retain required
+server/client usages while application identities use server authentication only.
+
+ACME is optional because public authorities cannot issue internal Service DNS names or
+localhost certificates. It applies only to the public Gateway identity; internal services
+continue using the shared private issuer. DNS01 preserves the redirect-only HTTP policy.
+DNS credential references belong to the owning service's `dns` map, and ACME solvers can
+reference them with Helm `tpl`, for example `.Values.authguard.authn.dns.cloudflare`.
+
+Role-specific extra trust is configured under `authguard.authn.caCertificates` or
+`authguard.authz.caCertificates`:
+
+```yaml
+authguard:
+  authn:
+    caCertificates:
+      partner.pem: {secretName: partner-trust, key: ca.crt}
+  authz:
+    caCertificates: {}
+```
+
+Only those CA files are projected under `/etc/authguard/ca` and added to outbound trust.
+Kubernetes role Secret keys are also mounted under `/etc/authguard/secrets`, so the
+`*_file` alternatives can read actual PEM keys/certificates. Primary `*_base64` values
+have priority; env-file credential providers are distinct from PEM file loading.
+
+cert-manager renews Secrets and rotates leaf keys. Roll file-loading services to activate
+renewed identities; coordinate CA rollover with overlapping trust. Scenario 05 verifies
+real issuance, routing, trust rejection and recovery, and scenario 06 covers render contracts.
+
+The official cert-manager dependency has one integration-only schema patch: its root
+values schema permits `pki` for the parent Chart. Controller templates, CRDs, version and
+Chart metadata remain upstream; keep this allowance when refreshing the vendored archive.

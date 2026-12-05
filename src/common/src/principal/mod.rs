@@ -1,4 +1,6 @@
+pub mod auth;
 pub mod custom;
+pub mod http;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -157,7 +159,7 @@ pub fn validate_search_query(query: &PrincipalSearchQuery) -> Result<(), Princip
     Ok(())
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum PrincipalDiscoveryError {
     #[error("invalid IamPrincipalInfo discovery configuration: {0}")]
     InvalidConfiguration(String),
@@ -247,4 +249,7 @@ pub trait BearerTokenProvider: Send + Sync + 'static {
     ///
     /// Returns an authentication or provider-availability error.
     async fn bearer_token(&self) -> Result<String, PrincipalDiscoveryError>;
+
+    /// Invalidates only the token used by a failed request; callers never replay writes.
+    async fn invalidate_bearer_token(&self, _used: &str) {}
 }

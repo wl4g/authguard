@@ -23,7 +23,11 @@ type NotificationClient struct {
 }
 
 func NewNotificationClient() (*NotificationClient, error) {
-	client, err := authn.AuthguardAuthnClient.ForWorkloadIdentity()
+	entry, err := authn.NewAuthguardAuthnClientFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	client, err := entry.ForWorkloadIdentity()
 	if err != nil {
 		return nil, err
 	}
@@ -31,7 +35,10 @@ func NewNotificationClient() (*NotificationClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	roots := x509.NewCertPool()
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		return nil, err
+	}
 	if !roots.AppendCertsFromPEM(ca) {
 		return nil, fmt.Errorf("invalid notification CA")
 	}

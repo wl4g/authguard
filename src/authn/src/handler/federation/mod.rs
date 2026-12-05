@@ -76,9 +76,8 @@ impl ProviderRegistration {
         config: &AuthnProperties,
         protocol: ProviderProtocol,
     ) -> anyhow::Result<BTreeMap<String, ProviderRegistration>> {
-        let transport = ReqwestProviderTransport::new(Duration::from_secs(10))?;
         let mut providers = BTreeMap::new();
-        for (provider, properties) in &config.providers {
+        for (provider, properties) in &config.provider_configs() {
             if matches!(properties, ProviderProperties::Custom(_)) {
                 anyhow::bail!(
                     "custom provider `{provider}` requires a registered Provider SPI adapter"
@@ -102,7 +101,7 @@ impl ProviderRegistration {
                         || oidc.callback_url.is_empty()
                     {
                         anyhow::bail!(
-                            "OIDC provider `{provider}` requires issuer, clientId, callbackUrl"
+                            "OIDC provider `{provider}` requires issuer, client_id, callback_url"
                         );
                     }
                     ProviderRegistration {
@@ -117,12 +116,16 @@ impl ProviderRegistration {
                     }
                 }
                 ProviderProperties::OAuth2(oauth) | ProviderProperties::OAuth2Like(oauth) => {
+                    let transport = ReqwestProviderTransport::with_tls(
+                        Duration::from_secs(10),
+                        oauth.tls.as_ref(),
+                    )?;
                     if oauth.client_id.is_empty()
                         || oauth.client_secret.is_empty()
                         || oauth.callback_url.is_empty()
                     {
                         anyhow::bail!(
-                            "provider `{provider}` requires clientId, clientSecret, callbackUrl"
+                            "provider `{provider}` requires client_id, client_secret, callback_url"
                         );
                     }
                     let adapter: Arc<dyn IProviderAdapter> = match provider.as_str() {

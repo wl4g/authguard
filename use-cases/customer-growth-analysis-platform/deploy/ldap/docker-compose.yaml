@@ -2,6 +2,7 @@ services:
   ldap:
     image: ${AUTHGUARD_E2E_LDAP_IMAGE:?use util/images.py}
     volumes:
+    - ${AUTHGUARD_E2E_RUNTIME_DIR}/tls/ldap:/etc/glauth/tls:ro
     - ${AUTHGUARD_E2E_RUNTIME_DIR}/ldap-config.cfg:/app/config/config.cfg:ro
     ports:
     - 127.0.0.1::389

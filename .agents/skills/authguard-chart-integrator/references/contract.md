@@ -34,8 +34,8 @@ authguard-middleware:
       applications:
         "<application-id>":
           hosts: ["<business-service-domain>"]
-          displayName: "<business-service-name>"
-          returnUris: ["https://<business-service-domain>/**"]
+          display_name: "<business-service-name>"
+          return_uris: ["https://<business-service-domain>/**"]
     web:
       enabled: true
     authz:
@@ -86,6 +86,58 @@ alone does not create a policy or prove that requests are protected. Never attac
 Dashboard catch-all to a business service domain. Resolve Applications from the
 Gateway-preserved `Host`, never query parameters or `X-Forwarded-Host`.
 
+### TLS transport and credential ownership
+
+Use verified TLS from clients to Gateway and from Gateway to every application backend,
+including AuthN/AuthZ gRPC. HTTP listeners only issue 308 HTTPS redirects preserving host,
+path, query and method. Application HTTPRoutes select `parentRefs.sectionName: https`;
+only the shared redirect route selects `http`. Existing Gateways need the same policy.
+
+`certmanager.enabled=false` reuses the platform controller. `certmanager.pki.issuerRef`
+selects the shared signing authority; an empty reference bootstraps a private CA automatically.
+A parent may set `global.pki.issuerRef` once for AuthGuard and its business services. Use a
+platform ClusterIssuer across namespaces. The optional `certmanager.pki.acme` issuer uses
+DNS01 and applies only to public Gateway DNS names; internal Service names continue using
+the private issuer. Public ACME requires real domain ownership and DNS credentials.
+
+Identity overrides belong to the owning component: `authguard.authn.certs`,
+`authguard.authz.certs`, Web, Gateway, or the bundled middleware's `certs` block. Empty
+maps derive independent keys, Service DNS SANs and Secret names. Business Charts own
+their own `Certificate`, HTTPS listeners and BackendTLSPolicy, referencing the same issuer.
+AuthGuard does not create business certificates. Envoy trusts `ca.crt` from each owned
+leaf Secret; applications never mount the signing CA's private key.
+
+Prepare and wait for chart-owned Issuer/Certificate resources before the Helm workload
+install, preserving Helm release ownership annotations. This prevents Envoy's certgen job
+from racing automatic issuance. cert-manager renews Secrets; roll file-loading workloads
+to activate renewed identities and plan CA rollover with overlapping trust. Every application
+identity is server-authenticated TLS; application mTLS is not required.
+
+Role credentials use `secrets.<provider>.authnSecretName` and `authzSecretName`, for
+`kubernetes`, `gcp`, `aws` or `vault`. AuthN owns canonical signing, MFA and login provider
+credentials. AuthZ owns its API key, scope HMAC, principal-discovery credentials and the
+allowed-decision re-signing key at logical `authn.resign`. Never put canonical/provider
+private credentials into the AuthZ payload. Bundled PG/Redis retain one native password
+source and inject only those password keys into both roles; external client credentials stay
+in the relevant role payload. Role-specific `dns`, `caCertificates` and `serviceAccount`
+settings belong under `authguard.authn` or `authguard.authz`; no root `secrets.files` map exists.
+
+Kubernetes mounts the selected role Secret under `/etc/authguard/secrets`; cloud/Vault
+providers supply a role-specific env-file. PEM `*_file` sources and env-file loading are
+different mechanisms. Keys/certificates use only `*_base64` or `*_file`; the base64 value
+has priority. Explicit short references use `${AG_<MODULE>_<DOMAIN>_...}`, such as
+`${AG_AUTHN_OAUTH2_GITHUB_SECRET}`; dynamic hierarchy overrides retain `AUTHGUARD__`.
+
+For opaque scopes, enable `AUTHGUARD_GRPC_TLS=true` and mount the issuing CA through
+`AUTHGUARD_GRPC_TLS_CA_FILE`. Runtime sockets live in `server.authn` / `server.authz`,
+using `service_name`, `api_http_bind`, `ext_auth_grpc_bind` and `scope_grpc_bind`. A null
+AuthZ `api_http_bind` disables the administration API; its credential is
+`server.authz.api_key`. There is no `authz.api` block or separate console endpoint.
+Product TLS identities use `server.tls.certificate_base64` / `certificate_file` and
+`private_key_base64` / `private_key_file`. Internal health/metrics remain HTTPS and
+unrouted. Validate real issuance, rejected plaintext, wrong CA/SAN and recovery via runner
+scenario 05; scenario 06 covers declarative contracts and disposable PKI bootstrap.
+
 ## 4. Optional Hosted Login theme
 
 When requested, merge `theme.files: files/authguard-theme/*` into the existing top-level
@@ -116,18 +168,18 @@ React applications also complete the default [federation integration](federation
 
 ## 6. Unified OIDC user/workload authentication
 
-Enable `authn.oidc` in the Authguard runtime configuration only after registering its clients.
-Set `authn.token.issuer` to the actual public HTTPS Gateway origin. Register the UI application
-with `grantTypes: [authorization_code]`, `tokenEndpointAuthMethod: none`, exact HTTPS
-`redirectUris`, and scopes `openid`, `profile`, `api`. The shipped first-party UI can use
-`browserSession: true` only at the issuer origin with its `/auth/oidc/callback` route; the client key must match the Application ID. A separate
+Enable `authn.standalone.oidc` in the Authguard runtime configuration only after registering its clients.
+Set `authn.canonical.token.issuer` to the actual public HTTPS Gateway origin. Register the UI application
+with `grant_types: [authorization_code]`, `token_endpoint_auth_method: none`, exact HTTPS
+`redirect_uris`, and scopes `openid`, `profile`, `api`. The shipped first-party UI can use
+`browser_session: true` only at the issuer origin with its `/auth/oidc/callback` route; the client key must match the Application ID. A separate
 business origin implements its own OIDC RP callback and session; it must not receive the
 Authguard first-party cookie. Users authenticate in Hosted Login; password/TOTP endpoints remain
 private ceremony APIs and are never exposed as a password grant or client credentials.
 
-Register each workload independently with `grantTypes: [client_credentials]`,
-`tokenEndpointAuthMethod: private_key_jwt`, its own active WORKLOAD `principalId`, audience,
-short `tokenTtl`, `scopes: [api]`, and trusted `claims` (`tenant_id`, `env`, `component`).
+Register each workload independently with `grant_types: [client_credentials]`,
+`token_endpoint_auth_method: private_key_jwt`, its own active WORKLOAD `principal_id`, audience,
+short `token_ttl`, `scopes: [api]`, and trusted `claims` (`tenant_id`, `env`, `component`).
 Register the workload's RS256 RSA public JWKs under `jwks.keys` (distinct `kid`, at least
 2048 bits, at most eight keys); never place private key material in AuthN configuration.
 Mount the PKCS#8 private key only in the business Pod. Use a new `kid` and overlapping public
@@ -145,9 +197,11 @@ SDK configuration belongs to `sdk.authn.*`: use the shared `AUTHGUARD__` prefix,
 double underscores between levels, and single underscores within leaf names.
 Inject `AUTHGUARD__SDK__AUTHN__TOKEN_ENDPOINT`, `AUTHGUARD__SDK__AUTHN__CLIENT_ID`,
 `AUTHGUARD__SDK__AUTHN__PRIVATE_KEY_FILE`, `AUTHGUARD__SDK__AUTHN__KEY_ID`, optional `AUTHGUARD__SDK__AUTHN__SCOPE`/`AUTHGUARD__SDK__AUTHN__TLS_CA_FILE`
-into each business Pod. `AuthguardAuthnClient` is a static factory, never instantiated.
-Call `forWorkloadIdentity()` (`for_workload_identity()` in Rust/Python,
-`AuthguardAuthnClient.ForWorkloadIdentity()` in Go) once per identity, and reuse the returned
+into each business Pod. Create the total authentication entry with
+`AuthguardAuthnClient.fromEnv()` (`from_env()` in Rust/Python,
+`NewAuthguardAuthnClientFromEnv()` in Go), then call its instance `forWorkloadIdentity()`
+(`for_workload_identity()` in Rust/Python, `ForWorkloadIdentity()` in Go). Repeated
+default calls reuse the configured feature and its cache. Reuse the returned
 `WorkloadIdentityClient` feature from `authn/workloadidentity/`; related options, builders and
 errors use the `WorkloadIdentity` prefix. Rust/Go/Java/Python (Java serves JDBC and JPA)
 refresh and cache in memory with single-flight.
@@ -160,9 +214,9 @@ HTTP/WSGI adapter and action-bound scope entry points; keep SQL values in driver
 parameters. SDK protocol models are independent of Authguard server packages.
 
 Production OIDC/TOTP challenges require shared Redis. An in-process cache is accepted only for
-an issuer on literal loopback/localhost development. Principal-owned `authn.totp` factors
-apply equally to local and LDAP user passwords, using the single `authn.totp.credentialEncryptionKey` Secret value. All internal IAM IDs
-and configured workload `principalId` values must be UUID v7, obtained from Principal creation/materialization. Do not create a second credential store or compatibility aliases. Validate discovery, PKCE/nonce/single-use
+an issuer on literal loopback/localhost development. Principal-owned `authn.standalone.password.totp` factors
+apply equally to local and LDAP user passwords, using the single `authn.standalone.password.totp.credential_encryption_key_base64` Secret value. All internal IAM IDs
+and configured workload `principal_id` values must be UUID v7, obtained from Principal creation/materialization. Do not create a second credential store or compatibility aliases. Validate discovery, PKCE/nonce/single-use
 codes, SDK TLS/cache/rotation, disabled Principals and absence of browser cookies on workload
 responses through the unified E2E runner (scenario 04); retain the deployed workload/notification (23) and user row-policy (31) cases as well.
 
@@ -170,14 +224,36 @@ Capability discovery uses metadata v2: `bizApp`, `federation.{ldap,oauth2,oidc,s
 and the leaf `enabled` flags in `standalone.{password,webauthn,wallet,oidc}`. UI integrations must
 honor both protocol and provider flags. Native RP settings live in `standalone.oidc`; no flat
 `methods` or provider aliases exist. Service CLI accepts only `--config` / `-c` for configuration;
-AuthN's socket comes from `server.host` / `server.authn_port`.
+AuthN's socket comes from `server.authn.api_http_bind`.
 
-For SAML, configure a `type: saml` provider with expected `issuer`, `entityId`, exact `callbackUrl`,
-and trusted HTTPS `metadataUrl` or local `metadataFile`. Register its `/metadata` SP descriptor
+For SAML, configure the single `authn.federation.saml` entry with expected `issuer`, `entity_id`, exact `callback_url`,
+and trusted HTTPS `metadata_url` or local `metadata_file`. Register its `/metadata` SP descriptor
 with the IdP; `/connect` and `/link` start Redirect Web SSO, `/callback` receives POST assertions.
-Inject paired SP `privateKeyB64`/`certificateB64` (or file sources) through existing recursive Secret
+Inject paired SP `private_key_base64`/`certificate_base64` (or file sources) through existing recursive Secret
 paths; request signing is required when the IdP requests it. Signed assertions, original-request
 and browser binding, lifetime, audience/recipient and shared-cache replay checks are mandatory.
 SAML also establishes only an AS session; business tokens still come from `/auth/oidc/token`.
 Publish overlapping IdP certificates and roll AuthN before removing the old key. Artifact/ECP,
 unsolicited login, encrypted/multiple assertions and SLO are not advertised or accepted.
+
+## 7. Runtime grouping and discovery
+
+Keep runtime AuthN sections ordered `canonical`, `resign`, `standalone`, `federation`.
+`canonical` owns token signing, account linking and Applications; standalone owns local
+password/TOTP, OIDC, wallet and WebAuthn. Federation contains one LDAP/OIDC/SAML server
+and the OAuth2 provider map at `authn.federation.oauth2.providers`. Configuration keys
+are snake_case; protocol attribute values and standard claims keep their wire spelling.
+
+AuthZ is ordered `principal_discovery`, `identity`, `scope_delivery`. Discovery LDAP,
+SCIM, Keycloak and custom entries are single configurations. Optional TLS uses
+`trust_ca_cert_base64` / `trust_ca_cert_file`; bearer `api_key` is the default HTTP
+authentication mode. `private_key_jwt` uses `token_endpoint`, `client_id`, `key_id`,
+`private_key_base64` / `private_key_file`, `scope` and a bounded token cache. It never uses
+a symmetric `client_secret` as an asymmetric signing key. SCIM keeps inbound provisioning;
+an endpoint additionally enables pull discovery. Custom mapping uses `request_params` and
+`response_extractor`. LDAP interpolates escaped runtime query values into RFC 4515 filters.
+
+OAuth templates use literal `{{client_id}}`, `{{client_secret}}`, `{{code}}` and
+`{{redirect_uri}}`; discovery uses `{{kind}}`, `{{search}}`, `{{offset}}` and `{{limit}}`.
+These are runtime protocol variables, preserved through Helm `tpl`; they are not secret
+environment references or legacy camelCase placeholders.

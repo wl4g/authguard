@@ -9,8 +9,8 @@ use gamlastan::profiles::sso::idp::create_signed_response;
 use gamlastan::profiles::sso::web_browser::{ResponseOptions, ResponseTimes};
 use std::fmt::Write as _;
 
-const KEY: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/config/jwt-keys/realm-signing-key.pem"));
-const OTHER_KEY: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/config/jwt-keys/resign-jwt-key.pem"));
+const KEY: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/jwt-keys/realm-signing-key.pem"));
+const OTHER_KEY: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/jwt-keys/resign-jwt-key.pem"));
 const IDP: &str = "https://idp.example/realm";
 const SP: &str = "urn:authguard:test:sp";
 const ACS: &str = "https://login.example/auth/federation/saml/corporate/callback";
@@ -203,8 +203,8 @@ async fn metadata_rotation_signed_requests_and_sp_descriptor_are_consistent() {
     let metadata =
         Fixture::metadata(&[Fixture::certificate(OTHER_KEY), fixture.certificate.clone()], true);
     let config = SamlProviderProperties {
-        private_key_b64: STANDARD.encode(KEY),
-        certificate_b64: STANDARD.encode(&fixture.certificate),
+        private_key_base64: STANDARD.encode(KEY),
+        certificate_base64: STANDARD.encode(&fixture.certificate),
         ..Fixture::config()
     };
     let provider = SamlProvider::from_metadata(
@@ -328,8 +328,8 @@ async fn rejects_missing_authentication_statement_multiple_assertions_and_unsign
 #[test]
 fn private_sp_credentials_are_not_printed_by_config_debug() {
     let config = SamlProviderProperties {
-        private_key_b64: "do-not-print-private-key".into(),
-        certificate_b64: "large-certificate".into(),
+        private_key_base64: "do-not-print-private-key".into(),
+        certificate_base64: "large-certificate".into(),
         ..Fixture::config()
     };
     let debug = format!("{config:?}");

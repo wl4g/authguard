@@ -33,6 +33,7 @@ impl ProviderTransport for StubTransport {
 
 fn config() -> OAuthProviderProperties {
     OAuthProviderProperties {
+        tls: None,
         issuer: "https://work.weixin.qq.com/corp-a".into(),
         authorization: AuthorizationEndpointProperties {
             endpoint: "https://open.weixin.qq.com/connect/oauth2/authorize".into(),

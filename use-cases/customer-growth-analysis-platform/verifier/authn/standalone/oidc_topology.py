@@ -135,7 +135,7 @@ class OidcTopology:
         if size > 20 * 1024 * 1024:
             self.command(("cargo", "clean"))
         self.command(
-            ("cargo", "build", "-p", "authguard-cmd"),
+            ("cargo", "build", "-p", "authguard-cmd", "--features", "web3"),
             environment={"CARGO_BUILD_JOBS": "2"},
         )
         manifest = self.root / "src/sdk/rust/Cargo.toml"
@@ -164,7 +164,7 @@ class OidcTopology:
             self.command(("cargo", "clean", "--manifest-path", manifest))
             if not (self.root / "target/debug/authguard").is_file():
                 self.command(
-                    ("cargo", "build", "-p", "authguard-cmd"),
+                    ("cargo", "build", "-p", "authguard-cmd", "--features", "web3"),
                     environment={"CARGO_BUILD_JOBS": "2"},
                 )
         artifacts = self.command(
@@ -364,9 +364,12 @@ class OidcTopology:
         raise RuntimeError("AuthZ did not become ready")
 
     def tls(self, stack):
-        material = E2ETls(self.directory, ["localhost"])
+        material = E2ETls(self.directory, ["localhost", "authn", "authz", "web"])
         self.ca = material.ca_file
         server = ThreadingHTTPServer(("0.0.0.0", 0), WebHandler)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(material.certificate_file, material.private_key_file)
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
         self.web_port = server.server_port
         self.edge_port = self.edge_ports[self.backend]
         server.case = self
@@ -497,7 +500,7 @@ class OidcTopology:
         )
         self.idp_origin = f"http://localhost:{port}"
         opener = request.build_opener(request.ProxyHandler({}))
-        deadline = time.monotonic() + 240
+        deadline = time.monotonic() + min(self.context.timeout_seconds, 600)
         while time.monotonic() < deadline:
             try:
                 with opener.open(
@@ -545,6 +548,10 @@ class OidcTopology:
                 "128",
                 "--volume",
                 f"{file}:/app/config/config.cfg:ro",
+                "--volume",
+                f"{self.directory / 'server.pem'}:/etc/glauth/tls/tls.crt:ro",
+                "--volume",
+                f"{self.directory / 'tls.key'}:/etc/glauth/tls/tls.key:ro",
                 "--publish",
                 "127.0.0.1::389",
                 self.images.ldap,
@@ -593,80 +600,90 @@ class OidcTopology:
             )
         self.pdp_port = self.free_port()
         self.admin_token = secrets.token_urlsafe(32)
-        config["server"].update(
-            host="0.0.0.0", port=self.free_port(), scope_port=self.free_port()
+        config["server"]["authn"]["api_http_bind"] = f"0.0.0.0:{self.port}"
+        config["server"]["authz"].update(
+            api_http_bind=f"0.0.0.0:{self.pdp_port}",
+            ext_auth_grpc_bind=f"0.0.0.0:{self.free_port()}",
+            scope_grpc_bind=f"0.0.0.0:{self.free_port()}",
+            api_key=self.admin_token,
         )
-        config["authz"]["api"].update(
-            host="0.0.0.0", port=self.pdp_port, token=self.admin_token
+        config["server"]["tls"].update(
+            certificate_file=str(self.directory / "server.pem"),
+            private_key_file=str(self.directory / "tls.key"),
         )
         config["authz"]["scope_delivery"][
             "direct_context_hmac_key"
         ] = secrets.token_urlsafe(32)
         config["cache"]["provider"] = "Memory"
         config["mgmt"]["enabled"] = False
-        config["authn"]["token"].update(
+        config["authn"]["canonical"]["token"].update(
             issuer=self.origin,
             audience="authguard",
-            privateKeyFile=str(
+            private_key_file=str(
                 E2EOtherDefinitions.AUTHGUARD_JWT_KEYS_DIR / "resign-jwt-key.pem"
             ),
         )
-        config["authn"]["standalone"]["enabled"] = True
-        config["authn"]["providers"]["corporate"] = {
-            "type": "oidc",
+        config["authn"]["standalone"]["password"]["enabled"] = True
+        config["authn"]["federation"]["oidc"] = {
+            "enabled": True,
+            "provider_id": "corporate",
             "issuer": self.idp_origin + "/realms/authguard-e2e",
-            "clientId": "authguard",
-            "clientSecret": self.idp_secret,
-            "callbackUrl": self.origin + "/auth/federation/oidc/corporate/callback",
+            "client_id": "authguard",
+            "client_secret": self.idp_secret,
+            "callback_url": self.origin + "/auth/federation/oidc/corporate/callback",
             "scopes": ["openid", "profile"],
             "userinfo": True,
             "identity": {"subject": "$.sub", "username": "$.preferred_username"},
         }
-        config["authn"]["providers"]["corporate-saml"] = {
-            "type": "saml",
+        config["authn"]["federation"]["saml"] = {
+            "enabled": True,
+            "provider_id": "corporate-saml",
             "issuer": self.idp_origin + "/realms/authguard-e2e",
-            "entityId": "urn:authguard:e2e:saml",
-            "metadataUrl": self.idp_origin
+            "entity_id": "urn:authguard:e2e:saml",
+            "metadata_url": self.idp_origin
             + "/realms/authguard-e2e/protocol/saml/descriptor",
-            "callbackUrl": self.origin
+            "callback_url": self.origin
             + "/auth/federation/saml/corporate-saml/callback",
-            "privateKeyB64": base64.b64encode(self.saml_key).decode(),
-            "certificateB64": base64.b64encode(self.saml_certificate).decode(),
-            "allowInsecureHttp": True,
+            "private_key_base64": base64.b64encode(self.saml_key).decode(),
+            "certificate_base64": base64.b64encode(self.saml_certificate).decode(),
+            "allow_insecure_http": True,
         }
-        config["authn"]["ldap"].update(
+        config["authn"]["federation"]["ldap"].update(
             enabled=True,
-            providerId="corporate-ldap",
+            provider_id="corporate-ldap",
             issuer="urn:authguard:e2e:ldap",
-            url=f"ldap://127.0.0.1:{self.ldap_port}",
-            baseDn="dc=example,dc=org",
-            bindDn="cn=svc-authguard,ou=Users,dc=example,dc=org",
-            bindPassword=self.ldap_bind_secret,
-            userFilter="(cn={login})",
-            subjectAttribute="uidNumber",
-            displayNameAttribute="displayName",
-            allowInsecure=True,
+            url=f"ldaps://127.0.0.1:{self.ldap_port}",
+            base_dn="dc=example,dc=org",
+            bind_dn="cn=svc-authguard,ou=Users,dc=example,dc=org",
+            bind_password=self.ldap_bind_secret,
+            user_filter="(cn={login})",
+            subject_attribute="uidNumber",
+            display_name_attribute="displayName",
+            allow_insecure=False,
+            tls={"trust_ca_cert_file": str(self.ca)},
         )
-        config["authn"]["accountLinking"]["strategy"] = "first-login"
-        config["authn"]["totp"]["enabled"] = True
-        config["authn"]["totp"]["credentialEncryptionKey"] = self.totp_key
-        config["authn"]["oidc"].update(
+        config["authn"]["canonical"]["account_linking"]["strategy"] = "first-login"
+        config["authn"]["standalone"]["password"]["totp"]["enabled"] = True
+        config["authn"]["standalone"]["password"]["totp"][
+            "credential_encryption_key_base64"
+        ] = self.totp_key
+        config["authn"]["standalone"]["oidc"].update(
             enabled=True,
             clients={
                 "biz-app": {
-                    "grantTypes": ["authorization_code"],
-                    "tokenEndpointAuthMethod": "none",
-                    "redirectUris": [self.redirect],
+                    "grant_types": ["authorization_code"],
+                    "token_endpoint_auth_method": "none",
+                    "redirect_uris": [self.redirect],
                     "scopes": ["openid", "profile", "api"],
-                    "browserSession": True,
+                    "browser_session": True,
                 },
                 "browser": {
-                    "grantTypes": ["client_credentials"],
-                    "tokenEndpointAuthMethod": "private_key_jwt",
+                    "grant_types": ["client_credentials"],
+                    "token_endpoint_auth_method": "private_key_jwt",
                     "jwks": {"keys": [self.jwk(self.signing_key, "primary")]},
-                    "principalId": "019c3a51-0000-7000-8000-000000000001",
+                    "principal_id": "019c3a51-0000-7000-8000-000000000001",
                     "audience": "authguard",
-                    "tokenTtl": "90s",
+                    "token_ttl": "90s",
                     "scopes": ["api"],
                     "claims": {
                         "tenant_id": "tenant-a",
@@ -676,14 +693,13 @@ class OidcTopology:
                 },
             },
         )
-        config["authn"]["applications"] = {
+        config["authn"]["canonical"]["applications"] = {
             "biz-app": {
                 "hosts": ["localhost"],
-                "displayName": "Authguard OIDC E2E",
-                "returnUris": [self.origin + "/**"],
+                "display_name": "Authguard OIDC E2E",
+                "return_uris": [self.origin + "/**"],
             }
         }
-        config["server"]["authn_port"] = self.port
         self.config_path = self.directory / "authguard.yaml"
         self.config_path.write_text(yaml.safe_dump(config))
 
@@ -917,11 +933,12 @@ class OidcTopology:
         )
         jwt = manager["http_filters"][0]["typed_config"]["providers"]["authguard_authn"]
         jwt["issuer"] = self.origin
-        jwt["remote_jwks"]["http_uri"]["uri"] = "http://authn/auth/oidc/jwks"
+        jwt["remote_jwks"]["http_uri"]["uri"] = "https://authn/auth/oidc/jwks"
         edge = self.directory / "edge"
         edge.mkdir(exist_ok=True)
         shutil.copy2(self.directory / "server.pem", edge / "server.pem")
         shutil.copy2(self.directory / "tls.key", edge / "tls.key")
+        shutil.copy2(self.ca, edge / "ca.crt")
         self.access_log = edge / "envoy-access.jsonl"
         manager["access_log"] = [
             {
@@ -944,7 +961,7 @@ class OidcTopology:
         gateway = os.getenv("AUTHGUARD_E2E_HOST_GATEWAY") or (
             "host.lima.internal" if "colima" in context else "host.docker.internal"
         )
-        self.grpc_port = yaml.safe_load(self.config_path.read_text())["server"]["port"]
+        self.grpc_port = int(yaml.safe_load(self.config_path.read_text())["server"]["authz"]["ext_auth_grpc_bind"].rsplit(":", 1)[1])
         ports = {
             "authn_http": self.port,
             "authz_api": self.pdp_port,
@@ -955,6 +972,9 @@ class OidcTopology:
             address = cluster["load_assignment"]["endpoints"][0]["lb_endpoints"][0][
                 "endpoint"
             ]["address"]["socket_address"]
+            cluster["transport_socket"]["typed_config"]["common_tls_context"][
+                "validation_context"
+            ]["trusted_ca"]["filename"] = "/work/ca.crt"
             address.update(address=gateway, port_value=ports[cluster["name"]])
         (edge / "envoy.yaml").write_text(yaml.safe_dump(config))
         name = "authguard-oidc-envoy-" + secrets.token_hex(6)

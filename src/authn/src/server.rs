@@ -3,6 +3,7 @@
 use anyhow::Context as _;
 use authguard_common::apm::{init_telemetry, AuthnMetrics, TelemetryConfig};
 use authguard_common::config::AppConfig;
+use authguard_common::utils::tls::TlsServer;
 
 use crate::handler::standalone::oidc::OidcIssuer;
 use crate::provider::password::totp::TotpService;
@@ -26,18 +27,21 @@ impl AuthnServer {
     ///
     /// Returns an error for invalid configuration, telemetry, storage, or listener startup.
     pub async fn run() -> anyhow::Result<()> {
+        TlsServer::init_crypto();
         let config = AppConfig::get();
         let bind = config.authn_api_addr();
         let telemetry = init_telemetry(&TelemetryConfig::from_settings(
-            "authguard-authn",
+            &config.server.authn.service_name,
             config.get_logging(),
             &config.get_mgmt().otel,
         ))
         .context("configure AuthN telemetry")?;
         let metrics = AuthnMetrics::default();
         #[cfg(not(feature = "web3"))]
-        if config.get_authn().wallet.enabled {
-            anyhow::bail!("authn.wallet.enabled=true requires the AuthN `web3` build feature");
+        if config.get_authn().standalone.wallet.enabled {
+            anyhow::bail!(
+                "authn.standalone.wallet.enabled=true requires the AuthN `web3` build feature"
+            );
         }
         let server = Arc::new(Self::open().await?);
         let app = crate::router::AuthnRoutes::router(&server, metrics.clone()).await?;
@@ -56,22 +60,24 @@ impl AuthnServer {
             tracing::info!(server.address = %management_address, "AuthGuard AuthN management endpoints listening");
             tokio::try_join!(
                 async {
-                    axum::serve(listener, app)
-                        .with_graceful_shutdown(Self::shutdown_signal())
+                    TlsServer::serve(listener, app, &config.server.tls, Self::shutdown_signal())
                         .await
                         .context("serve AuthN API")
                 },
                 async {
-                    axum::serve(management_listener, management)
-                        .with_graceful_shutdown(Self::shutdown_signal())
-                        .await
-                        .context("serve AuthN management endpoints")
+                    TlsServer::serve(
+                        management_listener,
+                        management,
+                        &config.server.tls,
+                        Self::shutdown_signal(),
+                    )
+                    .await
+                    .context("serve AuthN management endpoints")
                 }
             )
             .map(|_| ())
         } else {
-            axum::serve(listener, app)
-                .with_graceful_shutdown(Self::shutdown_signal())
+            TlsServer::serve(listener, app, &config.server.tls, Self::shutdown_signal())
                 .await
                 .context("serve AuthN API")
         };
@@ -112,22 +118,21 @@ impl AuthnServer {
         let authn = config.get_authn();
         let (identities, credentials) = Self::open_repositories(config.get_storage()).await?;
         let principals =
-            Arc::new(PrincipalProvider::new(authn.account_linking.clone(), identities));
+            Arc::new(PrincipalProvider::new(authn.canonical.account_linking.clone(), identities));
         let oidc = Arc::new(OidcIssuer::from_config(authn)?);
-        let required = !authn.providers.is_empty()
-            || authn.totp.enabled
-            || authn.oidc.enabled
-            || authn.wallet.enabled
-            || authn.standalone.enabled && authn.standalone.webauthn.enabled;
+        let required = !authn.provider_configs().is_empty()
+            || authn.standalone.password.totp.enabled
+            || authn.standalone.oidc.enabled
+            || authn.standalone.wallet.enabled
+            || authn.standalone.webauthn.enabled;
         let challenges =
             if required { Some(authguard_common::cache::open_cache().await?) } else { None };
         let totp = authn
+            .standalone
+            .password
             .totp
             .enabled
-            .then(|| {
-                TotpService::new(authn.totp.clone(), &authn.totp.credential_encryption_key)
-                    .map(Arc::new)
-            })
+            .then(|| TotpService::from_config(authn.standalone.password.totp.clone()).map(Arc::new))
             .transpose()?;
         Ok(Self { principals, oidc, credentials, challenges, totp })
     }

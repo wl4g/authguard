@@ -149,17 +149,29 @@ impl ConsoleOptions {
         self,
         config: &authguard_common::config::AppConfigProperties,
     ) -> anyhow::Result<()> {
-        let api = &config.authz.api;
-        if api.token.trim().is_empty() {
-            bail!("authz.api.token is required");
+        let api = &config.server.authz;
+        if api.api_key.trim().is_empty() {
+            bail!("server.authz.api_key is required");
         }
-        let host = if api.host.is_unspecified() {
+        let bind =
+            api.api_http_bind.context("server.authz.api_http_bind is required for the console")?;
+        let host = if bind.ip().is_unspecified() {
             std::net::IpAddr::from([127, 0, 0, 1])
         } else {
-            api.host
+            bind.ip()
         };
-        let endpoint = format!("http://{}", std::net::SocketAddr::new(host, api.port));
-        let client = ConsoleClient::new(&endpoint, api.token.clone())?;
+        let endpoint = format!("https://{}", std::net::SocketAddr::new(host, bind.port()));
+        let mut client = ConsoleClient::new(&endpoint, api.api_key.clone())?;
+        let mut http = reqwest::Client::builder();
+        let chain = authguard_common::utils::key_material::material_bytes(
+            &config.server.tls.certificate_base64,
+            &config.server.tls.certificate_file,
+        )?
+        .context("console TLS trust certificate is required")?;
+        for certificate in reqwest::Certificate::from_pem_bundle(&chain)? {
+            http = http.add_root_certificate(certificate);
+        }
+        client.http = http.build()?;
         match self.operation {
             Some(operation) => client.execute(operation).await,
             None if io::stdin().is_terminal() => client.repl().await,
@@ -171,7 +183,16 @@ impl ConsoleOptions {
 impl ConsoleClient {
     fn new(endpoint: &str, token: String) -> anyhow::Result<Self> {
         let endpoint = endpoint.trim_end_matches('/').to_string();
-        reqwest::Url::parse(&endpoint).context("parse AuthZ API endpoint")?;
+        let url = reqwest::Url::parse(&endpoint).context("parse AuthZ API endpoint")?;
+        if url.scheme() != "https"
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || url.path() != "/"
+        {
+            bail!("AuthZ API endpoint must be an HTTPS origin without credentials");
+        }
         Ok(Self { endpoint, token, http: reqwest::Client::new() })
     }
 

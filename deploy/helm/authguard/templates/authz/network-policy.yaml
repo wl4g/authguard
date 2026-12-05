@@ -1,5 +1,7 @@
 {{- $networkPolicy := .Values.authguard.authz.networkPolicy -}}
 {{- if and .Values.authguard.authz.enabled $networkPolicy.enabled }}
+{{- $apiPort := include "authguard.serverPort" (dict "root" . "role" "authz" "bind" "api_http_bind") -}}
+
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -21,7 +23,7 @@ spec:
             matchLabels:
               {{- toYaml $networkPolicy.envoyProxyPodSelector | nindent 14 }}
       ports:
-        - { protocol: TCP, port: {{ .Values.authguard.authz.service.grpcPort }} }
+        - { protocol: TCP, port: {{ include "authguard.serverPort" (dict "root" . "role" "authz" "bind" "ext_auth_grpc_bind") }} }
     - from:
         - {{- with $networkPolicy.workloadNamespaceSelector }}
           namespaceSelector:
@@ -31,8 +33,8 @@ spec:
             matchLabels:
               {{- toYaml $networkPolicy.workloadPodSelector | nindent 14 }}
       ports:
-        - { protocol: TCP, port: {{ .Values.authguard.authz.service.scopeGrpcPort }} }
-    {{- if .Values.authguard.authz.api.enabled }}
+        - { protocol: TCP, port: {{ include "authguard.serverPort" (dict "root" . "role" "authz" "bind" "scope_grpc_bind") }} }
+    {{- if $apiPort }}
     - from:
         - {{- with $networkPolicy.envoyProxyNamespaceSelector }}
           namespaceSelector:
@@ -42,7 +44,7 @@ spec:
             matchLabels:
               {{- toYaml $networkPolicy.envoyProxyPodSelector | nindent 14 }}
       ports:
-        - { protocol: TCP, port: {{ .Values.authguard.authz.service.apiPort }} }
+        - { protocol: TCP, port: {{ $apiPort }} }
     - from:
         - {{- with $networkPolicy.apiNamespaceSelector }}
           namespaceSelector:
@@ -52,7 +54,7 @@ spec:
             matchLabels:
               {{- toYaml $networkPolicy.apiPodSelector | nindent 14 }}
       ports:
-        - { protocol: TCP, port: {{ .Values.authguard.authz.service.apiPort }} }
+        - { protocol: TCP, port: {{ $apiPort }} }
     {{- end }}
     {{- if .Values.authguard.mgmt.enabled }}
     - from:

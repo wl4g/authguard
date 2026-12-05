@@ -13,11 +13,12 @@ fn discovery_exposes_capabilities_without_provider_secrets() {
         client_secret: "must-not-leak".to_string(),
         ..OidcProviderProperties::default()
     };
-    config.providers.insert("corporate".to_string(), ProviderProperties::Oidc(oidc));
-    config.standalone.enabled = true;
+    config.federation.oidc =
+        OidcProviderProperties { enabled: true, provider_id: "corporate".into(), ..oidc };
+    config.standalone.password.enabled = true;
     config.standalone.webauthn.enabled = true;
-    config.wallet.enabled = true;
-    config.wallet.chains.eip155 = BTreeMap::from([(
+    config.standalone.wallet.enabled = true;
+    config.standalone.wallet.chains.eip155 = BTreeMap::from([(
         "1".to_string(),
         EvmWalletChainProperties { rpc: Some("https://secret-rpc.example".to_string()) },
     )]);
@@ -36,9 +37,9 @@ fn discovery_exposes_capabilities_without_provider_secrets() {
 #[test]
 fn ldap_only_login_is_discoverable_without_directory_credentials() {
     let mut config = AuthnProperties::default();
-    config.ldap.enabled = true;
-    config.ldap.url = "ldaps://private-directory.example".into();
-    config.ldap.bind_password = "must-not-leak".into();
+    config.federation.ldap.enabled = true;
+    config.federation.ldap.url = "ldaps://private-directory.example".into();
+    config.federation.ldap.bind_password = "must-not-leak".into();
     let value = serde_json::to_value(MetaHandler::build_metadata(&config, None)).unwrap();
     assert_eq!(value["federation"]["ldap"]["enabled"], true);
     assert_eq!(value["standalone"]["password"]["enabled"], false);
@@ -53,21 +54,20 @@ fn ldap_only_login_is_discoverable_without_directory_credentials() {
 #[test]
 fn metadata_is_grouped_by_protocol_with_leaf_enable_flags() {
     let mut config = AuthnProperties::default();
-    config.totp.enabled = true;
-    config.ldap.enabled = true;
-    config.providers.insert(
+    config.standalone.password.totp.enabled = true;
+    config.federation.ldap.enabled = true;
+    config.federation.oauth2.providers.insert(
         "github".into(),
         ProviderProperties::OAuth2(authguard_common::config::OAuthProviderProperties::default()),
     );
-    config.providers.insert(
-        "corporate-saml".into(),
-        ProviderProperties::Saml(authguard_common::config::SamlProviderProperties {
-            issuer: "urn:corporate:idp".into(),
-            metadata_url: "https://private.example/metadata".into(),
-            private_key_file: "/private/key.pem".into(),
-            ..Default::default()
-        }),
-    );
+    config.federation.saml = authguard_common::config::SamlProviderProperties {
+        enabled: true,
+        provider_id: "corporate-saml".into(),
+        issuer: "urn:corporate:idp".into(),
+        metadata_url: "https://private.example/metadata".into(),
+        private_key_file: "/private/key.pem".into(),
+        ..Default::default()
+    };
     let value = serde_json::to_value(MetaHandler::build_metadata(&config, None)).unwrap();
     assert_eq!(value["version"], "2");
     assert_eq!(

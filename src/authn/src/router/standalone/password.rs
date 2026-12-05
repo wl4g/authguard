@@ -19,7 +19,7 @@ impl PasswordStandaloneRouter {
     }
 
     pub(crate) fn router(handler: PasswordStandaloneHandler) -> Router {
-        if !handler.config.enabled {
+        if !handler.config.password.enabled {
             return Router::new();
         }
         Router::new()

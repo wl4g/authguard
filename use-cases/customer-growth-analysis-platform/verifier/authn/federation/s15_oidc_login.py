@@ -206,8 +206,7 @@ class E2ES15OidcLoginVerifier(AuthnProtocolVerifier):
                 f"OIDC unknown fields must be rejected with HTTP 422, got {status}"
             )
 
-    @staticmethod
-    def _password_token(port: int, username: str, password: str) -> str:
+    def _password_token(self, port: int, username: str, password: str) -> str:
         payload = parse.urlencode(
             {
                 "grant_type": "password",
@@ -218,12 +217,12 @@ class E2ES15OidcLoginVerifier(AuthnProtocolVerifier):
             }
         ).encode()
         outgoing = request.Request(
-            f"http://127.0.0.1:{port}/realms/example-corp/protocol/openid-connect/token",
+            f"https://127.0.0.1:{port}/realms/example-corp/protocol/openid-connect/token",
             data=payload,
             method="POST",
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
-        with request.urlopen(outgoing, timeout=15) as response:
+        with request.urlopen(outgoing, timeout=15, context=self.tls_context()) as response:
             return json.loads(response.read())["access_token"]
 
     def verifier(self, context):

@@ -37,7 +37,7 @@ impl LdapFederationHandler {
         metrics: AuthnMetrics,
         server: &AuthnServer,
     ) -> anyhow::Result<Option<Self>> {
-        let config = AppConfig::get().get_authn().ldap.clone();
+        let config = AppConfig::get().get_authn().federation.ldap.clone();
         if !config.enabled {
             return Ok(None);
         }

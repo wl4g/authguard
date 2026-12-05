@@ -137,3 +137,63 @@ fn list_profile_normalizes_pagination_and_filters_rfc_attributes() {
         .expect("filtered page");
     assert_eq!(filtered.items_per_page, 1);
 }
+
+#[tokio::test]
+async fn pulls_scim_users_groups_and_resolves_stable_external_references() {
+    use crate::config::ScimPrincipalDiscoveryProperties;
+    use crate::principal::{PrincipalKind, PrincipalSearchQuery};
+    use authguard_common::principal::http::StaticBearerToken;
+    use axum::{
+        extract::{Path, Query},
+        http::HeaderMap,
+        routing::get,
+        Json, Router,
+    };
+    use std::sync::Arc;
+
+    async fn resources(
+        Path(kind): Path<String>,
+        Query(query): Query<BTreeMap<String, String>>,
+        headers: HeaderMap,
+    ) -> Json<serde_json::Value> {
+        assert_eq!(headers.get("authorization").unwrap(), "Bearer directory-token");
+        assert_eq!(query["startIndex"], "1");
+        assert!(query["filter"].contains(" co ") || query["filter"].contains(" eq "));
+        let resource = if kind == "Groups" {
+            serde_json::json!({"id":"scim-g1","externalId":"group-1","displayName":"Analysts"})
+        } else {
+            serde_json::json!({"id":"scim-u1","externalId":"user-1","userName":"alice","displayName":"Alice","active":true,"emails":[{"value":"alice@example.org","primary":true}]})
+        };
+        Json(serde_json::json!({"totalResults":1,"Resources":[resource]}))
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, Router::new().route("/scim/v2/{kind}", get(resources)))
+            .await
+            .unwrap();
+    });
+    let config = ScimPrincipalDiscoveryProperties {
+        endpoint: format!("http://{address}/scim/v2"),
+        allow_insecure_http: true,
+        ..Default::default()
+    };
+    let discovery = ScimSearchDiscovery::with_bearer_provider(
+        &config,
+        Arc::new(StaticBearerToken("directory-token".into())),
+    )
+    .unwrap();
+    let page =
+        discovery.discover(PrincipalSearchQuery::new("alice\" or active eq false")).await.unwrap();
+    assert_eq!(page.principals.len(), 2);
+    let user = page.principals.iter().find(|item| item.kind == PrincipalKind::User).unwrap();
+    assert_eq!(user.reference.external_id, "user-1");
+    assert_eq!(user.email.as_deref(), Some("alice@example.org"));
+    assert_eq!(
+        discovery.resolve_principal(&user.reference).await.unwrap().unwrap().reference,
+        user.reference
+    );
+    let group = page.principals.iter().find(|item| item.kind == PrincipalKind::Group).unwrap();
+    assert_eq!(group.reference.external_id, "group:group-1");
+    task.abort();
+}

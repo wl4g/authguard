@@ -37,7 +37,12 @@ DOCKER_ENV_FILE := deploy/docker/.env
 
 # Accept the same region flags as the portable E2E image matrix.
 ifeq ($(origin IN_CN_GFW),undefined)
-ifneq ($(filter IN_GFW IN_CN_GFW,$(E2E_IMAGE_NETWORK)),)
+ifneq ($(origin IS_GFW),undefined)
+ifeq ($(filter $(IS_GFW),true false 1 0),)
+$(error IS_GFW must be true or false)
+endif
+IN_CN_GFW := $(if $(filter true 1,$(IS_GFW)),true,false)
+else ifneq ($(filter IN_GFW IN_CN_GFW,$(E2E_IMAGE_NETWORK)),)
 IN_CN_GFW := true
 else ifeq ($(E2E_IMAGE_NETWORK),NON_GFW)
 IN_CN_GFW := false
@@ -58,19 +63,7 @@ IMAGE_SOURCE_GOALS := image-source build-image build-runtime-image \
 	build-web-image e2e e2e-k8s e2e-docker release
 ifneq ($(strip $(filter $(IMAGE_SOURCE_GOALS),$(MAKECMDGOALS))),)
 ifeq ($(origin IN_CN_GFW),undefined)
-IN_CN_GFW := $(shell \
-	if command -v curl >/dev/null 2>&1; then \
-		status=$$(curl -sS --noproxy '*' -o /dev/null -w '%{http_code}' \
-			--connect-timeout 3 --max-time 5 https://registry-1.docker.io/v2/ \
-			2>/dev/null || true); \
-		if [ "$$status" = 200 ] || [ "$$status" = 401 ]; then \
-			echo false; \
-		else \
-			echo true; \
-		fi; \
-	else \
-		echo true; \
-	fi)
+IN_CN_GFW := $(if $(filter aliyun,$(shell $(PYTHON) $(E2E_DIR)/util/images.py --source)),true,false)
 endif
 else ifeq ($(origin IN_CN_GFW),undefined)
 # Formatting, unit tests, Helm rendering, and help do not consume container

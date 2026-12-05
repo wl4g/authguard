@@ -18,6 +18,13 @@ spec:
       {{- include "authguard.serverSelectorLabels" . | nindent 6 }}
   endpoints:
     - port: mgmt
+      scheme: https
+      tlsConfig:
+        serverName: {{ printf "%s.%s.svc" (include "authguard.fullname" .) .Release.Namespace | quote }}
+        ca:
+          secret:
+            name: {{ include "authguard.certs.secretName" (dict "root" . "component" "authz") }}
+            key: ca.crt
       path: {{ .Values.authguard.mgmt.metricsPath }}
       interval: {{ $serviceMonitor.interval }}
 {{- end }}

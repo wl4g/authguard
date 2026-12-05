@@ -39,10 +39,11 @@ app.kubernetes.io/component: web
 {{- end -}}
 
 {{- define "authguard.serviceAccountName" -}}
-{{- if .Values.authguard.authz.serviceAccount.create -}}
-{{- default (include "authguard.fullname" .) .Values.authguard.authz.serviceAccount.name -}}
+{{- $settings := (index .root.Values.authguard .role).serviceAccount -}}
+{{- if $settings.create -}}
+{{- default (printf "%s-%s" (include "authguard.fullname" .root) .role) $settings.name -}}
 {{- else -}}
-{{- default "default" .Values.authguard.authz.serviceAccount.name -}}
+{{- default "default" $settings.name -}}
 {{- end -}}
 {{- end -}}
 
@@ -61,7 +62,15 @@ app.kubernetes.io/component: web
 {{- if not $runtimeConfig -}}
 {{- fail "authguard.authguard-config must contain the full authguard.yaml content" -}}
 {{- end -}}
-{{- $renderedConfig := tpl $runtimeConfig . -}}
+{{- $renderedConfig := $runtimeConfig -}}
+{{- $wireVariables := list "client_id" "client_secret" "code" "redirect_uri" "kind" "search" "offset" "limit" -}}
+{{- range $name := $wireVariables -}}
+{{- $renderedConfig = replace (printf "{{%s}}" $name) (printf "__AUTHGUARD_WIRE_%s__" (upper $name)) $renderedConfig -}}
+{{- end -}}
+{{- $renderedConfig = tpl $renderedConfig . -}}
+{{- range $name := $wireVariables -}}
+{{- $renderedConfig = replace (printf "__AUTHGUARD_WIRE_%s__" (upper $name)) (printf "{{%s}}" $name) $renderedConfig -}}
+{{- end -}}
 {{- $applications := .Values.authguard.authn.applications | default dict -}}
 {{- if $applications -}}
 {{- $parsedConfig := fromYaml $renderedConfig -}}
@@ -69,7 +78,9 @@ app.kubernetes.io/component: web
 {{- fail "authguard.authguard-config must render valid YAML" -}}
 {{- end -}}
 {{- $authnConfig := index $parsedConfig "authn" | default dict -}}
-{{- $_ := set $authnConfig "applications" $applications -}}
+{{- $canonical := index $authnConfig "canonical" | default dict -}}
+{{- $_ := set $canonical "applications" $applications -}}
+{{- $_ := set $authnConfig "canonical" $canonical -}}
 {{- $_ := set $parsedConfig "authn" $authnConfig -}}
 {{- $renderedConfig = toYaml $parsedConfig -}}
 {{- end -}}
@@ -137,25 +148,14 @@ initContainers:
 {{- end -}}
 {{- end -}}
 
-{{/* Env-file path for the cloud providers; vault owns its path. */}}
-{{- define "authguard.csiSecretsMountPath" -}}
-/etc/authguard/csi
-{{- end -}}
-
-{{/* Vault Agent Injector annotations. The KV secret's data.env value must be
-    the multi-line "ENV KEY=VALUE" content consumed through
-    AUTHGUARD__SECRETS__ENV_FILE. */}}
-{{- define "authguard.vaultAnnotations" -}}
-vault.hashicorp.com/agent-inject: "true"
-vault.hashicorp.com/role: {{ required "secrets.vault.vaultRole is required when secrets.provider=vault" .Values.secrets.vault.vaultRole | quote }}
-vault.hashicorp.com/agent-init-first: "true"
-vault.hashicorp.com/agent-inject-secret-env: {{ required "secrets.vault.secretPath is required when secrets.provider=vault" .Values.secrets.vault.secretPath | quote }}
-vault.hashicorp.com/agent-inject-template-env: |
-  {{ print "{{" }}- with secret {{ .Values.secrets.vault.secretPath | quote }} -{{ print "}}" }}
-  {{ print "{{" }} .Data.data.env {{ print "}}" }}
-  {{ print "{{" }}- end -{{ print "}}" }}
-{{- end -}}
-
 {{- define "authguard.jaegerFullname" -}}
 {{- default (printf "%s-jaeger" (include "authguard.fullname" .)) .Values.jaeger.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "authguard.serverPort" -}}
+{{- $runtime := include "authguard.runtimeConfig" .root | fromYaml -}}
+{{- $component := index $runtime.server .role -}}
+{{- with index $component .bind -}}
+{{- last (splitList ":" .) | int -}}
+{{- end -}}
 {{- end -}}

@@ -3,7 +3,7 @@
 //! Startup precedence is Spring Boot-like and uses schema-agnostic YAML traversal:
 //! built-in defaults < authguard.yaml < AUTHGUARD__... environment values.
 //! Double underscores address arbitrary nested properties, for example
-//! `AUTHGUARD__AUTHN__TOKEN__AUDIENCE` and
+//! `AUTHGUARD__AUTHN__CANONICAL__TOKEN__AUDIENCE` and
 //! `AUTHGUARD__STORAGE__POSTGRES__MAX_CONNECTIONS`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -17,6 +17,7 @@ use config::{Config, File, FileFormat};
 use serde::{Deserialize, Serialize};
 
 use super::constants::{DEFAULT_CONFIG_YAML, ENV_PREFIX, SECRETS_ENV_FILE_ENV};
+use super::discovery::{validate_principal_discovery, PrincipalDiscoveryProperties};
 use crate::model::IamPolicyInfo;
 
 /// Complete product configuration shared by `AuthN` and `AuthZ`.
@@ -39,20 +40,74 @@ pub struct AppConfigProperties {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ServerProperties {
-    pub service_name: String,
-    pub host: IpAddr,
-    /// Envoy `ext_authz` Check listener.
-    pub port: u16,
-    /// Authentication HTTP listener.
-    pub authn_port: u16,
-    /// Workload SDK opaque scope-token resolver listener.
-    pub scope_port: u16,
+    pub authn: AuthnServerProperties,
+    pub authz: AuthzServerProperties,
+    pub tls: TlsProperties,
     #[serde(with = "humantime_serde")]
     pub shutdown_timeout: Duration,
     pub request: RequestProperties,
     pub response: ResponseProperties,
     pub performance: PerformanceProperties,
     pub deployment: DeploymentProperties,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuthnServerProperties {
+    pub service_name: String,
+    pub api_http_bind: SocketAddr,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuthzServerProperties {
+    pub service_name: String,
+    pub api_http_bind: Option<SocketAddr>,
+    pub ext_auth_grpc_bind: SocketAddr,
+    pub scope_grpc_bind: SocketAddr,
+    pub api_key: String,
+}
+
+impl Default for AuthnServerProperties {
+    fn default() -> Self {
+        Self {
+            service_name: "authguard-authn".into(),
+            api_http_bind: SocketAddr::from(([0, 0, 0, 0], 8082)),
+        }
+    }
+}
+
+impl Default for AuthzServerProperties {
+    fn default() -> Self {
+        Self {
+            service_name: "authguard-authz".into(),
+            api_http_bind: Some(SocketAddr::from(([0, 0, 0, 0], 9090))),
+            ext_auth_grpc_bind: SocketAddr::from(([0, 0, 0, 0], 8080)),
+            scope_grpc_bind: SocketAddr::from(([0, 0, 0, 0], 8081)),
+            api_key: String::new(),
+        }
+    }
+}
+
+/// Server identity used by HTTPS and TLS-protected gRPC listeners.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TlsProperties {
+    pub certificate_base64: String,
+    pub certificate_file: String,
+    pub private_key_base64: String,
+    pub private_key_file: String,
+}
+
+impl Default for TlsProperties {
+    fn default() -> Self {
+        Self {
+            certificate_base64: String::new(),
+            certificate_file: "/etc/authguard/tls/tls.crt".into(),
+            private_key_base64: String::new(),
+            private_key_file: "/etc/authguard/tls/tls.key".into(),
+        }
+    }
 }
 
 /// Deployment topology values consumed by a running process.
@@ -208,26 +263,69 @@ pub struct PostgresProperties {
 
 /// Authentication protocol details only; account governance is centralized
 /// under `account_linking`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AuthnProperties {
-    pub totp: TotpAuthnProperties,
-    pub oidc: super::OidcAuthnProperties,
-    pub providers: BTreeMap<String, ProviderProperties>,
-    /// Trusted relying applications for the same-origin hosted login.
-    ///
-    /// Authentication providers stay protocol focused. This mapping only
-    /// establishes which browser host may use a branded login surface and
-    /// which post-authentication destinations it owns.
-    pub applications: BTreeMap<String, ApplicationProperties>,
-    #[serde(rename = "challengeTtl", with = "humantime_serde")]
-    pub challenge_ttl: Duration,
+    pub canonical: CanonicalAuthnProperties,
+    pub resign: ResignProperties,
     pub standalone: StandaloneAuthnProperties,
-    pub ldap: LdapAuthnProperties,
-    pub wallet: WalletAuthnProperties,
-    #[serde(rename = "accountLinking")]
+    pub federation: FederationAuthnProperties,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CanonicalAuthnProperties {
     pub account_linking: AccountLinkingProperties,
+    pub applications: BTreeMap<String, ApplicationProperties>,
+    #[serde(with = "humantime_serde")]
+    pub challenge_ttl: Duration,
     pub token: TokenProperties,
+}
+
+impl Default for CanonicalAuthnProperties {
+    fn default() -> Self {
+        Self {
+            account_linking: AccountLinkingProperties::default(),
+            applications: BTreeMap::new(),
+            challenge_ttl: Duration::from_mins(5),
+            token: TokenProperties::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FederationAuthnProperties {
+    pub ldap: LdapAuthnProperties,
+    pub oidc: OidcProviderProperties,
+    pub saml: super::SamlProviderProperties,
+    pub oauth2: OAuthFederationProperties,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OAuthFederationProperties {
+    pub providers: BTreeMap<String, ProviderProperties>,
+}
+
+impl AuthnProperties {
+    #[must_use]
+    pub fn provider_configs(&self) -> BTreeMap<String, ProviderProperties> {
+        let mut providers = self.federation.oauth2.providers.clone();
+        if self.federation.oidc.enabled {
+            providers.insert(
+                self.federation.oidc.provider_id.clone(),
+                ProviderProperties::Oidc(self.federation.oidc.clone()),
+            );
+        }
+        if self.federation.saml.enabled {
+            providers.insert(
+                self.federation.saml.provider_id.clone(),
+                ProviderProperties::Saml(self.federation.saml.clone()),
+            );
+        }
+        providers
+    }
 }
 
 /// A browser-facing application that delegates login UX to `AuthGuard`.
@@ -236,7 +334,6 @@ pub struct AuthnProperties {
 pub struct ApplicationProperties {
     /// Exact, trusted DNS hosts. Schemes, paths, and wildcards are forbidden.
     pub hosts: BTreeSet<String>,
-    #[serde(rename = "displayName")]
     pub display_name: String,
     /// Optional same-origin static asset served by `AuthGuard` Web. An empty
     /// value uses the built-in `AuthGuard` mark without disabling text branding.
@@ -244,7 +341,6 @@ pub struct ApplicationProperties {
     /// Optional same-origin presentation pack applied only to Hosted Login and
     /// account-security surfaces. Authentication remains protocol-independent.
     pub theme: Option<ApplicationThemeProperties>,
-    #[serde(rename = "returnUris")]
     pub return_uris: Vec<String>,
 }
 
@@ -260,23 +356,26 @@ pub struct ApplicationThemeProperties {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct StandaloneAuthnProperties {
-    pub enabled: bool,
     pub issuer: String,
     pub password: PasswordAuthnProperties,
+    pub oidc: super::OidcAuthnProperties,
+    pub wallet: WalletAuthnProperties,
     pub webauthn: WebauthnProperties,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PasswordAuthnProperties {
-    #[serde(rename = "minLength")]
+    pub enabled: bool,
     pub min_length: usize,
+    pub totp: TotpAuthnProperties,
 }
 
 /// User password authentication against an independently configured directory.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct LdapAuthnProperties {
+    pub tls: Option<super::ClientTlsProperties>,
     pub enabled: bool,
     pub provider_id: String,
     pub issuer: String,
@@ -309,7 +408,8 @@ impl Default for LdapAuthnProperties {
     fn default() -> Self {
         Self {
             enabled: false,
-            provider_id: "ldap".to_string(),
+            tls: None,
+            provider_id: "corporate-ldap".to_string(),
             issuer: String::new(),
             url: String::new(),
             base_dn: String::new(),
@@ -336,7 +436,7 @@ impl LdapAuthnProperties {
         if !self.enabled {
             return Ok(());
         }
-        let url = reqwest::Url::parse(&self.url).context("authn.ldap.url is invalid")?;
+        let url = reqwest::Url::parse(&self.url).context("authn.federation.ldap.url is invalid")?;
         if url.host_str().is_none()
             || !url.username().is_empty()
             || url.password().is_some()
@@ -348,7 +448,7 @@ impl LdapAuthnProperties {
             || (url.scheme() == "ldaps" && self.start_tls)
         {
             bail!(
-                "authn.ldap requires LDAPS or StartTLS; plaintext requires explicit allowInsecure"
+                "authn.federation.ldap requires LDAPS or StartTLS; plaintext requires explicit allowInsecure"
             );
         }
         if self.provider_id.is_empty()
@@ -364,13 +464,13 @@ impl LdapAuthnProperties {
             || (self.bind_password.is_empty() == self.bind_password_file.is_empty())
             || self.connect_timeout.is_zero()
             || self.request_timeout.is_zero()
-            || self.user_filter.matches("{login}").count() != 1
+            || !self.user_filter.contains("{login}")
             || self.subject_attribute.is_empty()
             || [&self.subject_attribute, &self.display_name_attribute].iter().any(|v| {
                 !v.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b';'))
             })
         {
-            bail!("authn.ldap requires providerId, issuer, DNs, one bind credential, timeouts and a {{login}} userFilter with subjectAttribute");
+            bail!("authn.federation.ldap requires provider_id, issuer, DNs, one bind credential, timeouts and a {{login}} user_filter with subject_attribute");
         }
         Ok(())
     }
@@ -379,12 +479,13 @@ impl LdapAuthnProperties {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TotpAuthnProperties {
-    #[serde(rename = "credentialEncryptionKey")]
-    pub credential_encryption_key: String,
+    pub credential_encryption_key_base64: String,
+    pub credential_encryption_key_file: String,
+    #[serde(with = "humantime_serde")]
+    pub challenge_ttl: Duration,
     pub enabled: bool,
     pub issuer: String,
     pub digits: u8,
-    #[serde(rename = "stepSeconds")]
     pub step_seconds: u64,
     pub skew: u16,
 }
@@ -392,12 +493,11 @@ pub struct TotpAuthnProperties {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WebauthnProperties {
+    #[serde(with = "humantime_serde")]
+    pub challenge_ttl: Duration,
     pub enabled: bool,
-    #[serde(rename = "rpId")]
     pub rp_id: String,
-    #[serde(rename = "rpOrigin")]
     pub rp_origin: String,
-    #[serde(rename = "rpName")]
     pub rp_name: String,
 }
 
@@ -408,7 +508,7 @@ pub struct WalletAuthnProperties {
     pub domain: String,
     pub uri: String,
     pub statement: String,
-    #[serde(rename = "rpcTimeout", with = "humantime_serde")]
+    #[serde(with = "humantime_serde")]
     pub rpc_timeout: Duration,
     pub chains: WalletChainsProperties,
 }
@@ -451,19 +551,18 @@ pub enum ProviderProperties {
 }
 
 /// Standard `OpenID` Connect Authorization Code flow discovered from `issuer`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OidcProviderProperties {
+    pub enabled: bool,
+    pub provider_id: String,
+    pub tls: Option<super::ClientTlsProperties>,
     pub issuer: String,
-    #[serde(rename = "clientId")]
     pub client_id: String,
-    #[serde(rename = "clientSecret")]
     pub client_secret: String,
-    #[serde(rename = "callbackUrl")]
     pub callback_url: String,
     pub scopes: Vec<String>,
     pub userinfo: bool,
-    #[serde(rename = "tokenIntrospection")]
     pub token_introspection: Option<TokenIntrospectionProperties>,
     pub identity: IdentityMappingProperties,
 }
@@ -474,21 +573,18 @@ pub struct OidcProviderProperties {
 #[serde(default, deny_unknown_fields)]
 pub struct TokenIntrospectionProperties {
     pub endpoint: String,
-    #[serde(rename = "acceptedAudiences")]
     pub accepted_audiences: Vec<String>,
 }
 
 /// Configuration-backed OAuth/OAuth-like adapter. Paths are deliberately
 /// limited to simple JSON field paths such as `$.data.user.id`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OAuthProviderProperties {
+    pub tls: Option<super::ClientTlsProperties>,
     pub issuer: String,
-    #[serde(rename = "clientId")]
     pub client_id: String,
-    #[serde(rename = "clientSecret")]
     pub client_secret: String,
-    #[serde(rename = "callbackUrl")]
     pub callback_url: String,
     pub authorization: AuthorizationEndpointProperties,
     pub token: TokenEndpointProperties,
@@ -506,18 +602,14 @@ pub struct CustomProviderProperties {
     pub settings: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TokenProperties {
     pub issuer: String,
     pub audience: String,
     #[serde(with = "humantime_serde")]
     pub ttl: Duration,
-    #[serde(rename = "privateKey")]
-    pub private_key: String,
-    #[serde(rename = "privateKeyB64")]
-    pub private_key_b64: String,
-    #[serde(rename = "privateKeyFile")]
+    pub private_key_base64: String,
     pub private_key_file: String,
 }
 
@@ -534,12 +626,10 @@ pub struct AuthorizationEndpointProperties {
 pub struct TokenEndpointProperties {
     pub endpoint: String,
     pub method: HttpMethod,
-    #[serde(rename = "clientCredentials")]
     pub client_credentials: ClientCredentialPlacement,
     pub headers: BTreeMap<String, String>,
     pub query: BTreeMap<String, String>,
     pub body: BTreeMap<String, String>,
-    #[serde(rename = "accessToken")]
     pub access_token: String,
 }
 
@@ -566,11 +656,9 @@ pub enum ClientCredentialPlacement {
 pub struct IdentityMappingProperties {
     pub endpoint: Option<String>,
     pub subject: String,
-    #[serde(rename = "fallbackSubject")]
     pub fallback_subject: Option<String>,
     pub username: Option<String>,
     pub email: Option<String>,
-    #[serde(rename = "trustedClaims")]
     pub trusted_claims: BTreeMap<String, String>,
 }
 
@@ -578,9 +666,7 @@ pub struct IdentityMappingProperties {
 #[serde(default, deny_unknown_fields)]
 pub struct AccountLinkingProperties {
     pub strategy: LinkingStrategy,
-    #[serde(rename = "authoritativeProviders")]
     pub authoritative_providers: BTreeSet<String>,
-    #[serde(rename = "allowLink")]
     pub allow_link: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -595,22 +681,9 @@ pub enum LinkingStrategy {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AuthzProperties {
-    /// Product API consumed by the Dashboard and API clients. This listener is
-    /// deliberately separate from process management endpoints.
-    pub api: AuthzApiProperties,
+    pub principal_discovery: PrincipalDiscoveryProperties,
     pub identity: IdentityProperties,
     pub scope_delivery: ScopeDeliveryProperties,
-    pub principal_discovery: PrincipalDiscoveryProperties,
-    pub resign: ResignProperties,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct AuthzApiProperties {
-    pub enabled: bool,
-    pub host: IpAddr,
-    pub port: u16,
-    pub token: String,
 }
 
 /// Re-signing of the short-lived JWT delivered to business microservices.
@@ -622,160 +695,15 @@ pub struct AuthzApiProperties {
 /// microservice verifying this signature proves the request passed through
 /// Envoy Gateway and rejects clients that call its API directly. Authguard
 /// holds the RSA private key; workloads only hold the paired public key.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ResignProperties {
     pub enabled: bool,
     #[serde(with = "humantime_serde")]
     pub max_ttl: Duration,
     /// Base64-encoded PKCS#8 PEM RSA private key injected by the secret provider.
-    pub private_key_b64: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct PrincipalDiscoveryProperties {
-    pub keycloak: Vec<KeycloakPrincipalDiscoveryProperties>,
-    pub ldap: Vec<LdapPrincipalDiscoveryProperties>,
-    pub custom: Vec<CustomPrincipalDiscoveryProperties>,
-    pub scim: ScimPrincipalDiscoveryProperties,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct KeycloakPrincipalDiscoveryProperties {
-    pub enabled: bool,
-    pub discovery_id: String,
-    pub base_url: String,
-    pub issuer: String,
-    pub realm: String,
-    /// Service-account OIDC client-credentials used to obtain the Admin REST
-    /// API bearer token.
-    pub auth: OidcClientCredentialsProperties,
-    #[serde(with = "humantime_serde")]
-    pub connect_timeout: Duration,
-    #[serde(with = "humantime_serde")]
-    pub request_timeout: Duration,
-    pub max_page_size: u32,
-    pub allow_insecure_http: bool,
-}
-
-/// OIDC client-credentials authentication for a service account (SA).
-///
-/// Connectors speaking OIDC-protected APIs such as Keycloak Admin REST
-/// exchange these credentials for an access token — they never log in as a
-/// user. The SA lives inside the target realm with the minimal roles it
-/// needs (e.g. `realm-management` on Keycloak), never a master admin. LDAP
-/// connectors bind directly and use [`LdapBindAuthProperties`] instead.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct OidcClientCredentialsProperties {
-    /// Overrides the token endpoint derived from the connector URL; useful
-    /// when the identity provider is fronted by a gateway with a different
-    /// external URL.
-    pub token_url: String,
-    pub client_id: String,
-    pub client_secret: String,
-    pub client_secret_file: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct LdapPrincipalDiscoveryProperties {
-    pub enabled: bool,
-    pub discovery_id: String,
-    pub url: String,
-    pub issuer: String,
-    pub base_dn: String,
-    /// Simple-bind service-account credentials: LDAP authenticates by binding
-    /// directly on every connection — no token exchange like the OIDC
-    /// connectors.
-    pub auth: LdapBindAuthProperties,
-    pub user: LdapObjectMappingProperties,
-    pub group: LdapObjectMappingProperties,
-    #[serde(with = "humantime_serde")]
-    pub connect_timeout: Duration,
-    #[serde(with = "humantime_serde")]
-    pub request_timeout: Duration,
-    pub max_page_size: u32,
-    pub allow_insecure: bool,
-}
-
-/// LDAP simple-bind service-account credentials.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct LdapBindAuthProperties {
-    pub bind_dn: String,
-    pub bind_password: String,
-    pub bind_password_file: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct LdapObjectMappingProperties {
-    pub search_base: String,
-    pub object_filter: String,
-    pub id_attribute: String,
-    pub name_attribute: String,
-    pub display_name_attribute: Option<String>,
-    pub email_attribute: Option<String>,
-    pub enabled_attribute: Option<String>,
-    pub search_attributes: Vec<String>,
-}
-
-/// Serde form of a configurable in-house identity API connector.
-///
-/// The connector speaks plain HTTP(S) with a static bearer JWT and maps the
-/// vendor request/response schema in configuration, so no code is needed to
-/// integrate enterprise systems such as an in-house DSP directory.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct CustomPrincipalDiscoveryProperties {
-    pub enabled: bool,
-    pub discovery_id: String,
-    pub url: String,
-    pub issuer: String,
-    pub jwt_token: String,
-    pub jwt_token_file: String,
-    pub request: CustomRequestBindingProperties,
-    pub response: CustomResponseMappingProperties,
-    #[serde(with = "humantime_serde")]
-    pub connect_timeout: Duration,
-    #[serde(with = "humantime_serde")]
-    pub request_timeout: Duration,
-    pub max_page_size: u32,
-    pub allow_insecure_http: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct CustomRequestBindingProperties {
-    pub path: String,
-    pub text_param: String,
-    pub offset_param: String,
-    pub limit_param: String,
-    pub external_id_param: String,
-    pub body_template: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct CustomResponseMappingProperties {
-    pub array_path: String,
-    pub id_attr: String,
-    pub display_name_attr: String,
-    pub username_attr: Option<String>,
-    pub email_attr: Option<String>,
-    pub enabled_attr: Option<String>,
-    pub kind_attr: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ScimPrincipalDiscoveryProperties {
-    pub enabled: bool,
-    pub discovery_id: String,
-    pub issuer: String,
+    pub private_key_base64: String,
+    pub private_key_file: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -817,11 +745,9 @@ static APP_CONFIG: OnceLock<RwLock<Arc<AppConfigProperties>>> = OnceLock::new();
 impl Default for ServerProperties {
     fn default() -> Self {
         Self {
-            service_name: "authguard-authz".to_string(),
-            host: IpAddr::from([0, 0, 0, 0]),
-            port: 8080,
-            authn_port: 8082,
-            scope_port: 8081,
+            authn: AuthnServerProperties::default(),
+            authz: AuthzServerProperties::default(),
+            tls: TlsProperties::default(),
             shutdown_timeout: Duration::from_secs(15),
             request: RequestProperties::default(),
             response: ResponseProperties::default(),
@@ -866,12 +792,6 @@ impl Default for ManagementProperties {
             metrics: MetricsProperties::default(),
             otel: OtelProperties::default(),
         }
-    }
-}
-
-impl Default for AuthzApiProperties {
-    fn default() -> Self {
-        Self { enabled: true, host: IpAddr::from([0, 0, 0, 0]), port: 9090, token: String::new() }
     }
 }
 
@@ -982,6 +902,9 @@ impl Default for PostgresProperties {
 impl Default for OidcProviderProperties {
     fn default() -> Self {
         Self {
+            enabled: false,
+            provider_id: "corporate-oidc".into(),
+            tls: None,
             issuer: String::new(),
             client_id: String::new(),
             client_secret: String::new(),
@@ -999,29 +922,13 @@ impl Default for OidcProviderProperties {
     }
 }
 
-impl Default for AuthnProperties {
-    fn default() -> Self {
-        Self {
-            totp: TotpAuthnProperties::default(),
-            oidc: super::OidcAuthnProperties::default(),
-            providers: BTreeMap::new(),
-            applications: BTreeMap::new(),
-            challenge_ttl: Duration::from_mins(5),
-            standalone: StandaloneAuthnProperties::default(),
-            ldap: LdapAuthnProperties::default(),
-            wallet: WalletAuthnProperties::default(),
-            account_linking: AccountLinkingProperties::default(),
-            token: TokenProperties::default(),
-        }
-    }
-}
-
 impl Default for StandaloneAuthnProperties {
     fn default() -> Self {
         Self {
-            enabled: false,
-            issuer: "authguard:standalone".to_string(),
+            issuer: "authguard:standalone".into(),
             password: PasswordAuthnProperties::default(),
+            oidc: super::OidcAuthnProperties::default(),
+            wallet: WalletAuthnProperties::default(),
             webauthn: WebauthnProperties::default(),
         }
     }
@@ -1029,7 +936,7 @@ impl Default for StandaloneAuthnProperties {
 
 impl Default for PasswordAuthnProperties {
     fn default() -> Self {
-        Self { min_length: 12 }
+        Self { enabled: false, min_length: 12, totp: TotpAuthnProperties::default() }
     }
 }
 
@@ -1049,7 +956,9 @@ impl std::fmt::Debug for TotpAuthnProperties {
 impl Default for TotpAuthnProperties {
     fn default() -> Self {
         Self {
-            credential_encryption_key: String::new(),
+            credential_encryption_key_base64: String::new(),
+            credential_encryption_key_file: String::new(),
+            challenge_ttl: Duration::from_mins(1),
             enabled: false,
             issuer: "AuthGuard".to_string(),
             digits: 6,
@@ -1062,6 +971,7 @@ impl Default for TotpAuthnProperties {
 impl Default for WebauthnProperties {
     fn default() -> Self {
         Self {
+            challenge_ttl: Duration::from_mins(2),
             enabled: false,
             rp_id: String::new(),
             rp_origin: String::new(),
@@ -1089,8 +999,7 @@ impl Default for TokenProperties {
             issuer: "authguard-authn".to_string(),
             audience: "authguard".to_string(),
             ttl: Duration::from_mins(5),
-            private_key: String::new(),
-            private_key_b64: String::new(),
+            private_key_base64: String::new(),
             private_key_file: String::new(),
         }
     }
@@ -1122,98 +1031,11 @@ impl Default for AccountLinkingProperties {
 
 impl Default for ResignProperties {
     fn default() -> Self {
-        Self { enabled: false, max_ttl: Duration::from_mins(1), private_key_b64: String::new() }
-    }
-}
-
-impl Default for KeycloakPrincipalDiscoveryProperties {
-    fn default() -> Self {
         Self {
             enabled: false,
-            discovery_id: String::new(),
-            base_url: String::new(),
-            issuer: String::new(),
-            realm: String::new(),
-            auth: OidcClientCredentialsProperties::default(),
-            connect_timeout: Duration::from_secs(3),
-            request_timeout: Duration::from_secs(5),
-            max_page_size: 100,
-            allow_insecure_http: false,
-        }
-    }
-}
-
-impl Default for LdapPrincipalDiscoveryProperties {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            discovery_id: String::new(),
-            url: String::new(),
-            issuer: String::new(),
-            base_dn: String::new(),
-            auth: LdapBindAuthProperties::default(),
-            user: LdapObjectMappingProperties::default(),
-            group: LdapObjectMappingProperties::default(),
-            connect_timeout: Duration::from_secs(3),
-            request_timeout: Duration::from_secs(5),
-            max_page_size: 100,
-            allow_insecure: false,
-        }
-    }
-}
-
-impl Default for CustomPrincipalDiscoveryProperties {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            discovery_id: String::new(),
-            url: String::new(),
-            issuer: String::new(),
-            jwt_token: String::new(),
-            jwt_token_file: String::new(),
-            request: CustomRequestBindingProperties::default(),
-            response: CustomResponseMappingProperties::default(),
-            connect_timeout: Duration::from_secs(3),
-            request_timeout: Duration::from_secs(5),
-            max_page_size: 100,
-            allow_insecure_http: false,
-        }
-    }
-}
-
-impl Default for CustomRequestBindingProperties {
-    fn default() -> Self {
-        Self {
-            path: "/search".to_string(),
-            text_param: "search".to_string(),
-            offset_param: "offset".to_string(),
-            limit_param: "limit".to_string(),
-            external_id_param: "id".to_string(),
-            body_template: None,
-        }
-    }
-}
-
-impl Default for CustomResponseMappingProperties {
-    fn default() -> Self {
-        Self {
-            array_path: String::new(),
-            id_attr: "id".to_string(),
-            display_name_attr: "displayName".to_string(),
-            username_attr: None,
-            email_attr: None,
-            enabled_attr: None,
-            kind_attr: None,
-        }
-    }
-}
-
-impl Default for ScimPrincipalDiscoveryProperties {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            discovery_id: "corporate-scim".to_string(),
-            issuer: "https://idp.example.com/scim/example-corp".to_string(),
+            max_ttl: Duration::from_mins(1),
+            private_key_base64: String::new(),
+            private_key_file: String::new(),
         }
     }
 }
@@ -1289,17 +1111,17 @@ impl AppConfigProperties {
 
     #[must_use]
     pub fn authn_api_addr(&self) -> SocketAddr {
-        SocketAddr::new(self.server.host, self.server.authn_port)
+        self.server.authn.api_http_bind
     }
 
     #[must_use]
     pub fn authorization_addr(&self) -> SocketAddr {
-        SocketAddr::new(self.server.host, self.server.port)
+        self.server.authz.ext_auth_grpc_bind
     }
 
     #[must_use]
     pub fn access_context_addr(&self) -> SocketAddr {
-        SocketAddr::new(self.server.host, self.server.scope_port)
+        self.server.authz.scope_grpc_bind
     }
 
     #[must_use]
@@ -1309,7 +1131,7 @@ impl AppConfigProperties {
 
     #[must_use]
     pub fn authz_api_addr(&self) -> SocketAddr {
-        SocketAddr::new(self.authz.api.host, self.authz.api.port)
+        self.server.authz.api_http_bind.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)))
     }
 }
 
@@ -1369,15 +1191,16 @@ impl AppConfigProperties {
     pub fn validate(&self) -> anyhow::Result<()> {
         validate_server(&self.server)?;
         validate_management(&self.mgmt)?;
-        validate_authz_api(&self.authz.api)?;
-        if self.mgmt.enabled && self.authz.api.enabled && self.mgmt_addr() == self.authz_api_addr()
+        if self.mgmt.enabled
+            && self.server.authz.api_http_bind.is_some()
+            && self.mgmt_addr() == self.authz_api_addr()
         {
-            bail!("authz.api and mgmt must use different listener addresses");
+            bail!("server.authz.api_http_bind and mgmt must use different listener addresses");
         }
         validate_scope_delivery(&self.authz.scope_delivery)?;
         validate_identity(&self.authz.identity)?;
         validate_principal_discovery(&self.authz.principal_discovery)?;
-        validate_resign(&self.authz.resign)?;
+        validate_resign(&self.authn.resign)?;
         validate_storage(&self.storage)?;
         validate_cache(&self.cache)?;
         Ok(())
@@ -1410,11 +1233,23 @@ impl AppConfigProperties {
 }
 
 fn validate_server(server: &ServerProperties) -> anyhow::Result<()> {
-    if server.service_name.trim().is_empty() {
-        bail!("server.service_name must not be empty");
+    if server.authn.service_name.trim().is_empty() || server.authz.service_name.trim().is_empty() {
+        bail!("server component service_name must not be empty");
     }
-    if server.port == 0 || server.scope_port == 0 || server.port == server.scope_port {
-        bail!("server.port and server.scope_port must be distinct non-zero ports");
+    if server.authn.api_http_bind.port() == 0
+        || server.authz.ext_auth_grpc_bind.port() == 0
+        || server.authz.scope_grpc_bind.port() == 0
+    {
+        bail!("server listener ports must be non-zero");
+    }
+    if server.authz.ext_auth_grpc_bind == server.authz.scope_grpc_bind
+        || server.authz.api_http_bind.is_some_and(|api| {
+            api.port() == 0
+                || api == server.authz.ext_auth_grpc_bind
+                || api == server.authz.scope_grpc_bind
+        })
+    {
+        bail!("server.authz listener bindings must be distinct");
     }
     if !(1024..=64 * 1024 * 1024).contains(&server.request.max_message_bytes) {
         bail!("server.request.max_message_bytes must be between 1 KiB and 64 MiB");
@@ -1457,13 +1292,6 @@ fn validate_management(mgmt: &ManagementProperties) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn validate_authz_api(api: &AuthzApiProperties) -> anyhow::Result<()> {
-    if api.enabled && api.port == 0 {
-        bail!("authz.api.port must be positive when the API is enabled");
-    }
-    Ok(())
-}
-
 fn validate_scope_delivery(delivery: &ScopeDeliveryProperties) -> anyhow::Result<()> {
     if delivery.direct_urn_limit == 0 {
         bail!("authz.scope_delivery.direct_urn_limit must be positive");
@@ -1488,146 +1316,15 @@ fn validate_identity(identity: &IdentityProperties) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn validate_principal_discovery(config: &PrincipalDiscoveryProperties) -> anyhow::Result<()> {
-    let keycloak: Vec<_> = config.keycloak.iter().filter(|entry| entry.enabled).collect();
-    let ldap: Vec<_> = config.ldap.iter().filter(|entry| entry.enabled).collect();
-    let custom: Vec<_> = config.custom.iter().filter(|entry| entry.enabled).collect();
-    validate_unique_protocol(keycloak.len(), "FED_KEYCLOAK")?;
-    validate_unique_protocol(ldap.len(), "FED_LDAP")?;
-    validate_unique_protocol(custom.len(), "FED_CUSTOM")?;
-    for keycloak in keycloak {
-        validate_keycloak(keycloak)?;
-    }
-    for ldap in ldap {
-        validate_ldap(ldap)?;
-    }
-    for custom in custom {
-        validate_http_discovery(custom)?;
-    }
-    validate_scim(&config.scim)
-}
-
-/// Each protocol runs at most one active connector: search candidates carry
-/// their source `(provider_id, issuer)`, and dispatch by protocol must resolve
-/// to exactly one source.
-fn validate_unique_protocol(active_entries: usize, protocol: &str) -> anyhow::Result<()> {
-    if active_entries > 1 {
-        bail!("at most one enabled `{protocol}` principal discovery entry is allowed");
-    }
-    Ok(())
-}
-
-fn validate_keycloak(keycloak: &KeycloakPrincipalDiscoveryProperties) -> anyhow::Result<()> {
-    if keycloak.discovery_id.trim().is_empty()
-        || keycloak.base_url.trim().is_empty()
-        || keycloak.realm.trim().is_empty()
-    {
-        bail!("each Keycloak principal discovery requires id, URL and realm");
-    }
-    validate_client_credentials("keycloak.auth", &keycloak.auth)?;
-    if keycloak.connect_timeout.is_zero()
-        || keycloak.request_timeout.is_zero()
-        || keycloak.max_page_size == 0
-    {
-        bail!("Keycloak principal discovery timeouts and max_page_size must be positive");
-    }
-    Ok(())
-}
-
-fn validate_ldap(ldap: &LdapPrincipalDiscoveryProperties) -> anyhow::Result<()> {
-    if ldap.discovery_id.trim().is_empty()
-        || ldap.url.trim().is_empty()
-        || ldap.issuer.trim().is_empty()
-        || ldap.base_dn.trim().is_empty()
-        || ldap.auth.bind_dn.trim().is_empty()
-        || (ldap.auth.bind_password.is_empty() == ldap.auth.bind_password_file.is_empty())
-    {
-        bail!(
-            "each LDAP principal discovery requires id, URL, issuer, base DN and exactly one of auth.bind_password or auth.bind_password_file"
-        );
-    }
-    if ldap.connect_timeout.is_zero() || ldap.request_timeout.is_zero() || ldap.max_page_size == 0 {
-        bail!("LDAP principal discovery timeouts and max_page_size must be positive");
-    }
-    for (kind, mapping) in [("user", &ldap.user), ("group", &ldap.group)] {
-        if mapping.object_filter.trim().is_empty()
-            || mapping.id_attribute.trim().is_empty()
-            || mapping.name_attribute.trim().is_empty()
-            || mapping.search_attributes.is_empty()
-        {
-            bail!(
-                "LDAP {kind} mapping requires object_filter, id_attribute, name_attribute and search_attributes"
-            );
-        }
-    }
-    Ok(())
-}
-
-fn validate_http_discovery(discovery: &CustomPrincipalDiscoveryProperties) -> anyhow::Result<()> {
-    if discovery.discovery_id.trim().is_empty()
-        || discovery.url.trim().is_empty()
-        || discovery.issuer.trim().is_empty()
-        || (discovery.jwt_token.is_empty() == discovery.jwt_token_file.is_empty())
-    {
-        bail!(
-            "each HTTP principal discovery requires id, URL, issuer and exactly one of jwt_token or jwt_token_file"
-        );
-    }
-    if discovery.request.path.trim().is_empty()
-        || discovery.request.text_param.trim().is_empty()
-        || discovery.request.offset_param.trim().is_empty()
-        || discovery.request.limit_param.trim().is_empty()
-        || discovery.request.external_id_param.trim().is_empty()
-        || discovery.response.id_attr.trim().is_empty()
-        || discovery.response.display_name_attr.trim().is_empty()
-    {
-        bail!(
-            "HTTP principal discovery requires request path, query parameter names and response id/display-name attributes"
-        );
-    }
-    if discovery.connect_timeout.is_zero()
-        || discovery.request_timeout.is_zero()
-        || discovery.max_page_size == 0
-    {
-        bail!("HTTP principal discovery timeouts and max_page_size must be positive");
-    }
-    Ok(())
-}
-
-/// Validates an OIDC client-credentials block: a client id plus exactly one
-/// of the secret sources. A custom
-/// `token_url` must be an http(s) endpoint.
-fn validate_client_credentials(
-    path: &str,
-    auth: &OidcClientCredentialsProperties,
-) -> anyhow::Result<()> {
-    if auth.client_id.trim().is_empty()
-        || (auth.client_secret.is_empty() == auth.client_secret_file.is_empty())
-    {
-        bail!("{path} requires client_id and exactly one of client_secret or client_secret_file");
-    }
-    if !auth.token_url.is_empty() && !auth.token_url.starts_with("http") {
-        bail!("{path}.token_url must be an http(s) endpoint");
-    }
-    Ok(())
-}
-
 fn validate_resign(resign: &ResignProperties) -> anyhow::Result<()> {
     if !resign.enabled {
         return Ok(());
     }
     if resign.max_ttl.is_zero() {
-        bail!("authz.resign.max_ttl must be positive when enabled");
+        bail!("authn.resign.max_ttl must be positive when enabled");
     }
-    if resign.private_key_b64.trim().is_empty() {
-        bail!("authz.resign.private_key_b64 is required when enabled");
-    }
-    Ok(())
-}
-
-fn validate_scim(scim: &ScimPrincipalDiscoveryProperties) -> anyhow::Result<()> {
-    if scim.enabled && (scim.discovery_id.trim().is_empty() || scim.issuer.trim().is_empty()) {
-        bail!("authz.principal_discovery.scim requires discovery_id and issuer");
+    if resign.private_key_base64.trim().is_empty() && resign.private_key_file.trim().is_empty() {
+        bail!("authn.resign private_key_base64 or private_key_file is required when enabled");
     }
     Ok(())
 }
@@ -1683,33 +1380,48 @@ fn validate_cache(cache: &CacheProperties) -> anyhow::Result<()> {
 }
 
 fn validate_authn(authn: &AuthnProperties, cache: &CacheProperties) -> anyhow::Result<()> {
-    if authn.totp.enabled
-        && (authn.totp.credential_encryption_key.is_empty()
-            || authn.totp.issuer.trim().is_empty()
-            || !(6..=8).contains(&authn.totp.digits)
-            || authn.totp.step_seconds == 0
-            || authn.totp.skew > 1)
-    {
-        bail!("authn.totp requires an encryption key and valid RFC 6238 policy");
+    validate_federation_authn(&authn.federation)?;
+    for (name, ttl) in [
+        ("canonical", authn.canonical.challenge_ttl),
+        ("standalone.password.totp", authn.standalone.password.totp.challenge_ttl),
+        ("standalone.webauthn", authn.standalone.webauthn.challenge_ttl),
+    ] {
+        if ttl.is_zero() || ttl > Duration::from_mins(15) {
+            bail!("authn.{name}.challenge_ttl must be between 1 second and 15 minutes");
+        }
     }
-    authn.oidc.validate(&authn.token)?;
-    if authn.challenge_ttl.is_zero() || authn.challenge_ttl > Duration::from_mins(15) {
-        bail!("authn.challengeTtl must be between 1 second and 15 minutes");
+    if authn.standalone.password.totp.enabled
+        && ((authn.standalone.password.totp.credential_encryption_key_base64.is_empty()
+            && authn.standalone.password.totp.credential_encryption_key_file.is_empty())
+            || authn.standalone.password.totp.issuer.trim().is_empty()
+            || !(6..=8).contains(&authn.standalone.password.totp.digits)
+            || authn.standalone.password.totp.step_seconds == 0
+            || authn.standalone.password.totp.skew > 1)
+    {
+        bail!(
+            "authn.standalone.password.totp requires an encryption key and valid RFC 6238 policy"
+        );
+    }
+    authn.standalone.oidc.validate(&authn.canonical.token)?;
+    if authn.canonical.challenge_ttl.is_zero()
+        || authn.canonical.challenge_ttl > Duration::from_mins(15)
+    {
+        bail!("authn.canonical.challenge_ttl must be between 1 second and 15 minutes");
     }
     let mut application_hosts = BTreeSet::new();
-    for (id, application) in &authn.applications {
+    for (id, application) in &authn.canonical.applications {
         validate_application(id, application)?;
         for host in &application.hosts {
             if !application_hosts.insert(host) {
-                bail!("authn.applications hosts must belong to exactly one application");
+                bail!("authn.canonical.applications hosts must belong to exactly one application");
             }
         }
     }
-    let needs_challenge_store = !authn.providers.is_empty()
-        || authn.wallet.enabled
-        || authn.standalone.enabled && authn.standalone.webauthn.enabled;
+    let needs_challenge_store = !authn.provider_configs().is_empty()
+        || authn.standalone.wallet.enabled
+        || authn.standalone.webauthn.enabled;
     let loopback_cache = cache.provider.eq_ignore_ascii_case("memory")
-        && reqwest::Url::parse(&authn.token.issuer).is_ok_and(|issuer| {
+        && reqwest::Url::parse(&authn.canonical.token.issuer).is_ok_and(|issuer| {
             issuer.host_str().is_some_and(|host| {
                 host == "localhost"
                     || host
@@ -1718,7 +1430,7 @@ fn validate_authn(authn: &AuthnProperties, cache: &CacheProperties) -> anyhow::R
                         .is_ok_and(|address| address.is_loopback())
             })
         });
-    let native_challenges = authn.oidc.enabled || authn.totp.enabled;
+    let native_challenges = authn.standalone.oidc.enabled || authn.standalone.password.totp.enabled;
     if (needs_challenge_store || native_challenges) && !loopback_cache {
         if !matches!(cache.provider.to_ascii_lowercase().as_str(), "redis" | "redis_cluster") {
             bail!("interactive AuthN flows require cache.provider=Redis for one-time challenges");
@@ -1727,37 +1439,71 @@ fn validate_authn(authn: &AuthnProperties, cache: &CacheProperties) -> anyhow::R
     }
 
     validate_standalone_authn(&authn.standalone)?;
-    authn.ldap.validate()?;
-    if authn.ldap.enabled
-        && (authn.providers.contains_key(&authn.ldap.provider_id)
-            || matches!(authn.ldap.provider_id.as_str(), "standalone" | "wallet"))
+    authn.federation.ldap.validate()?;
+    if authn.federation.ldap.enabled
+        && (authn.provider_configs().contains_key(&authn.federation.ldap.provider_id)
+            || matches!(authn.federation.ldap.provider_id.as_str(), "standalone" | "wallet"))
     {
-        bail!("authn.ldap.providerId must not collide with another authentication provider");
+        bail!("authn.federation.ldap.provider_id must not collide with another authentication provider");
     }
-    validate_wallet_authn(&authn.wallet)?;
+    validate_wallet_authn(&authn.standalone.wallet)?;
+    Ok(())
+}
+
+fn validate_federation_authn(federation: &FederationAuthnProperties) -> anyhow::Result<()> {
+    for provider in federation.oauth2.providers.values() {
+        if matches!(provider, ProviderProperties::Oidc(_) | ProviderProperties::Saml(_)) {
+            bail!("federation.oauth2.providers cannot define centralized OIDC/SAML servers");
+        }
+    }
+    if federation.saml.enabled {
+        federation.saml.validate()?;
+    }
+    if federation.oidc.enabled
+        && (federation.oidc.provider_id.is_empty()
+            || federation.oidc.issuer.is_empty()
+            || federation.oidc.client_id.is_empty()
+            || federation.oidc.callback_url.is_empty())
+    {
+        bail!("federation.oidc requires provider_id, issuer, client_id and callback_url");
+    }
+    for id in [
+        federation.oidc.enabled.then_some(&federation.oidc.provider_id),
+        federation.saml.enabled.then_some(&federation.saml.provider_id),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if federation.oauth2.providers.contains_key(id) || id == "standalone" || id == "wallet" {
+            bail!("federation provider IDs must be unique");
+        }
+    }
+    if federation.oidc.enabled
+        && federation.saml.enabled
+        && federation.oidc.provider_id == federation.saml.provider_id
+    {
+        bail!("federation provider IDs must be unique");
+    }
     Ok(())
 }
 
 fn validate_standalone_authn(standalone: &StandaloneAuthnProperties) -> anyhow::Result<()> {
-    if !standalone.enabled && standalone.webauthn.enabled {
-        bail!("standalone WebAuthn cannot be enabled when authn.standalone.enabled=false");
-    }
-    if standalone.enabled {
+    if standalone.password.enabled || standalone.webauthn.enabled {
         if standalone.issuer.trim().is_empty() {
             bail!("authn.standalone.issuer is required");
         }
         if !(8..=128).contains(&standalone.password.min_length) {
-            bail!("authn.standalone.password.minLength must be between 8 and 128");
+            bail!("authn.standalone.password.min_length must be between 8 and 128");
         }
         if standalone.webauthn.enabled {
             let webauthn = &standalone.webauthn;
             let origin = reqwest::Url::parse(&webauthn.rp_origin)
-                .context("authn.standalone.webauthn.rpOrigin must be an absolute URL")?;
+                .context("authn.standalone.webauthn.rp_origin must be an absolute URL")?;
             if webauthn.rp_id.trim().is_empty()
                 || webauthn.rp_name.trim().is_empty()
                 || origin.host_str().is_none()
             {
-                bail!("authn.standalone.webauthn requires rpId, rpOrigin, and rpName");
+                bail!("authn.standalone.webauthn requires rp_id, rp_origin, and rp_name");
             }
         }
     }
@@ -1767,22 +1513,24 @@ fn validate_standalone_authn(standalone: &StandaloneAuthnProperties) -> anyhow::
 
 fn validate_wallet_authn(wallet: &WalletAuthnProperties) -> anyhow::Result<()> {
     if wallet.enabled {
-        let uri =
-            reqwest::Url::parse(&wallet.uri).context("authn.wallet.uri must be an absolute URL")?;
+        let uri = reqwest::Url::parse(&wallet.uri)
+            .context("authn.standalone.wallet.uri must be an absolute URL")?;
         if wallet.domain.trim().is_empty()
             || uri.host_str().is_none()
             || wallet.rpc_timeout.is_zero()
         {
-            bail!("authn.wallet requires domain, absolute uri, and positive rpcTimeout");
+            bail!(
+                "authn.standalone.wallet requires domain, absolute uri, and positive rpc_timeout"
+            );
         }
         if uri.host_str() != Some(wallet.domain.split(':').next().unwrap_or_default()) {
-            bail!("authn.wallet.domain must match authn.wallet.uri host");
+            bail!("authn.standalone.wallet.domain must match authn.standalone.wallet.uri host");
         }
         if wallet.chains.eip155.is_empty()
             && wallet.chains.solana.is_empty()
             && wallet.chains.bip122.is_empty()
         {
-            bail!("authn.wallet.chains must configure at least one trusted chain");
+            bail!("authn.standalone.wallet.chains must configure at least one trusted chain");
         }
         for (chain_id, chain) in &wallet.chains.eip155 {
             let canonical = chain_id == "0" || !chain_id.starts_with('0');
@@ -1793,7 +1541,7 @@ fn validate_wallet_authn(wallet: &WalletAuthnProperties) -> anyhow::Result<()> {
                     .as_ref()
                     .is_some_and(|rpc| !rpc.starts_with("http://") && !rpc.starts_with("https://"))
             {
-                bail!("each authn.wallet.chains.eip155 entry requires a decimal chain id and an optional server RPC URL");
+                bail!("each authn.standalone.wallet.chains.eip155 entry requires a decimal chain id and an optional server RPC URL");
             }
         }
         for reference in &wallet.chains.solana {
@@ -1826,7 +1574,7 @@ fn validate_application(id: &str, application: &ApplicationProperties) -> anyhow
             .bytes()
             .all(|value| value.is_ascii_lowercase() || value.is_ascii_digit() || value == b'-')
     {
-        bail!("authn.applications keys must be lowercase application IDs");
+        bail!("authn.canonical.applications keys must be lowercase application IDs");
     }
     let logo_is_valid = application.logo.is_empty()
         || (application.logo.starts_with("/auth/assets/")
@@ -1839,11 +1587,11 @@ fn validate_application(id: &str, application: &ApplicationProperties) -> anyhow
         || !logo_is_valid
         || application.return_uris.is_empty()
     {
-        bail!("authn.applications.{id} requires hosts, displayName, an optional /auth/assets/ logo, and returnUris");
+        bail!("authn.canonical.applications.{id} requires hosts, displayName, an optional /auth/assets/ logo, and returnUris");
     }
     for host in &application.hosts {
         if !is_application_host(host) {
-            bail!("authn.applications.{id}.hosts contains an invalid DNS host");
+            bail!("authn.canonical.applications.{id}.hosts contains an invalid DNS host");
         }
     }
     if let Some(theme) = &application.theme {
@@ -1862,18 +1610,18 @@ fn validate_application(id: &str, application: &ApplicationProperties) -> anyhow
             || theme.stylesheet.bytes().any(|value| value.is_ascii_control())
         {
             bail!(
-                "authn.applications.{id}.theme requires a lowercase ID and a same-origin /auth/assets/themes/*.css stylesheet"
+                "authn.canonical.applications.{id}.theme requires a lowercase ID and a same-origin /auth/assets/themes/*.css stylesheet"
             );
         }
     }
     for return_uri in &application.return_uris {
         let is_wildcard = return_uri.ends_with("/**");
         if return_uri.contains('*') && !is_wildcard {
-            bail!("authn.applications.{id}.returnUris supports a wildcard only as a trailing /**");
+            bail!("authn.canonical.applications.{id}.returnUris supports a wildcard only as a trailing /**");
         }
         let wildcard = return_uri.strip_suffix("/**").unwrap_or(return_uri);
         let parsed = reqwest::Url::parse(wildcard).with_context(|| {
-            format!("authn.applications.{id}.returnUris must contain absolute URLs")
+            format!("authn.canonical.applications.{id}.returnUris must contain absolute URLs")
         })?;
         if parsed.scheme() != "https"
             || parsed.username() != ""
@@ -1882,7 +1630,7 @@ fn validate_application(id: &str, application: &ApplicationProperties) -> anyhow
             || parsed.fragment().is_some()
             || !application.hosts.contains(parsed.host_str().unwrap_or_default())
         {
-            bail!("authn.applications.{id}.returnUris must be HTTPS URLs for a configured host, optionally ending in /**");
+            bail!("authn.canonical.applications.{id}.returnUris must be HTTPS URLs for a configured host, optionally ending in /**");
         }
     }
     Ok(())
@@ -1907,7 +1655,9 @@ fn validate_caip_reference(reference: &str, namespace: &str) -> anyhow::Result<(
             .bytes()
             .all(|value| value.is_ascii_alphanumeric() || value == b'-' || value == b'_')
     {
-        bail!("authn.wallet.chains.{namespace} contains an invalid CAIP chain reference");
+        bail!(
+            "authn.standalone.wallet.chains.{namespace} contains an invalid CAIP chain reference"
+        );
     }
     Ok(())
 }
@@ -2088,11 +1838,15 @@ pub fn read_secret_env_file(path: Option<&str>) -> anyhow::Result<HashMap<String
 
 #[must_use]
 pub fn secret_env(name: &str) -> Option<String> {
-    let secret_file = projected_secret_env_file();
-    read_secret_env_file(secret_file.as_deref())
-        .ok()
-        .and_then(|values| values.get(name).cloned())
-        .or_else(|| std::env::var(name).ok())
+    std::env::var(name).ok().or_else(|| {
+        let secret_file = projected_secret_env_file().or_else(|| {
+            let path = AppConfig::get().secrets.env_file.clone();
+            (!path.trim().is_empty()).then_some(path)
+        });
+        read_secret_env_file(secret_file.as_deref())
+            .ok()
+            .and_then(|values| values.get(name).cloned())
+    })
 }
 
 fn expand_authz_owned_env_refs(
@@ -2102,7 +1856,11 @@ fn expand_authz_owned_env_refs(
     let mapping =
         value.as_mapping_mut().context("AuthGuard configuration root must be a YAML mapping")?;
     for (key, value) in mapping {
-        if key.as_str() != Some("authn") {
+        if key.as_str() == Some("authn") {
+            if let Some(resign) = value.get_mut("resign") {
+                expand_yaml_env_refs(resign, env_values)?;
+            }
+        } else {
             expand_yaml_env_refs(value, env_values)?;
         }
     }
@@ -2116,7 +1874,26 @@ fn expand_authn_owned_env_refs(
     let mapping =
         value.as_mapping_mut().context("AuthGuard configuration root must be a YAML mapping")?;
     for (key, value) in mapping {
-        if key.as_str() != Some("authz") {
+        if key.as_str() == Some("authz") {
+            continue;
+        }
+        if key.as_str() == Some("authn") {
+            for (section, value) in
+                value.as_mapping_mut().context("authn must be a YAML mapping")?
+            {
+                if section.as_str() != Some("resign") {
+                    expand_yaml_env_refs(value, env_values)?;
+                }
+            }
+        } else if key.as_str() == Some("server") {
+            for (section, value) in
+                value.as_mapping_mut().context("server must be a YAML mapping")?
+            {
+                if section.as_str() != Some("authz") {
+                    expand_yaml_env_refs(value, env_values)?;
+                }
+            }
+        } else {
             expand_yaml_env_refs(value, env_values)?;
         }
     }
@@ -2140,9 +1917,6 @@ fn expand_yaml_env_refs(
         }
         serde_yaml::Value::String(text) if text.starts_with("${") && text.ends_with('}') => {
             let key = &text[2..text.len() - 1];
-            if matches!(key, "clientId" | "clientSecret" | "authorizationCode" | "redirectUri") {
-                return Ok(());
-            }
             *text =
                 env_values.get(key).cloned().or_else(|| std::env::var(key).ok()).with_context(
                     || format!("configuration references missing environment {key}"),
@@ -2166,8 +1940,17 @@ impl AppConfigProperties {
     pub fn load(path: impl AsRef<Path>) -> anyhow::Result<Self> {
         let path = path.as_ref();
         let mut value = merged_yaml(Some(DEFAULT_CONFIG_YAML), Some(path))?;
-        let secret_file = projected_secret_env_file();
+        let secret_file = projected_secret_env_file().or_else(|| {
+            value
+                .get("secrets")
+                .and_then(|secrets| secrets.get("env_file"))
+                .and_then(serde_yaml::Value::as_str)
+                .filter(|path| !path.trim().is_empty())
+                .map(str::to_string)
+        });
         let env_values = read_secret_env_file(secret_file.as_deref())?;
+        apply_environment_entries(&mut value, env_values.clone())?;
+        apply_environment_overrides(&mut value)?;
         expand_authz_owned_env_refs(&mut value, &env_values)?;
         let config: Self =
             serde_yaml::from_value(value).context("decode AuthGuard configuration")?;
@@ -2178,13 +1961,25 @@ impl AppConfigProperties {
 
     fn load_for_authn(path: &Path) -> anyhow::Result<Self> {
         let mut value = merged_yaml(Some(DEFAULT_CONFIG_YAML), Some(path))?;
-        let secret_file = projected_secret_env_file();
+        let secret_file = projected_secret_env_file().or_else(|| {
+            value
+                .get("secrets")
+                .and_then(|secrets| secrets.get("env_file"))
+                .and_then(serde_yaml::Value::as_str)
+                .filter(|path| !path.trim().is_empty())
+                .map(str::to_string)
+        });
         let env_values = read_secret_env_file(secret_file.as_deref())?;
+        apply_environment_entries(&mut value, env_values.clone())?;
+        apply_environment_overrides(&mut value)?;
         expand_authn_owned_env_refs(&mut value, &env_values)?;
         let config: Self = serde_yaml::from_value(value)
             .with_context(|| format!("decode AuthN configuration {}", path.display()))?;
+        validate_server(&config.server)?;
+        validate_management(&config.mgmt)?;
         validate_storage(&config.storage)?;
         validate_authn(&config.authn, &config.cache)?;
+        config.validate_deployment()?;
         Ok(config)
     }
 
@@ -2206,3 +2001,83 @@ impl AppConfigProperties {
 #[cfg(test)]
 #[path = "../../tests/config/config.rs"]
 mod tests;
+
+impl ResignProperties {
+    /// Loads the private signing key, preferring base64 material.
+    ///
+    /// # Errors
+    /// Rejects invalid or missing configured signing material.
+    pub fn private_key_bytes(&self) -> anyhow::Result<Vec<u8>> {
+        crate::utils::key_material::material_bytes(
+            &self.private_key_base64,
+            &self.private_key_file,
+        )?
+        .context("authn.resign requires private_key_base64 or private_key_file")
+    }
+}
+
+impl TokenProperties {
+    /// Loads canonical token signing material with base64 priority.
+    ///
+    /// # Errors
+    /// Rejects invalid base64 or an unreadable file.
+    pub fn private_key_bytes(&self) -> anyhow::Result<Option<Vec<u8>>> {
+        crate::utils::key_material::material_bytes(&self.private_key_base64, &self.private_key_file)
+    }
+}
+
+impl std::fmt::Debug for AuthzServerProperties {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthzServerProperties")
+            .field("service_name", &self.service_name)
+            .field("api_http_bind", &self.api_http_bind)
+            .field("ext_auth_grpc_bind", &self.ext_auth_grpc_bind)
+            .field("scope_grpc_bind", &self.scope_grpc_bind)
+            .finish_non_exhaustive()
+    }
+}
+impl std::fmt::Debug for TlsProperties {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TlsProperties")
+            .field("certificate_file", &self.certificate_file)
+            .field("private_key_file", &self.private_key_file)
+            .finish_non_exhaustive()
+    }
+}
+impl std::fmt::Debug for TokenProperties {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenProperties")
+            .field("issuer", &self.issuer)
+            .field("audience", &self.audience)
+            .field("ttl", &self.ttl)
+            .finish_non_exhaustive()
+    }
+}
+impl std::fmt::Debug for ResignProperties {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResignProperties")
+            .field("enabled", &self.enabled)
+            .field("max_ttl", &self.max_ttl)
+            .finish_non_exhaustive()
+    }
+}
+impl std::fmt::Debug for OidcProviderProperties {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OidcProviderProperties")
+            .field("enabled", &self.enabled)
+            .field("provider_id", &self.provider_id)
+            .field("issuer", &self.issuer)
+            .field("client_id", &self.client_id)
+            .field("callback_url", &self.callback_url)
+            .finish_non_exhaustive()
+    }
+}
+impl std::fmt::Debug for OAuthProviderProperties {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuthProviderProperties")
+            .field("issuer", &self.issuer)
+            .field("client_id", &self.client_id)
+            .field("callback_url", &self.callback_url)
+            .finish_non_exhaustive()
+    }
+}

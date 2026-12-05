@@ -54,14 +54,17 @@ impl SamlProvider {
     ) -> anyhow::Result<Self> {
         config.validate()?;
         let xml = if config.metadata_file.is_empty() {
-            let mut response = reqwest::Client::builder()
-                .timeout(config.request_timeout)
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?
-                .get(&config.metadata_url)
-                .send()
-                .await?
-                .error_for_status()?;
+            let mut response = authguard_common::utils::tls::client_trust(
+                reqwest::Client::builder(),
+                config.tls.as_ref(),
+            )?
+            .timeout(config.request_timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?
+            .get(&config.metadata_url)
+            .send()
+            .await?
+            .error_for_status()?;
             if response.content_length().is_some_and(|length| length > 1_048_576) {
                 bail!("SAML metadata exceeds 1 MiB");
             }
@@ -121,16 +124,16 @@ impl SamlProvider {
         let verifier = SamlVerifier::new(keys)
             .with_algorithm_policy(AlgorithmPolicy::allow_only([RSA_SHA256], [SHA256]));
         let (signer, signing_certificate) = if config.private_key_file.is_empty()
-            && config.private_key_b64.is_empty()
+            && config.private_key_base64.is_empty()
         {
             if idp.want_authn_requests_signed == Some(true) {
                 bail!("SAML IdP requires signed AuthnRequests; configure SP signing key and certificate files");
             }
             (None, None)
         } else {
-            let key = Self::signing_material(&config.private_key_file, &config.private_key_b64)?;
+            let key = Self::signing_material(&config.private_key_file, &config.private_key_base64)?;
             let certificate_bytes =
-                Self::signing_material(&config.certificate_file, &config.certificate_b64)?;
+                Self::signing_material(&config.certificate_file, &config.certificate_base64)?;
             let certificate =
                 String::from_utf8(certificate_bytes).context("SAML SP certificate must be PEM")?;
             let mut signing_key = gamlastan::crypto::keys::loader::load_pem_auto(&key, None)?;
@@ -158,11 +161,8 @@ impl SamlProvider {
     }
 
     fn signing_material(file: &str, encoded: &str) -> anyhow::Result<Vec<u8>> {
-        if file.is_empty() {
-            STANDARD.decode(encoded).context("decode SAML SP signing material")
-        } else {
-            std::fs::read(file).context("read SAML SP signing material")
-        }
+        authguard_common::utils::key_material::material_bytes(encoded, file)?
+            .context("SAML signing material is required")
     }
 
     pub(crate) fn metadata(&self) -> anyhow::Result<String> {

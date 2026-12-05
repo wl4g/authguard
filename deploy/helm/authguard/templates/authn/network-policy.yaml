@@ -21,7 +21,7 @@ spec:
             matchLabels:
               {{- toYaml $networkPolicy.envoyProxyPodSelector | nindent 14 }}
       ports:
-        - { protocol: TCP, port: {{ .Values.authguard.authn.service.port }} }
+        - { protocol: TCP, port: {{ include "authguard.serverPort" (dict "root" . "role" "authn" "bind" "api_http_bind") }} }
     {{- if .Values.authguard.mgmt.enabled }}
     - from:
         - {{- with $networkPolicy.managementNamespaceSelector }}

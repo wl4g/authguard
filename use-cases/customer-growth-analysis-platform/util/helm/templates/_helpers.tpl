@@ -10,8 +10,12 @@ keycloak
 keycloak-credentials
 {{- end -}}
 
-{{- define "customer-growth-e2e.principalDiscoverySecretName" -}}
-principal-discovery-credentials
+{{- define "customer-growth-e2e.authnSecretName" -}}
+authguard-authn-secrets
+{{- end -}}
+
+{{- define "customer-growth-e2e.authzSecretName" -}}
+authguard-authz-secrets
 {{- end -}}
 
 {{- define "customer-growth-e2e.ldapName" -}}

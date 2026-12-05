@@ -11,5 +11,5 @@ spec:
   selector:
     {{- include "authguard.webSelectorLabels" . | nindent 4 }}
   ports:
-    - { name: http, port: {{ $web.service.port }}, targetPort: http }
+    - { name: http, port: {{ $web.service.port }}, targetPort: http, appProtocol: https }
 {{- end }}

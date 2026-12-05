@@ -76,11 +76,15 @@ impl OidcProvider {
             .map_err(|_| ProviderError::InvalidConfiguration("invalid OIDC issuer"))?;
         let redirect = RedirectUrl::new(config.callback_url.clone())
             .map_err(|_| ProviderError::InvalidConfiguration("invalid OIDC callback URL"))?;
-        let http = openidconnect::reqwest::ClientBuilder::new()
-            .timeout(std::time::Duration::from_secs(10))
-            .redirect(openidconnect::reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| ProviderError::Transport(error.to_string()))?;
+        let http = authguard_common::utils::tls::client_trust(
+            openidconnect::reqwest::ClientBuilder::new(),
+            config.tls.as_ref(),
+        )
+        .map_err(|_| ProviderError::InvalidConfiguration("invalid OIDC TLS trust"))?
+        .timeout(std::time::Duration::from_secs(10))
+        .redirect(openidconnect::reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| ProviderError::Transport(error.to_string()))?;
         let metadata = CoreProviderMetadata::discover_async(issuer, &http)
             .await
             .map_err(|error| ProviderError::Transport(error.to_string()))?;

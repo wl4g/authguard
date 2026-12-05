@@ -12,7 +12,7 @@ use authguard_common::utils::jwt::{
 };
 use authguard_common::utils::validate_canonical;
 use axum::http::{header, HeaderMap};
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use rand::RngCore as _;
 use serde::Deserialize;
@@ -110,39 +110,22 @@ impl OidcIssuer {
     ///
     /// Returns an error for a missing or invalid signing key.
     pub fn from_config(config: &AuthnProperties) -> anyhow::Result<Self> {
-        let configured_sources = [
-            !config.token.private_key.is_empty(),
-            !config.token.private_key_b64.is_empty(),
-            !config.token.private_key_file.is_empty(),
-        ]
-        .into_iter()
-        .filter(|configured| *configured)
-        .count();
-        if configured_sources > 1 {
-            anyhow::bail!(
-                "configure only one of authn.token privateKey, privateKeyB64, or privateKeyFile"
-            );
-        }
-        let key = if !config.token.private_key_b64.is_empty() {
-            let decoded = STANDARD
-                .decode(config.token.private_key_b64.trim())
-                .context("decode authn.token.privateKeyB64")?;
-            String::from_utf8(decoded)
-                .context("authn.token.privateKeyB64 is not UTF-8 PKCS#8 PEM")?
-        } else if !config.token.private_key_file.is_empty() {
-            std::fs::read_to_string(&config.token.private_key_file)
-                .context("read AuthN token private key")?
-        } else {
-            config.token.private_key.clone()
-        };
-        let authn_enabled = !config.providers.is_empty()
-            || config.oidc.enabled
-            || config.standalone.enabled
-            || config.ldap.enabled
-            || config.wallet.enabled;
+        let key = config
+            .canonical
+            .token
+            .private_key_bytes()?
+            .map(String::from_utf8)
+            .transpose()
+            .context("canonical private key must be UTF-8 PEM")?
+            .unwrap_or_default();
+        let authn_enabled = !config.provider_configs().is_empty()
+            || config.standalone.oidc.enabled
+            || config.standalone.password.enabled
+            || config.federation.ldap.enabled
+            || config.standalone.wallet.enabled;
         if key.is_empty() && authn_enabled {
             anyhow::bail!(
-                "authn.token privateKey, privateKeyB64, or privateKeyFile is required when AuthN is enabled"
+                "authn.canonical.token private_key_base64 or private_key_file is required when AuthN is enabled"
             );
         }
         let signing_key = (!key.is_empty()).then(|| load_signing_key(&key)).transpose()?;
@@ -164,7 +147,7 @@ impl OidcIssuer {
             signing_key,
             public_key,
             key_id,
-            federated_providers: config.providers.keys().cloned().collect(),
+            federated_providers: config.provider_configs().keys().cloned().collect(),
         })
     }
 
@@ -192,8 +175,8 @@ impl OidcIssuer {
             auth_time,
             &TokenProfile {
                 client_id: "",
-                audience: &self.config.token.audience,
-                ttl: self.config.token.ttl,
+                audience: &self.config.canonical.token.audience,
+                ttl: self.config.canonical.token.ttl,
                 scope: "",
                 token_use: "access",
                 not_after: None,
@@ -220,7 +203,7 @@ impl OidcIssuer {
             .map(|(name, value)| (name.clone(), json!(value)))
             .collect::<serde_json::Map<_, _>>();
         claims.extend([
-            ("iss".to_string(), json!(self.config.token.issuer)),
+            ("iss".to_string(), json!(self.config.canonical.token.issuer)),
             ("aud".to_string(), json!(profile.audience)),
             ("sub".to_string(), json!(principal.principal_id)),
             ("principal_id".to_string(), json!(principal.principal_id)),
@@ -257,7 +240,7 @@ impl OidcIssuer {
     ) -> Result<String, TokenError> {
         let now = OidcIssuer::epoch_seconds();
         let mut claims = json!({
-            "iss":self.config.token.issuer,"aud":client_id,"sub":session.principal.principal_id,
+            "iss":self.config.canonical.token.issuer,"aud":client_id,"sub":session.principal.principal_id,
             "iat":now,"exp":expires_at,
             "auth_time":session.auth_time,"amr":session.principal.amr,
         });
@@ -279,7 +262,7 @@ impl OidcIssuer {
     pub(crate) fn sso_token(&self, session: &TokenSession) -> Result<String, TokenError> {
         let deadline = session
             .auth_time
-            .saturating_add(self.config.oidc.session_ttl.as_secs())
+            .saturating_add(self.config.standalone.oidc.session_ttl.as_secs())
             .min(session.expires_at);
         let remaining = deadline.saturating_sub(OidcIssuer::epoch_seconds());
         if remaining == 0 {
@@ -304,14 +287,14 @@ impl OidcIssuer {
     }
 
     fn session_audience(&self) -> String {
-        format!("{}#session", self.config.token.issuer)
+        format!("{}#session", self.config.canonical.token.issuer)
     }
 
     pub(crate) fn session_ttl(&self) -> std::time::Duration {
-        self.config.oidc.session_ttl
+        self.config.standalone.oidc.session_ttl
     }
     pub(crate) fn oidc_properties(&self) -> &authguard_common::config::OidcAuthnProperties {
-        &self.config.oidc
+        &self.config.standalone.oidc
     }
     pub(crate) fn is_federated(&self, authentication: &AuthenticationResult) -> bool {
         self.federated_providers.contains(&authentication.external_identity.provider)
@@ -385,15 +368,18 @@ impl OidcIssuer {
             .filter(|value| !value.is_empty())
             .ok_or(TokenError::InvalidToken)?;
         if claims.get("sub").and_then(Value::as_str) != Some(principal_id)
-            || claims.get("iss").and_then(Value::as_str) != Some(self.config.token.issuer.as_str())
+            || claims.get("iss").and_then(Value::as_str)
+                != Some(self.config.canonical.token.issuer.as_str())
             || !(if sso {
                 OidcIssuer::audience_matches(claims.get("aud"), &self.session_audience())
             } else {
-                OidcIssuer::audience_matches(claims.get("aud"), &self.config.token.audience)
-                    || self.config.oidc.clients.values().any(|client| {
-                        !client.audience.is_empty()
-                            && OidcIssuer::audience_matches(claims.get("aud"), &client.audience)
-                    })
+                OidcIssuer::audience_matches(
+                    claims.get("aud"),
+                    &self.config.canonical.token.audience,
+                ) || self.config.standalone.oidc.clients.values().any(|client| {
+                    !client.audience.is_empty()
+                        && OidcIssuer::audience_matches(claims.get("aud"), &client.audience)
+                })
             })
             || (sso && claims.get("authguard_token_use").and_then(Value::as_str) != Some("session"))
             || (!sso && claims.get("authguard_token_use").and_then(Value::as_str) != Some("access"))
@@ -597,11 +583,11 @@ pub(crate) struct TokenRequest {
 
 impl OidcIssuer {
     pub(crate) fn endpoint(&self, path: &str) -> String {
-        format!("{}{path}", self.config.token.issuer.trim_end_matches('/'))
+        format!("{}{path}", self.config.canonical.token.issuer.trim_end_matches('/'))
     }
 
     pub(crate) fn client(&self, id: &str) -> Result<&OidcClientProperties, ProviderError> {
-        self.config.oidc.clients.get(id).ok_or(ProviderError::InvalidIdentityToken)
+        self.config.standalone.oidc.clients.get(id).ok_or(ProviderError::InvalidIdentityToken)
     }
 
     pub(crate) fn scopes(client: &OidcClientProperties, requested: Option<&str>) -> Option<String> {
@@ -624,6 +610,7 @@ impl OidcIssuer {
         let id = request.client_id.as_deref().ok_or(ProviderError::InvalidIdentityToken)?;
         let (id, client) = self
             .config
+            .standalone
             .oidc
             .clients
             .get_key_value(id)

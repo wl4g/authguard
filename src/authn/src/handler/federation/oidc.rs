@@ -56,7 +56,7 @@ impl OidcFederationHandler {
             challenges,
             oidc: server.oidc.clone(),
             principals: server.principals.clone(),
-            challenge_ttl: config.challenge_ttl,
+            challenge_ttl: config.canonical.challenge_ttl,
             metrics,
         }))
     }

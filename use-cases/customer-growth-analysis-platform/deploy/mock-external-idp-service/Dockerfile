@@ -11,4 +11,4 @@ USER 65532:65532
 EXPOSE 8080
 # OAuth authorization codes are deliberately one-time in this disposable IdP;
 # one worker keeps its in-memory scenario_data state coherent without adding a fake DB.
-ENTRYPOINT ["gunicorn", "--bind=0.0.0.0:8080", "--workers=1", "--threads=4", "--access-logfile=-", "app.server:app"]
+ENTRYPOINT ["sh", "-ec", "exec gunicorn --bind=0.0.0.0:8080 --workers=1 --threads=4 --access-logfile=- --certfile=\"${TLS_CERTIFICATE_FILE}\" --keyfile=\"${TLS_PRIVATE_KEY_FILE}\" app.server:app"]

@@ -2,6 +2,7 @@
 from __future__ import annotations
 import platform
 import json
+import ssl
 import shutil
 import socket
 import os
@@ -96,13 +97,20 @@ class E2EProcessHelper:
                 {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or []}
             ).encode()
             with self._forward_service(service, remote_port) as port:
+                secure = self.tls_service(service, remote_port)
                 outgoing = request.Request(
-                    f"http://127.0.0.1:{port}",
+                    f"{'https' if secure else 'http'}://127.0.0.1:{port}",
                     data=payload,
                     method="POST",
                     headers={"Content-Type": "application/json"},
                 )
-                with request.urlopen(outgoing, timeout=15) as response:
+                with request.urlopen(
+                    outgoing,
+                    timeout=15,
+                    context=ssl.create_default_context(cafile=str(self.tls_ca_file))
+                    if secure
+                    else None,
+                ) as response:
                     result = json.loads(response.read())
             if "error" in result or "result" not in result:
                 raise RuntimeError(f"{service} JSON-RPC {method} failed: {result}")

@@ -8,8 +8,8 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/setup-secret-common.
 GCP_PROJECT_ID="${GCP_PROJECT_ID:-}"
 GCP_ACCOUNT="${GCP_ACCOUNT:-}"
 GCP_SECRET_ID=""
-GCP_GSA_NAME="authguard-secrets"
-GCP_VALUES_FILE="${PWD}/authguard-gcp-values.yaml"
+GCP_GSA_NAME=""
+GCP_VALUES_FILE=""
 GCP_KMS_KEY=""
 GCP_REPLICATION_POLICY_FILE=""
 GCP_REPLICATION_TEMPLATE_OUTPUT=""
@@ -27,7 +27,7 @@ GCP options:
   --project PROJECT_ID       Secret Manager project (or set GCP_PROJECT_ID).
   --account ACCOUNT          Authenticated gcloud account (or set GCP_ACCOUNT).
   --secret-id ID             Secret Manager ID (default: --secret-name).
-  --gsa-name NAME            Reader service-account local name (default: authguard-secrets).
+  --gsa-name NAME            Reader service-account local name (default: authguard-<component>-secrets).
   --values-file PATH         Generated non-secret Helm values file.
   --kms-key RESOURCE         Existing CMEK resource for a newly created secret.
   --replication-policy-file FILE
@@ -92,7 +92,6 @@ fi
 
 [[ -n "$GCP_PROJECT_ID" ]] || die "--project is required"
 [[ -n "$GCP_ACCOUNT" ]] || die "--account is required"
-GCP_SECRET_ID="${GCP_SECRET_ID:-$AUTHGUARD_SECRET_NAME}"
 [[ -z "$GCP_KMS_KEY" || -z "$GCP_REPLICATION_POLICY_FILE" ]] \
   || die "--kms-key and --replication-policy-file cannot be combined"
 [[ -z "$GCP_REPLICATION_POLICY_FILE" || -f "$GCP_REPLICATION_POLICY_FILE" ]] \
@@ -102,6 +101,9 @@ if [[ -n "$GCP_REPLICATION_POLICY_FILE" ]] \
   die "replace every REPLACE_ value in ${GCP_REPLICATION_POLICY_FILE}"
 fi
 validate_secret_file
+GCP_SECRET_ID="${GCP_SECRET_ID:-$AUTHGUARD_SECRET_NAME}"
+GCP_GSA_NAME="${GCP_GSA_NAME:-authguard-${AUTHGUARD_COMPONENT}-secrets}"
+GCP_VALUES_FILE="${GCP_VALUES_FILE:-${PWD}/authguard-gcp-${AUTHGUARD_COMPONENT}-values.yaml}"
 
 GCP_GSA_EMAIL="${GCP_GSA_NAME}@${GCP_PROJECT_ID}.iam.gserviceaccount.com"
 if [[ "$DRY_RUN" == true ]]; then
@@ -147,14 +149,14 @@ sync_kubernetes_secret
 
 values="secrets:
   provider: gcp
-  kubernetes:
-    existingSecret: ${AUTHGUARD_SECRET_NAME}
   gcp:
-    secretResourceName: projects/${GCP_PROJECT_ID}/secrets/${GCP_SECRET_ID}/versions/latest"
+    ${AUTHGUARD_COMPONENT}SecretName: projects/${GCP_PROJECT_ID}/secrets/${GCP_SECRET_ID}/versions/latest"
 if [[ "$ENABLE_WORKLOAD_IDENTITY" == true ]]; then
   values+="
-  serviceAccount:
-    annotations:
-      iam.gke.io/gcp-service-account: ${GCP_GSA_EMAIL}"
+authguard:
+  ${AUTHGUARD_COMPONENT}:
+    serviceAccount:
+      annotations:
+        iam.gke.io/gcp-service-account: ${GCP_GSA_EMAIL}"
 fi
 write_values_file "$GCP_VALUES_FILE" "$values"

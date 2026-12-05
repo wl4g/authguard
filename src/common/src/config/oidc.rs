@@ -12,9 +12,9 @@ use super::TokenProperties;
 #[serde(default, deny_unknown_fields)]
 pub struct OidcAuthnProperties {
     pub enabled: bool,
-    #[serde(rename = "authorizationCodeTtl", with = "humantime_serde")]
+    #[serde(rename = "authorization_code_ttl", with = "humantime_serde")]
     pub code_ttl: Duration,
-    #[serde(rename = "sessionTtl", with = "humantime_serde")]
+    #[serde(rename = "session_ttl", with = "humantime_serde")]
     pub session_ttl: Duration,
     pub clients: BTreeMap<String, OidcClientProperties>,
 }
@@ -34,20 +34,20 @@ impl Default for OidcAuthnProperties {
 #[serde(default, deny_unknown_fields)]
 pub struct OidcClientProperties {
     pub jwks: serde_json::Value,
-    #[serde(rename = "grantTypes")]
+    #[serde(rename = "grant_types")]
     pub grants: BTreeSet<OidcGrantType>,
-    #[serde(rename = "tokenEndpointAuthMethod")]
+    #[serde(rename = "token_endpoint_auth_method")]
     pub auth_method: OidcClientAuthMethod,
-    #[serde(rename = "redirectUris")]
+    #[serde(rename = "redirect_uris")]
     pub redirect_uris: BTreeSet<String>,
-    #[serde(rename = "principalId")]
+    #[serde(rename = "principal_id")]
     pub principal_id: String,
     pub audience: String,
-    #[serde(rename = "tokenTtl", with = "humantime_serde")]
+    #[serde(rename = "token_ttl", with = "humantime_serde")]
     pub token_ttl: Duration,
     pub scopes: BTreeSet<String>,
     pub claims: BTreeMap<String, String>,
-    #[serde(rename = "browserSession")]
+    #[serde(rename = "browser_session")]
     pub browser_session: bool,
 }
 
@@ -97,7 +97,7 @@ impl OidcAuthnProperties {
         let issuer = validate_issuer(token)?;
         self.validate_lifetimes()?;
         if token.ttl.is_zero() {
-            bail!("authn.token.ttl must be positive");
+            bail!("authn.canonical.token.ttl must be positive");
         }
         let mut workloads = BTreeSet::new();
         for (id, client) in &self.clients {

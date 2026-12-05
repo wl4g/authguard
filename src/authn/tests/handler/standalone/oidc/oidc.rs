@@ -59,7 +59,7 @@ impl AuthguardFixture {
                 .unwrap();
         }
         let principals = crate::provider::principal::PrincipalProvider::new(
-            config.account_linking.clone(),
+            config.canonical.account_linking.clone(),
             repository.clone(),
         );
         let oidc = Arc::new(OidcIssuer::from_config(&config).unwrap());
@@ -90,10 +90,11 @@ impl AuthguardFixture {
 
     fn config() -> AuthnProperties {
         let mut config = AuthnProperties::default();
-        config.token.issuer = "https://login.authguard.example".to_string();
-        config.token.private_key = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/config/jwt-keys/resign-jwt-key.pem")).to_string();
-        config.oidc = OidcAuthnProperties { enabled: true, ..OidcAuthnProperties::default() };
-        config.oidc.clients.insert(
+        config.canonical.token.issuer = "https://login.authguard.example".to_string();
+        config.canonical.token.private_key_base64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/jwt-keys/resign-jwt-key.pem")));
+        config.standalone.oidc =
+            OidcAuthnProperties { enabled: true, ..OidcAuthnProperties::default() };
+        config.standalone.oidc.clients.insert(
             "biz-app".to_string(),
             OidcClientProperties {
                 grants: BTreeSet::from([OidcGrantType::AuthorizationCode]),
@@ -103,7 +104,7 @@ impl AuthguardFixture {
                 ..OidcClientProperties::default()
             },
         );
-        config.oidc.clients.insert(
+        config.standalone.oidc.clients.insert(
             "browser".to_string(),
             OidcClientProperties {
                 grants: BTreeSet::from([OidcGrantType::ClientCredentials]),
@@ -116,7 +117,7 @@ impl AuthguardFixture {
                 ..OidcClientProperties::default()
             },
         );
-        config.oidc.validate(&config.token).unwrap();
+        config.standalone.oidc.validate(&config.canonical.token).unwrap();
         config
     }
 
@@ -153,12 +154,12 @@ impl AuthguardFixture {
     }
 
     fn jwks() -> Value {
-        let key = authguard_common::utils::jwt::load_signing_key(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/config/jwt-keys/resign-jwt-key.pem"))).unwrap();
+        let key = authguard_common::utils::jwt::load_signing_key(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/jwt-keys/resign-jwt-key.pem"))).unwrap();
         let (n, e) = authguard_common::utils::jwt::public_key_jwk_components(&key);
         json!({"keys":[{"kty":"RSA", "kid":KEY_ID,"n":URL_SAFE_NO_PAD.encode(n),"e":URL_SAFE_NO_PAD.encode(e)}]})
     }
     fn assertion(id: &str, kid: &str, overrides: Value) -> String {
-        let key = authguard_common::utils::jwt::load_signing_key(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-gateway-service/config/jwt-keys/resign-jwt-key.pem"))).unwrap();
+        let key = authguard_common::utils::jwt::load_signing_key(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/jwt-keys/resign-jwt-key.pem"))).unwrap();
         let now = authguard_common::epoch_seconds();
         let mut claims = json!({"iss":id,"sub":id,"aud":"https://login.authguard.example/auth/oidc/token", "iat":now,"exp":now+60,"jti":authguard_common::utils::new_id()});
         if let Value::Object(overrides) = overrides {
@@ -204,7 +205,10 @@ impl AuthguardFixture {
         let public = self.server.oidc.jwks().unwrap();
         assert!(public["keys"][0]["kid"].is_string());
         let key = authguard_common::utils::jwt::load_signing_key(
-            &self.server.oidc.config.token.private_key,
+            &String::from_utf8(
+                self.server.oidc.config.canonical.token.private_key_bytes().unwrap().unwrap(),
+            )
+            .unwrap(),
         )
         .unwrap();
         let pem = authguard_common::utils::jwt::public_key_pem(&key).unwrap();
@@ -375,6 +379,7 @@ async fn code_expiry_concurrent_redemption_and_disabled_users() {
     Arc::get_mut(&mut Arc::get_mut(&mut fixture.server).unwrap().oidc)
         .unwrap()
         .config
+        .standalone
         .oidc
         .code_ttl = std::time::Duration::from_secs(1);
     let response = fixture.authorize(Some(&fixture.cookie)).await;

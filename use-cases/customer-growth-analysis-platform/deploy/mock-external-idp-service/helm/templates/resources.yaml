@@ -1,6 +1,8 @@
 {{- if .Values.support.enabled }}
 {{- $name := include "customer-growth-e2e.mockIdpName" . -}}
 
+{{ include "customer-growth-e2e.certificate" (dict "root" . "name" $name) }}
+---
 # Realistic GitHub, Google, WeChat, and QQ OAuth-like API contracts. Standard
 # OIDC is intentionally exercised only by the real Keycloak deployment.
 apiVersion: v1
@@ -15,7 +17,7 @@ spec:
     app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/component: mock-idp
   ports:
-    - { name: http, port: 8080, targetPort: http }
+    - { name: http, port: 8080, targetPort: http, appProtocol: https }
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -48,16 +50,18 @@ spec:
           image: {{ .Values.mockIdp.image | quote }}
           imagePullPolicy: {{ .Values.mockIdp.pullPolicy }}
           env:
+            - {name: TLS_CERTIFICATE_FILE, value: /etc/mock-idp/tls/tls.crt}
+            - {name: TLS_PRIVATE_KEY_FILE, value: /etc/mock-idp/tls/tls.key}
             - name: MOCK_IDP_GITHUB_CLIENT_SECRET
-              valueFrom: { secretKeyRef: { name: {{ include "customer-growth-e2e.principalDiscoverySecretName" . }}, key: AUTHGUARD__AUTHN__PROVIDERS__GITHUB__CLIENT_SECRET } }
+              valueFrom: { secretKeyRef: { name: {{ include "customer-growth-e2e.authnSecretName" . }}, key: AG_AUTHN_OAUTH2_GITHUB_SECRET } }
             - name: MOCK_IDP_GOOGLE_CLIENT_SECRET
-              valueFrom: { secretKeyRef: { name: {{ include "customer-growth-e2e.principalDiscoverySecretName" . }}, key: AUTHGUARD__AUTHN__PROVIDERS__GOOGLE__CLIENT_SECRET } }
+              valueFrom: { secretKeyRef: { name: {{ include "customer-growth-e2e.authnSecretName" . }}, key: AG_AUTHN_OAUTH2_GOOGLE_SECRET } }
             - name: MOCK_IDP_WECHAT_CLIENT_SECRET
-              valueFrom: { secretKeyRef: { name: {{ include "customer-growth-e2e.principalDiscoverySecretName" . }}, key: AUTHGUARD__AUTHN__PROVIDERS__WECHAT__CLIENT_SECRET } }
+              valueFrom: { secretKeyRef: { name: {{ include "customer-growth-e2e.authnSecretName" . }}, key: AG_AUTHN_OAUTH2_WECHAT_SECRET } }
             - name: MOCK_IDP_WECOM_CLIENT_SECRET
-              valueFrom: { secretKeyRef: { name: {{ include "customer-growth-e2e.principalDiscoverySecretName" . }}, key: AUTHGUARD__AUTHN__PROVIDERS__WECOM__CLIENT_SECRET } }
+              valueFrom: { secretKeyRef: { name: {{ include "customer-growth-e2e.authnSecretName" . }}, key: AG_AUTHN_OAUTH2_WECOM_SECRET } }
             - name: MOCK_IDP_QQ_CLIENT_SECRET
-              valueFrom: { secretKeyRef: { name: {{ include "customer-growth-e2e.principalDiscoverySecretName" . }}, key: AUTHGUARD__AUTHN__PROVIDERS__QQ__CLIENT_SECRET } }
+              valueFrom: { secretKeyRef: { name: {{ include "customer-growth-e2e.authnSecretName" . }}, key: AG_AUTHN_OAUTH2_QQ_SECRET } }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -65,18 +69,21 @@ spec:
           ports:
             - { name: http, containerPort: 8080 }
           startupProbe:
-            httpGet: { path: /healthz, port: http }
+            httpGet: { path: /healthz, port: http, scheme: HTTPS }
             periodSeconds: 2
             failureThreshold: 60
           readinessProbe:
-            httpGet: { path: /healthz, port: http }
+            httpGet: { path: /healthz, port: http, scheme: HTTPS }
             periodSeconds: 5
             timeoutSeconds: 2
           resources:
             {{- toYaml .Values.mockIdp.resources | nindent 12 }}
           volumeMounts:
+            - {name: tls, mountPath: /etc/mock-idp/tls, readOnly: true}
             - { name: tmp, mountPath: /tmp }
       volumes:
+        - name: tls
+          secret: {secretName: {{ $name }}-tls}
         - name: tmp
           emptyDir: {}
 {{- end }}

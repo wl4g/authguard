@@ -142,11 +142,13 @@ class OAuth2LoginVerifier(AuthnProtocolVerifier):
         )
         authorize_span.finish()
         provider_url = parse.urlsplit(authorize_location)
+        assert provider_url.scheme == "https", "managed OAuth provider must use TLS"
         callback_location = redirect_location(
-            f"http://127.0.0.1:{mock_idp_port}{provider_url.path}"
+            f"https://127.0.0.1:{mock_idp_port}{provider_url.path}"
             + (f"?{provider_url.query}" if provider_url.query else "")
         )
         callback_url = parse.urlsplit(callback_location)
+        assert callback_url.scheme == "https", "AuthN callback must remain HTTPS"
         callback_span = trace.start_client(
             "envoy.authn.callback",
             **{

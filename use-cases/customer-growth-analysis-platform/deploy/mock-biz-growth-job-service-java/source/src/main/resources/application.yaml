@@ -1,6 +1,11 @@
 server:
   port: ${PORT:8080}
   shutdown: graceful
+  ssl:
+    enabled: true
+    certificate: ${TLS_CERTIFICATE_FILE}
+    certificate-private-key: ${TLS_PRIVATE_KEY_FILE}
+    enabled-protocols: TLSv1.2,TLSv1.3
 spring:
   profiles:
     default: jdbc
@@ -21,7 +26,7 @@ management:
       probability: 1.0
   otlp:
     tracing:
-      endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+      endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:https://localhost:4318/v1/traces}
   endpoints:
     web:
       exposure:

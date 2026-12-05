@@ -1,5 +1,9 @@
 {{- if and .Values.support.enabled .Values.solana.enabled }}
 {{- $name := include "customer-growth-e2e.solanaName" . }}
+{{- $tls := dict "root" . "name" $name "listeners" (list (dict "name" "json-rpc" "port" 8899 "targetPort" 18899 "protocol" "http") (dict "name" "faucet" "port" 8900 "targetPort" 18901 "protocol" "tcp")) -}}
+{{ include "customer-growth-e2e.certificate" (dict "root" . "name" $name) }}
+{{ include "customer-growth-e2e.tlsProxyConfig" $tls }}
+---
 ---
 apiVersion: v1
 kind: Service
@@ -45,14 +49,15 @@ spec:
         # disposable validator is isolated from AuthGuard and needs the syscall.
         seccompProfile: { type: Unconfined }
       containers:
+        {{- include "customer-growth-e2e.tlsProxyContainer" $tls | nindent 8 }}
         - name: solana-test-validator
           image: {{ .Values.solana.image | quote }}
           imagePullPolicy: {{ .Values.solana.pullPolicy }}
           command: ["sh", "-c"]
           args:
             - >-
-              exec solana-test-validator --bind-address="$POD_IP"
-              --rpc-port=8899 --faucet-port=8900
+              exec solana-test-validator --bind-address=127.0.0.1
+              --rpc-port=18899 --faucet-port=18901
               --ledger=/tmp/solana-ledger --quiet
               --limit-ledger-size=1000 --faucet-sol=10
               --rpc-pubsub-max-active-subscriptions=16
@@ -69,15 +74,12 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
-          ports:
-            - { name: json-rpc, containerPort: 8899 }
-            - { name: faucet, containerPort: 8900 }
           startupProbe:
-            tcpSocket: { port: json-rpc }
+            httpGet: {path: /health, port: 8899, scheme: HTTPS}
             periodSeconds: 3
             failureThreshold: 80
           readinessProbe:
-            tcpSocket: { port: json-rpc }
+            httpGet: {path: /health, port: 8899, scheme: HTTPS}
             periodSeconds: 5
             timeoutSeconds: 2
           resources:
@@ -86,6 +88,7 @@ spec:
             - { name: ledger, mountPath: /tmp/solana-ledger }
             - { name: tmp, mountPath: /tmp }
       volumes:
+        {{- include "customer-growth-e2e.tlsProxyVolumes" $tls | nindent 8 }}
         - name: ledger
           # Agave's compact local ledger settles slightly above 1 GiB. Keep a
           # bounded margin without depending on a cluster storage provisioner.
@@ -93,4 +96,23 @@ spec:
             sizeLimit: 2Gi
         - name: tmp
           emptyDir: {}
+---
+# Test Validator binds raw RPC to all interfaces; peers enter only through TLS.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-tls-only
+  labels:
+    {{- include "customer-growth-e2e.labels" . | nindent 4 }}
+    app.kubernetes.io/component: solana
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: solana
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - { protocol: TCP, port: 8899 }
+        - { protocol: TCP, port: 8900 }
 {{- end }}

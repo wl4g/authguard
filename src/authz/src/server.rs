@@ -3,8 +3,6 @@ use std::{future::Future, sync::Arc, time::Duration};
 use anyhow::{anyhow, Context as _};
 use axum::http::StatusCode;
 use axum::{middleware, Router};
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
 use tonic::transport::Server;
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::catch_panic::CatchPanicLayer;
@@ -24,6 +22,7 @@ use authguard_common::apm::propagate_http_trace_context;
 use authguard_common::apm::{init_telemetry, TelemetryConfig};
 use authguard_common::route::management::{self, ManagementState, ReadinessProbe};
 use authguard_common::utils::jwt as resign;
+use authguard_common::utils::tls::TlsServer;
 
 #[derive(Default)]
 pub struct AuthguardServer;
@@ -66,29 +65,32 @@ impl AuthguardServer {
     ///
     /// Returns an error when telemetry, storage, cache, listener binding, or serving fails.
     pub async fn run(self) -> anyhow::Result<()> {
+        TlsServer::init_crypto();
         let config = AppConfig::get();
         let telemetry = init_telemetry(&TelemetryConfig::from_settings(
-            &config.server.service_name,
+            &config.server.authz.service_name,
             config.get_logging(),
             &config.get_mgmt().otel,
         ))
         .context("configure APM telemetry")?;
         let metrics = AuthzMetrics::default();
         tracing::info!(
-            service.name = %config.server.service_name,
+            service.name = %config.server.authz.service_name,
             authguard.storage.provider = %config.storage.provider,
             authguard.cache.provider = %config.cache.provider,
             authguard.management.enabled = config.mgmt.enabled,
             "starting Authguard runtime"
         );
         let runtime = RuntimeComponents::open(metrics).await?;
-        if config.authz.api.enabled && config.authz.api.token.is_empty() {
-            tracing::warn!("AuthGuard API requests are disabled because authz.api.token is empty");
+        if config.server.authz.api_http_bind.is_some() && config.server.authz.api_key.is_empty() {
+            tracing::warn!(
+                "AuthGuard API requests are disabled because server.authz.api_key is empty"
+            );
         }
 
         let mut supervisor = ServerSupervisor::new(config.server.shutdown_timeout);
-        Self::spawn_authorization_plane(&mut supervisor, runtime.authorization.clone());
-        Self::spawn_access_context_plane(&mut supervisor, runtime.authorization);
+        Self::spawn_authorization_plane(&mut supervisor, runtime.authorization.clone())?;
+        Self::spawn_access_context_plane(&mut supervisor, runtime.authorization)?;
         Self::spawn_api_plane(
             &mut supervisor,
             runtime.policy.clone(),
@@ -121,7 +123,7 @@ impl AuthguardServer {
         config: &AppConfigProperties,
     ) -> Router {
         let routes =
-            ApiRoutes::new(policy, principals, Some(config.authz.api.token.clone())).router();
+            ApiRoutes::new(policy, principals, Some(config.server.authz.api_key.clone())).router();
         Self::instrument_http(routes, metrics, config)
     }
 
@@ -167,7 +169,7 @@ impl AuthguardServer {
     fn spawn_authorization_plane(
         supervisor: &mut ServerSupervisor,
         authorization_handler: DefaultAuthorizationHandler,
-    ) {
+    ) -> anyhow::Result<()> {
         let config = AppConfig::get();
         let routes = EnvoyAuthzRoutes::new(authorization_handler, config.get_server());
         let authorization = routes.authorization_service();
@@ -175,8 +177,9 @@ impl AuthguardServer {
         let request_timeout = config.server.request.timeout;
         let max_in_flight = config.server.performance.max_in_flight_requests;
         let shutdown = supervisor.shutdown_signal();
+        let server = Server::builder().tls_config(TlsServer::grpc(&config.server.tls)?)?;
         supervisor.spawn(async move {
-            Server::builder()
+            server
                 .timeout(request_timeout)
                 .concurrency_limit_per_connection(max_in_flight)
                 .add_service(authorization)
@@ -185,12 +188,13 @@ impl AuthguardServer {
                 .context("serve Envoy authorization gRPC API")
         });
         tracing::info!(server.address = %address, "Authguard Envoy authorization gRPC server listening");
+        Ok(())
     }
 
     fn spawn_access_context_plane(
         supervisor: &mut ServerSupervisor,
         authorization_handler: DefaultAuthorizationHandler,
-    ) {
+    ) -> anyhow::Result<()> {
         let config = AppConfig::get();
         let routes = EnvoyAuthzRoutes::new(authorization_handler, config.get_server());
         let access_context = routes.access_context_service();
@@ -198,8 +202,9 @@ impl AuthguardServer {
         let request_timeout = config.server.request.timeout;
         let max_in_flight = config.server.performance.max_in_flight_requests;
         let shutdown = supervisor.shutdown_signal();
+        let server = Server::builder().tls_config(TlsServer::grpc(&config.server.tls)?)?;
         supervisor.spawn(async move {
-            Server::builder()
+            server
                 .timeout(request_timeout)
                 .concurrency_limit_per_connection(max_in_flight)
                 .add_service(access_context)
@@ -208,6 +213,7 @@ impl AuthguardServer {
                 .context("serve workload access-context gRPC API")
         });
         tracing::info!(server.address = %address, "Authguard workload access-context gRPC server listening");
+        Ok(())
     }
 
     async fn spawn_api_plane(
@@ -217,7 +223,7 @@ impl AuthguardServer {
         metrics: AuthzMetrics,
     ) -> anyhow::Result<()> {
         let config = AppConfig::get();
-        if !config.authz.api.enabled {
+        if config.server.authz.api_http_bind.is_none() {
             return Ok(());
         }
         let address = config.authz_api_addr();
@@ -226,9 +232,9 @@ impl AuthguardServer {
             .with_context(|| format!("bind AuthGuard API listener {address}"))?;
         let routes = Self::api_router(policy, principals, metrics, &config);
         let shutdown = supervisor.shutdown_signal();
+        let tls = config.server.tls.clone();
         supervisor.spawn(async move {
-            axum::serve(listener, routes)
-                .with_graceful_shutdown(shutdown.wait())
+            TlsServer::serve(listener, routes, &tls, shutdown.wait())
                 .await
                 .context("serve AuthGuard API")
         });
@@ -252,9 +258,9 @@ impl AuthguardServer {
             .with_context(|| format!("bind management listener {address}"))?;
         let routes = Self::management_router(policy, cache, metrics, &config);
         let shutdown = supervisor.shutdown_signal();
+        let tls = config.server.tls.clone();
         supervisor.spawn(async move {
-            axum::serve(listener, routes)
-                .with_graceful_shutdown(shutdown.wait())
+            TlsServer::serve(listener, routes, &tls, shutdown.wait())
                 .await
                 .context("serve process management endpoints")
         });
@@ -426,7 +432,7 @@ impl RuntimeComponents {
             authguard.policy.role_binding_count = authorization_catalog.role_bindings.len(),
             "authorization policy runtime is ready"
         );
-        let resign = Self::open_resign_signer(&config.authz.resign)?;
+        let resign = Self::open_resign_signer(&config.authn.resign)?;
         let authorization = DefaultAuthorizationHandler::new(
             policy.clone(),
             principals.clone(),
@@ -452,12 +458,11 @@ impl RuntimeComponents {
         if !config.enabled {
             return Ok(None);
         }
-        let private_key_pem = STANDARD
-            .decode(config.private_key_b64.trim())
-            .context("decode authz.resign.private_key_b64")?;
-        let private_key_pem = String::from_utf8(private_key_pem)
-            .context("authz.resign.private_key_b64 is not UTF-8 PKCS#8 PEM")?;
-        resign::load_signing_key(&private_key_pem)
+        let private_key_pem =
+            config.private_key_bytes().context("load authn.resign signing key")?;
+        let private_key_pem = std::str::from_utf8(&private_key_pem)
+            .context("authn.resign signing key is not UTF-8 PKCS#8 PEM")?;
+        resign::load_signing_key(private_key_pem)
             .context("configure resign JWT RSA signing key")
             .map(|key| Some(ResignSigner::new(key, config.max_ttl)))
     }

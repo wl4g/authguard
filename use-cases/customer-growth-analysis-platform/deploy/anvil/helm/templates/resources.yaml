@@ -1,5 +1,9 @@
 {{- if and .Values.support.enabled .Values.anvil.enabled }}
 {{- $name := include "customer-growth-e2e.anvilName" . -}}
+{{- $tls := dict "root" . "name" $name "listeners" (list (dict "name" "json-rpc" "port" 8545 "targetPort" 18545 "protocol" "http")) -}}
+{{ include "customer-growth-e2e.certificate" (dict "root" . "name" $name) }}
+{{ include "customer-growth-e2e.tlsProxyConfig" $tls }}
+---
 apiVersion: v1
 kind: Service
 metadata:
@@ -41,13 +45,14 @@ spec:
         fsGroup: 65532
         seccompProfile: { type: RuntimeDefault }
       containers:
+        {{- include "customer-growth-e2e.tlsProxyContainer" $tls | nindent 8 }}
         - name: anvil
           image: {{ .Values.anvil.image | quote }}
           imagePullPolicy: {{ .Values.anvil.pullPolicy }}
           command: [anvil]
           args:
-            - --host=0.0.0.0
-            - --port=8545
+            - --host=127.0.0.1
+            - --port=18545
             - --accounts=10
             - --balance=10000
             - --chain-id=31337
@@ -57,14 +62,12 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
-          ports:
-            - { name: json-rpc, containerPort: 8545 }
           startupProbe:
-            tcpSocket: { port: json-rpc }
+            exec: {command: [cast, block-number, --rpc-url, "http://127.0.0.1:18545"]}
             periodSeconds: 2
             failureThreshold: 60
           readinessProbe:
-            tcpSocket: { port: json-rpc }
+            exec: {command: [cast, block-number, --rpc-url, "http://127.0.0.1:18545"]}
             periodSeconds: 5
             timeoutSeconds: 2
           resources:
@@ -72,6 +75,7 @@ spec:
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
       volumes:
+        {{- include "customer-growth-e2e.tlsProxyVolumes" $tls | nindent 8 }}
         - name: tmp
           emptyDir: {}
 {{- end }}

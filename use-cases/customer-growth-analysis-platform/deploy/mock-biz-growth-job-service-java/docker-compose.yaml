@@ -3,15 +3,17 @@ services:
     environment:
       PORT: '8080'
       AUTHGUARD_GRPC_TARGET: authz:8081
-      AUTHGUARD_GRPC_TLS: 'false'
+      AUTHGUARD_GRPC_TLS: 'true'
       AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY: e2e-authguard-access-context-hmac-key
       OTEL_TRACES_SAMPLER: always_on
       OTEL_TRACING_ENABLED: 'true'
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
-      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
-      AUTHGUARD_OTEL_GRPC_ENDPOINT: http://jaeger:4317
+      OTEL_EXPORTER_OTLP_CERTIFICATE: /etc/authguard/tls/ca.crt
+      SSL_CERT_FILE: /etc/authguard/tls/ca.crt
+      OTEL_EXPORTER_OTLP_ENDPOINT: https://jaeger:4318
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: https://jaeger:4318/v1/traces
+      AUTHGUARD_OTEL_GRPC_ENDPOINT: https://jaeger:4317
       OTEL_SERVICE_NAME: spring-jdbc
-      DATABASE_URL: jdbc:postgresql://postgresql:5432/e2e_authguard_customer_growth?sslmode=disable&currentSchema=e2e_authguard_customer_growth_spring_jdbc
+      DATABASE_URL: jdbc:postgresql://postgresql:5432/e2e_authguard_customer_growth?sslmode=verify-full&sslrootcert=/etc/authguard/tls/ca.crt&currentSchema=e2e_authguard_customer_growth_spring_jdbc
       DATABASE_USERNAME: e2e_authguard_customer_growth_spring_jdbc
       DATABASE_PASSWORD: e2e-authguard-customer-growth-spring-jdbc-password
       DATABASE_SCHEMA: e2e_authguard_customer_growth_spring_jdbc
@@ -22,6 +24,9 @@ services:
       AUTHGUARD__SDK__AUTHN__PRIVATE_KEY_FILE: /etc/workload/private-key.pem
       AUTHGUARD__SDK__AUTHN__TLS_CA_FILE: /etc/workload/ca.pem
       NOTIFICATION_URL: https://e2e-authguard-notification.customer-growth.local:8082/notifications/customer-growth
+      TLS_CERTIFICATE_FILE: /etc/authguard/tls/tls.crt
+      TLS_PRIVATE_KEY_FILE: /etc/authguard/tls/tls.key
+      AUTHGUARD_GRPC_TLS_CA_FILE: /etc/authguard/tls/ca.crt
     ports:
     - 127.0.0.1::8080
     tmpfs:
@@ -44,19 +49,22 @@ services:
     volumes:
     - ${AUTHGUARD_E2E_RUNTIME_DIR}/spring-jdbc-workload.pem:/etc/workload/private-key.pem:ro
     - ${AUTHGUARD_E2E_RUNTIME_DIR}/ca.pem:/etc/workload/ca.pem:ro
+    - ${AUTHGUARD_E2E_RUNTIME_DIR}/tls/spring-jdbc:/etc/authguard/tls:ro
   spring-jpa:
     environment:
       PORT: '8080'
       AUTHGUARD_GRPC_TARGET: authz:8081
-      AUTHGUARD_GRPC_TLS: 'false'
+      AUTHGUARD_GRPC_TLS: 'true'
       AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY: e2e-authguard-access-context-hmac-key
       OTEL_TRACES_SAMPLER: always_on
       OTEL_TRACING_ENABLED: 'true'
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
-      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
-      AUTHGUARD_OTEL_GRPC_ENDPOINT: http://jaeger:4317
+      OTEL_EXPORTER_OTLP_CERTIFICATE: /etc/authguard/tls/ca.crt
+      SSL_CERT_FILE: /etc/authguard/tls/ca.crt
+      OTEL_EXPORTER_OTLP_ENDPOINT: https://jaeger:4318
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: https://jaeger:4318/v1/traces
+      AUTHGUARD_OTEL_GRPC_ENDPOINT: https://jaeger:4317
       OTEL_SERVICE_NAME: spring-jpa
-      DATABASE_URL: jdbc:postgresql://postgresql:5432/e2e_authguard_customer_growth?sslmode=disable&currentSchema=e2e_authguard_customer_growth_spring_jpa
+      DATABASE_URL: jdbc:postgresql://postgresql:5432/e2e_authguard_customer_growth?sslmode=verify-full&sslrootcert=/etc/authguard/tls/ca.crt&currentSchema=e2e_authguard_customer_growth_spring_jpa
       DATABASE_USERNAME: e2e_authguard_customer_growth_spring_jpa
       DATABASE_PASSWORD: e2e-authguard-customer-growth-spring-jpa-password
       DATABASE_SCHEMA: e2e_authguard_customer_growth_spring_jpa
@@ -67,6 +75,9 @@ services:
       AUTHGUARD__SDK__AUTHN__PRIVATE_KEY_FILE: /etc/workload/private-key.pem
       AUTHGUARD__SDK__AUTHN__TLS_CA_FILE: /etc/workload/ca.pem
       NOTIFICATION_URL: https://e2e-authguard-notification.customer-growth.local:8082/notifications/customer-growth
+      TLS_CERTIFICATE_FILE: /etc/authguard/tls/tls.crt
+      TLS_PRIVATE_KEY_FILE: /etc/authguard/tls/tls.key
+      AUTHGUARD_GRPC_TLS_CA_FILE: /etc/authguard/tls/ca.crt
     ports:
     - 127.0.0.1::8080
     tmpfs:
@@ -89,3 +100,4 @@ services:
     volumes:
     - ${AUTHGUARD_E2E_RUNTIME_DIR}/spring-jpa-workload.pem:/etc/workload/private-key.pem:ro
     - ${AUTHGUARD_E2E_RUNTIME_DIR}/ca.pem:/etc/workload/ca.pem:ro
+    - ${AUTHGUARD_E2E_RUNTIME_DIR}/tls/spring-jpa:/etc/authguard/tls:ro

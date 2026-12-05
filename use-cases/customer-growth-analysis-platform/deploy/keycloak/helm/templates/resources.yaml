@@ -1,9 +1,11 @@
 {{- if .Values.support.enabled }}
 {{- $name := include "customer-growth-e2e.keycloakName" . -}}
 {{- $keycloakSecretName := include "customer-growth-e2e.keycloakSecretName" . -}}
-{{- $principalSecretName := include "customer-growth-e2e.principalDiscoverySecretName" . -}}
+{{- $principalSecretName := include "customer-growth-e2e.authnSecretName" . -}}
 {{- $jaegerName := include "customer-growth-e2e.jaegerName" . -}}
-{{- $issuer := printf "http://%s.%s.svc.cluster.local:8080" $name .Release.Namespace -}}
+{{- $issuer := printf "https://%s.%s.svc.cluster.local:8080" $name .Release.Namespace -}}
+{{ include "customer-growth-e2e.certificate" (dict "root" . "name" $name) }}
+---
 apiVersion: v1
 kind: Secret
 metadata:
@@ -37,7 +39,7 @@ spec:
     app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/component: keycloak
   ports:
-    - { name: http, port: 8080, targetPort: http }
+    - { name: https, port: 8080, targetPort: https, appProtocol: https }
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -48,6 +50,7 @@ metadata:
     app.kubernetes.io/component: keycloak
 spec:
   replicas: 1
+  strategy: { type: Recreate }
   selector:
     matchLabels:
       app.kubernetes.io/instance: {{ .Release.Name }}
@@ -70,9 +73,15 @@ spec:
           image: {{ .Values.keycloak.image | quote }}
           imagePullPolicy: {{ .Values.keycloak.pullPolicy }}
           args:
-            - start-dev
+            - start
+            - --db=dev-file
+            - --cache=local
             - --import-realm
             - --health-enabled=true
+            - --http-enabled=false
+            - --https-port=8080
+            - --https-certificate-file=/etc/keycloak/tls/tls.crt
+            - --https-certificate-key-file=/etc/keycloak/tls/tls.key
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: { drop: ["ALL"] }
@@ -80,10 +89,12 @@ spec:
             - { name: JAVA_OPTS_APPEND, value: "-Xms64m -Xmx256m" }
             - { name: KC_BOOTSTRAP_ADMIN_USERNAME, valueFrom: { secretKeyRef: { name: {{ $keycloakSecretName }}, key: bootstrap-admin-username } } }
             - { name: KC_BOOTSTRAP_ADMIN_PASSWORD, valueFrom: { secretKeyRef: { name: {{ $keycloakSecretName }}, key: bootstrap-admin-password } } }
-            - { name: KC_HTTP_ENABLED, value: "true" }
+            - { name: KC_HTTP_ENABLED, value: "false" }
             - { name: KC_HOSTNAME, value: {{ $issuer | quote }} }
             - { name: KC_HOSTNAME_STRICT, value: "false" }
-            - { name: E2E_AUTHGUARD_PRINCIPAL_DISCOVERY_CLIENT_SECRET, valueFrom: { secretKeyRef: { name: {{ $principalSecretName }}, key: AUTHGUARD__AUTHN__PROVIDERS__E2E_AUTHGUARD_KEYCLOAK__CLIENT_SECRET } } }
+            - { name: KC_TRUSTSTORE_PATHS, value: /etc/keycloak/tls/ca.crt }
+            - { name: E2E_AUTHGUARD_PRINCIPAL_DISCOVERY_CLIENT_SECRET, valueFrom: { secretKeyRef: { name: {{ $principalSecretName }}, key: AG_AUTHN_OIDC_CLIENT_SECRET } } }
+            - { name: E2E_AUTHGUARD_DISCOVERY_JWKS, value: {{ .Values.keycloak.discoveryJwtJwks | replace "\"" "\\\"" | quote }} }
             - { name: E2E_AUTHGUARD_WORKLOAD_CLIENT_SECRET, value: {{ .Values.keycloak.workloadClientSecret | quote }} }
             # Keycloak substitutes the placeholder into the raw realm JSON, so
             # the pod must see the PEM with \n JSON escapes, not real newlines:
@@ -94,29 +105,32 @@ spec:
             {{- if .Values.keycloak.tracingEnabled }}
             - { name: KC_TRACING_ENABLED, value: "true" }
             - { name: KC_TRACING_SAMPLER_TYPE, value: "always_on" }
-            - { name: KC_TELEMETRY_ENDPOINT, value: {{ printf "http://%s.%s.svc.cluster.local:4317" $jaegerName .Release.Namespace | quote }} }
+            - { name: KC_TELEMETRY_ENDPOINT, value: {{ printf "https://%s.%s.svc.cluster.local:4317" $jaegerName .Release.Namespace | quote }} }
             - { name: KC_TELEMETRY_PROTOCOL, value: "grpc" }
             - { name: KC_TELEMETRY_SERVICE_NAME, value: {{ $name | quote }} }
             - { name: KC_TELEMETRY_RESOURCE_ATTRIBUTES, value: {{ printf "deployment.environment.name=e2e,k8s.namespace.name=%s,service.namespace=customer-growth-analysis-platform" .Release.Namespace | quote }} }
             {{- end }}
           ports:
-            - { name: http, containerPort: 8080 }
+            - { name: https, containerPort: 8080 }
           startupProbe:
-            httpGet: { path: /realms/master, port: http }
+            httpGet: { path: /realms/master, port: https, scheme: HTTPS }
             periodSeconds: 3
-            failureThreshold: 60
+            failureThreshold: 200
           readinessProbe:
-            httpGet: { path: /realms/example-corp, port: http }
+            httpGet: { path: /realms/example-corp, port: https, scheme: HTTPS }
             periodSeconds: 5
             timeoutSeconds: 2
           resources:
             {{- toYaml .Values.keycloak.resources | nindent 12 }}
           volumeMounts:
+            - { name: tls, mountPath: /etc/keycloak/tls, readOnly: true }
             - name: realm
               mountPath: /opt/keycloak/data/import/example-corp-realm.json
               subPath: example-corp-realm.json
               readOnly: true
       volumes:
+        - name: tls
+          secret: {secretName: {{ $name }}-tls}
         - name: realm
           configMap:
             name: {{ $name }}-realm
