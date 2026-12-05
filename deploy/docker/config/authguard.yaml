@@ -70,7 +70,7 @@ authn:
     privateKeyFile: ""
 
 authz:
-  api: { enabled: true, host: 0.0.0.0, port: 9090, token: "" }
+  api: { enabled: true, host: 0.0.0.0, port: 9090, endpoint: "https://authz:9090", token: "" }
   identity:
     token_header: authorization
     principal_id_claim: principal_id

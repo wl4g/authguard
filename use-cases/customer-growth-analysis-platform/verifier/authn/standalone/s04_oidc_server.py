@@ -118,11 +118,17 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
     def uuid_storage(self):
         headers = {"Authorization": "Bearer " + self.admin_token}
 
+        console_config = yaml.safe_load(self.config_path.read_text())
+        console_config["authz"]["api"].update(
+            endpoint=f"https://localhost:{self.pdp_port}", port=self.free_port()
+        )
+        console_path = self.config_path.with_name("console.yaml")
+        console_path.write_text(yaml.safe_dump(console_config))
         output = self.command(
             (
                 self.root / "target/debug/authguard",
                 "--config",
-                self.config_path,
+                console_path,
                 "console",
                 "policy",
                 "get",

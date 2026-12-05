@@ -176,6 +176,8 @@ authz:
   # Product API consumed by the Dashboard and explicit API clients. It is
   # isolated from the process-level mgmt listener below.
   api:
+    # HTTPS origin for the console; empty derives the local listener address.
+    endpoint: ""
     enabled: true
     host: 0.0.0.0
     port: 9090

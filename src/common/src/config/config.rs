@@ -625,6 +625,8 @@ pub struct AuthzProperties {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AuthzApiProperties {
+    /// Client-facing HTTPS origin; empty derives the local listener address.
+    pub endpoint: String,
     pub enabled: bool,
     pub host: IpAddr,
     pub port: u16,
@@ -890,7 +892,13 @@ impl Default for ManagementProperties {
 
 impl Default for AuthzApiProperties {
     fn default() -> Self {
-        Self { enabled: true, host: IpAddr::from([0, 0, 0, 0]), port: 9090, token: String::new() }
+        Self {
+            endpoint: String::new(),
+            enabled: true,
+            host: IpAddr::from([0, 0, 0, 0]),
+            port: 9090,
+            token: String::new(),
+        }
     }
 }
 

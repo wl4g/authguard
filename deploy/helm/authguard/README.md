@@ -247,6 +247,10 @@ ConfigMap) and verifies the corresponding `<service>.<namespace>.svc` DNS SAN. A
 HTTP, gRPC and private management listeners share its identity. Health and metrics also use
 HTTPS, stay on their separate internal ports, and are never exposed as business routes.
 Opaque scope clients use `AUTHGUARD_GRPC_TLS=true` and `AUTHGUARD_GRPC_TLS_CA_FILE`.
+The administrative console reads `authz.api.endpoint` from YAML. Helm fills the HTTPS Service
+DNS origin so hostname verification matches its certificate; trust comes from the configured
+server certificate chain. Outside Helm, an empty endpoint derives the local listener address,
+which requires a certificate covering that IP.
 
 `certmanager.enabled` controls the optional, pinned upstream controller dependency and defaults
 to `false`. Reuse the platform controller when available. For a new cluster, install the vendored

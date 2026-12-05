@@ -11,6 +11,9 @@ Protected workloads resolve x-authguard-scope-token with:
   AUTHGUARD_GRPC_TLS=true
   AUTHGUARD_GRPC_TLS_CA_FILE=<mounted backend CA PEM file>
 
+The console reads authz.api.endpoint from YAML, configured with the Service DNS name:
+  authguard --config /etc/authguard/authguard.yaml console status
+
 AuthGuard product APIs are available on Service port {{ .Values.authguard.authz.service.apiPort }}.
 Process management endpoints (health, metrics, and profiling) are internal on
 Service port {{ .Values.authguard.mgmt.port }} and are never routed by the Dashboard HTTPRoute.

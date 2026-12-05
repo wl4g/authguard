@@ -158,7 +158,11 @@ impl ConsoleOptions {
         } else {
             api.host
         };
-        let endpoint = format!("https://{}", std::net::SocketAddr::new(host, api.port));
+        let endpoint = if api.endpoint.is_empty() {
+            format!("https://{}", std::net::SocketAddr::new(host, api.port))
+        } else {
+            api.endpoint.clone()
+        };
         let mut client = ConsoleClient::new(&endpoint, api.token.clone())?;
         let mut http = reqwest::Client::builder();
         let chain = std::fs::read(&config.server.tls.certificate_file)
@@ -178,7 +182,16 @@ impl ConsoleOptions {
 impl ConsoleClient {
     fn new(endpoint: &str, token: String) -> anyhow::Result<Self> {
         let endpoint = endpoint.trim_end_matches('/').to_string();
-        reqwest::Url::parse(&endpoint).context("parse AuthZ API endpoint")?;
+        let url = reqwest::Url::parse(&endpoint).context("parse AuthZ API endpoint")?;
+        if url.scheme() != "https"
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || url.path() != "/"
+        {
+            bail!("AuthZ API endpoint must be an HTTPS origin without credentials");
+        }
         Ok(Self { endpoint, token, http: reqwest::Client::new() })
     }
 
