@@ -168,10 +168,10 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
                 "execute all five business jobs using their own SDK-managed SA token",
                 lambda: self.verify_business_jobs(port),
             )
-            self.step(
-                "reject invalid, expired, wrong-audience/scope, ungranted and USER tokens before business arrival",
-                lambda: self.verify_denials(port),
-            )
+        self.step(
+            "reject invalid, expired, wrong-audience/scope, ungranted and USER tokens before business arrival",
+            self.verify_denials,
+        )
         self.details.append(
             "Four independent language SDKs and Java JDBC/JPA used separate workload keys over verified HTTPS. Envoy JWT validation and PDP API permissions protect notification without translating API grants into SQL."
         )
@@ -300,9 +300,11 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
         # Two calls per service exercise the same long-lived SDK cache, rather than creating a client per job.
         self.context.state["workload_deliveries"] = delivered
 
-    def verify_denials(self, port):
+    def verify_denials(self):
         identity = self.workload_credentials()["go-sqlx"]
-        status, response, _ = self.token(port, identity, scope="")
+        gateway = self._envoy_proxy_service()
+        with self._forward_service(gateway, 8082) as port:
+            status, response, _ = self.token(port, identity, scope="")
         assert status == 200 and "scope" not in self._jwt_claims(
             response["access_token"]
         )
@@ -326,14 +328,15 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
         before = self.deliveries()
         for label, token, expected in attempts:
             headers = {"Authorization": "Bearer " + token} if token else {}
-            status, _ = self._http(
-                port,
-                self.notification_host,
-                self.notification_path,
-                method="POST",
-                headers=headers,
-                json_body={"jobRunId": "must-not-arrive", "growthRate": 0.25},
-            )
+            with self._forward_service(gateway, 8082) as port:
+                status, _ = self._http(
+                    port,
+                    self.notification_host,
+                    self.notification_path,
+                    method="POST",
+                    headers=headers,
+                    json_body={"jobRunId": "must-not-arrive", "growthRate": 0.25},
+                )
             self._expect_status(label + " notification denial", status, expected)
         principal_id = identity["principalId"]
         with self._forward_service(
@@ -349,18 +352,20 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
                 self._expect_status(
                     "disable SA through the real management API", status, 200
                 )
-                assert self.token(port, identity)[0] == 400
-                status, _ = self._http(
-                    port,
-                    self.notification_host,
-                    self.notification_path,
-                    method="POST",
-                    headers={"Authorization": "Bearer " + valid},
-                    json_body={
-                        "jobRunId": "disabled-must-not-arrive",
-                        "growthRate": 0.25,
-                    },
-                )
+                with self._forward_service(gateway, 8082) as port:
+                    assert self.token(port, identity)[0] == 400
+                with self._forward_service(gateway, 8082) as port:
+                    status, _ = self._http(
+                        port,
+                        self.notification_host,
+                        self.notification_path,
+                        method="POST",
+                        headers={"Authorization": "Bearer " + valid},
+                        json_body={
+                            "jobRunId": "disabled-must-not-arrive",
+                            "growthRate": 0.25,
+                        },
+                    )
                 self._expect_status("already-issued token of disabled SA", status, 403)
             finally:
                 status, _ = self._api_http(
@@ -370,7 +375,8 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
                     json_body={"status": "ACTIVE"},
                 )
                 self._expect_status("restore SA after revocation probe", status, 200)
-        assert self.token(port, identity)[0] == 200
+        with self._forward_service(gateway, 8082) as port:
+            assert self.token(port, identity)[0] == 200
         assert (
             self.postgres_scalar(
                 f"SELECT count(*) FROM iam_credential WHERE principal_id='{principal_id}';"
@@ -384,4 +390,5 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
         self.details.append(
             "All token/permission denials and live SA disablement left both business arrivals and delivery ledger unchanged."
         )
-        self.verify_api_permission(port)
+        with self._forward_service(gateway, 8082) as port:
+            self.verify_api_permission(port)
