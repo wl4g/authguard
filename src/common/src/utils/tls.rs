@@ -28,22 +28,16 @@ impl TlsServer {
         config: &TlsProperties,
         shutdown: impl Future<Output = ()> + Send,
     ) -> anyhow::Result<()> {
-        let certificate = super::key_material::material_bytes(
-            &config.certificate_base64,
-            &config.certificate_file,
-        )?
-        .context("HTTPS certificate is required")?;
-        let key = super::key_material::material_bytes(
-            &config.private_key_base64,
-            &config.private_key_file,
-        )?
-        .context("HTTPS private key is required")?;
+        let certificate = super::key_material::material_bytes(&config.certificate_base64)?
+            .context("HTTPS certificate is required")?;
+        let key = super::key_material::material_bytes(&config.private_key_base64)?
+            .context("HTTPS private key is required")?;
         let identity =
             RustlsConfig::from_pem(certificate, key).await.context("load HTTPS server identity")?;
         let handle = Handle::new();
         let server = axum_server::from_tcp_rustls(listener.into_std()?, identity)?
             .handle(handle.clone())
-            .serve(router.into_make_service());
+            .serve(router.into_make_service_with_connect_info::<std::net::SocketAddr>());
         tokio::pin!(server);
         tokio::select! {
             result = &mut server => result.context("serve HTTPS"),
@@ -59,16 +53,10 @@ impl TlsServer {
     /// # Errors
     /// Returns an error when the certificate chain or private key cannot be read.
     pub fn grpc(config: &TlsProperties) -> anyhow::Result<ServerTlsConfig> {
-        let certificate = super::key_material::material_bytes(
-            &config.certificate_base64,
-            &config.certificate_file,
-        )?
-        .context("gRPC certificate is required")?;
-        let key = super::key_material::material_bytes(
-            &config.private_key_base64,
-            &config.private_key_file,
-        )?
-        .context("gRPC private key is required")?;
+        let certificate = super::key_material::material_bytes(&config.certificate_base64)?
+            .context("gRPC certificate is required")?;
+        let key = super::key_material::material_bytes(&config.private_key_base64)?
+            .context("gRPC private key is required")?;
         Ok(ServerTlsConfig::new().identity(Identity::from_pem(certificate, key)))
     }
 }
@@ -81,6 +69,9 @@ pub fn client_trust(
     mut builder: reqwest::ClientBuilder,
     tls: Option<&crate::config::ClientTlsProperties>,
 ) -> anyhow::Result<reqwest::ClientBuilder> {
+    if let Some(tls) = tls {
+        builder = builder.https_only(tls.enabled);
+    }
     if let Some(bytes) =
         tls.map(crate::config::ClientTlsProperties::cert_bytes).transpose()?.flatten()
     {

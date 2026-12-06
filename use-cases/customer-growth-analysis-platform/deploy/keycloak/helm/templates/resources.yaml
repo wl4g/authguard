@@ -76,6 +76,7 @@ spec:
             - start
             - --db=dev-file
             - --cache=local
+            - --features=scim-api
             - --import-realm
             - --health-enabled=true
             - --http-enabled=false
@@ -91,9 +92,10 @@ spec:
             - { name: KC_BOOTSTRAP_ADMIN_PASSWORD, valueFrom: { secretKeyRef: { name: {{ $keycloakSecretName }}, key: bootstrap-admin-password } } }
             - { name: KC_HTTP_ENABLED, value: "false" }
             - { name: KC_HOSTNAME, value: {{ $issuer | quote }} }
+            - { name: E2E_AUTHGUARD_SCIM_AUDIENCE, value: {{ printf "%s/realms/example-corp/scim/v2" $issuer | quote }} }
             - { name: KC_HOSTNAME_STRICT, value: "false" }
             - { name: KC_TRUSTSTORE_PATHS, value: /etc/keycloak/tls/ca.crt }
-            - { name: E2E_AUTHGUARD_PRINCIPAL_DISCOVERY_CLIENT_SECRET, valueFrom: { secretKeyRef: { name: {{ $principalSecretName }}, key: AG_AUTHN_OIDC_CLIENT_SECRET } } }
+            - { name: E2E_AUTHGUARD_PRINCIPAL_DISCOVERY_CLIENT_SECRET, value: {{ .Values.keycloak.authnClientSecret | quote }} }
             - { name: E2E_AUTHGUARD_DISCOVERY_JWKS, value: {{ .Values.keycloak.discoveryJwtJwks | replace "\"" "\\\"" | quote }} }
             - { name: E2E_AUTHGUARD_WORKLOAD_CLIENT_SECRET, value: {{ .Values.keycloak.workloadClientSecret | quote }} }
             # Keycloak substitutes the placeholder into the raw realm JSON, so
@@ -157,6 +159,7 @@ metadata:
   labels:
     {{- include "customer-growth-e2e.labels" . | nindent 4 }}
 data:
+  resign-jwt-public-key-base64: {{ required "keycloak.resignJwtPublicKey is required" .Values.keycloak.resignJwtPublicKey | b64enc | quote }}
   resign-jwt-public-key.pem: |
 {{ required "keycloak.resignJwtPublicKey must contain the fixed resign JWT public key" .Values.keycloak.resignJwtPublicKey | indent 4 }}
 {{- end }}

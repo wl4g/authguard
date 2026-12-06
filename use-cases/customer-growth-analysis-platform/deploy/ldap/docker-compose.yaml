@@ -1,11 +1,32 @@
 services:
   ldap:
     image: ${AUTHGUARD_E2E_LDAP_IMAGE:?use util/images.py}
+    environment:
+      LDAP_INIT_ORG_DN: ${AUTHGUARD_E2E_LDAP_BASE_DN:?use runner.py}
+      LDAP_INIT_ORG_NAME: AuthGuard E2E
+      LDAP_INIT_ROOT_USER_DN: ${AUTHGUARD_E2E_LDAP_ADMIN_DN:?use runner.py}
+      LDAP_INIT_ROOT_USER_PW: ${AUTHGUARD_E2E_LDAP_ADMIN_PASSWORD:?use runner.py}
+      LDAP_BIND_PASSWORD_HASH: ${AUTHGUARD_E2E_LDAP_BIND_PASSWORD_HASH:?use runner.py}
+      LDAP_USER_PASSWORD_HASH: ${AUTHGUARD_E2E_LDAP_USER_PASSWORD_HASH:?use runner.py}
+      LDAP_INIT_RFC2307BIS_SCHEMA: '1'
+      LDAP_INIT_ALLOW_ANONYMOUS_ROOT_DSE: 'false'
+      LDAP_TLS_ENABLED: 'true'
+      LDAP_LDAPS_ENABLED: 'true'
+      LDAP_TLS_CERT_FILE: /run/secrets/ldap/tls.crt
+      LDAP_TLS_KEY_FILE: /run/secrets/ldap/tls.key
+      LDAP_TLS_CA_FILE: /run/secrets/ldap/ca.crt
+      LDAP_TLS_VERIFY_CLIENT: never
+      LDAP_BACKUP_TIME: ''
     volumes:
-    - ${AUTHGUARD_E2E_RUNTIME_DIR}/tls/ldap:/etc/glauth/tls:ro
-    - ${AUTHGUARD_E2E_RUNTIME_DIR}/ldap-config.cfg:/app/config/config.cfg:ro
+    - ${AUTHGUARD_E2E_RUNTIME_DIR}/tls/ldap:/run/secrets/ldap:ro
+    - ${AUTHGUARD_E2E_RUNTIME_DIR}/ldap/tree.ldif:/opt/ldifs/init_org_tree.ldif:ro
+    - ${AUTHGUARD_E2E_RUNTIME_DIR}/ldap/entries.ldif:/opt/ldifs/init_org_entries.ldif:ro
+    - ${AUTHGUARD_E2E_RUNTIME_DIR}/ldap/security.ldif:/opt/ldifs/custom-schema/10-security.ldif:ro
+    - ldap-data:/var/lib/ldap
+    - ldap-config:/etc/ldap/slapd.d
     ports:
-    - 127.0.0.1::389
-    tmpfs:
-    - /tmp
+    - 127.0.0.1::636
     platform: ${AUTHGUARD_E2E_PLATFORM:-linux/amd64}
+volumes:
+  ldap-data: {}
+  ldap-config: {}

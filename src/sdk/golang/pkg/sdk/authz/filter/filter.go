@@ -21,7 +21,8 @@ func (f HeaderFunc) Header(name string) string {
 }
 
 type AccessFilter struct {
-	resolvers []access.IAccessContextResolver
+	GatewayVerifier *GatewayTokenVerifier
+	resolvers       []access.IAccessContextResolver
 }
 
 func NewAccessFilter(resolvers ...access.IAccessContextResolver) AccessFilter {
@@ -44,6 +45,14 @@ func (f AccessFilter) Enter(
 	ctx = access.WithoutGrantSet(ctx)
 	directContextPresent := request.Header(util.AccessContextHeader) != ""
 	scopeTokenPresent := request.Header(util.ScopeTokenHeader) != ""
+	var principal string
+	if f.GatewayVerifier != nil && (directContextPresent || scopeTokenPresent) {
+		var err error
+		principal, err = f.GatewayVerifier.Verify(request.Header("authorization"))
+		if err != nil {
+			return ctx, false, err
+		}
+	}
 	requestID := util.SafeLogString(request.Header(util.RequestIDHeader))
 	util.LogDebug(ctx, "authguard.access_filter.started",
 		"request_id", requestID,
@@ -64,6 +73,10 @@ func (f AccessFilter) Enter(
 			return ctx, false, err
 		}
 		if requestAccess != nil {
+			if principal != "" && principal != requestAccess.PrincipalID {
+				return ctx, false, errors.New("gateway token and scope principal differ")
+			}
+
 			util.LogDebug(ctx, "authguard.access_filter.authenticated",
 				"request_id", requestID, "resolver_mode", resolverMode(resolver),
 				"principal_id", util.SafeLogString(requestAccess.PrincipalID),

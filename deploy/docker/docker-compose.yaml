@@ -29,14 +29,15 @@ services:
     - --config
     - /etc/authguard/authguard.yaml
     - authn
-    env_file:
-    - ${AUTHGUARD_AUTHN_ENV_FILE:-./authn.env}
+    entrypoint: [/bin/sh, /etc/authguard-entrypoint.sh]
     environment:
-      SSL_CERT_FILE: /etc/authguard/tls/ca.crt
+      SSL_CERT_FILE: /tmp/authguard-ca.crt
+      AG_RUNTIME_CONFIG_ENV_FILE: /run/secret/authguard/authn.env
       AUTHGUARD__MGMT__OTEL__ENABLED: ${AUTHGUARD_OTEL_ENABLED:-true}
       AUTHGUARD__MGMT__OTEL__ENDPOINT: ${AUTHGUARD_OTEL_ENDPOINT:-https://jaeger:4317}
     volumes:
-    - ${AUTHGUARD_TLS_DIR:?set AUTHGUARD_TLS_DIR}/authn:/etc/authguard/tls:ro
+    - ${AUTHGUARD_AUTHN_ENV_FILE:-./authn.env}:/run/secret/authguard/authn.env:ro
+    - ./config/authguard-entrypoint.sh:/etc/authguard-entrypoint.sh:ro
     - ${AUTHGUARD_CONFIG_FILE:-./config/authguard.yaml}:/etc/authguard/authguard.yaml:ro
     depends_on:
       redis:
@@ -54,14 +55,15 @@ services:
     - --config
     - /etc/authguard/authguard.yaml
     - authz
-    env_file:
-    - ${AUTHGUARD_AUTHZ_ENV_FILE:-./authz.env}
+    entrypoint: [/bin/sh, /etc/authguard-entrypoint.sh]
     environment:
-      SSL_CERT_FILE: /etc/authguard/tls/ca.crt
+      SSL_CERT_FILE: /tmp/authguard-ca.crt
+      AG_RUNTIME_CONFIG_ENV_FILE: /run/secret/authguard/authz.env
       AUTHGUARD__MGMT__OTEL__ENABLED: ${AUTHGUARD_OTEL_ENABLED:-true}
       AUTHGUARD__MGMT__OTEL__ENDPOINT: ${AUTHGUARD_OTEL_ENDPOINT:-https://jaeger:4317}
     volumes:
-    - ${AUTHGUARD_TLS_DIR:?set AUTHGUARD_TLS_DIR}/authz:/etc/authguard/tls:ro
+    - ${AUTHGUARD_AUTHZ_ENV_FILE:-./authz.env}:/run/secret/authguard/authz.env:ro
+    - ./config/authguard-entrypoint.sh:/etc/authguard-entrypoint.sh:ro
     - ${AUTHGUARD_CONFIG_FILE:-./config/authguard.yaml}:/etc/authguard/authguard.yaml:ro
     depends_on:
       redis:

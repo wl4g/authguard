@@ -2,7 +2,8 @@ use std::sync::Mutex;
 
 use super::*;
 use crate::config::{
-    DiscoveryAuthProperties, KeycloakPrincipalDiscoveryProperties, PrivateKeyJwtProperties,
+    DiscoveryAuthProperties, DiscoveryAuthType, KeycloakPrincipalDiscoveryProperties,
+    PrivateKeyJwtProperties,
 };
 
 impl AppConfigProperties {
@@ -176,10 +177,15 @@ fn arbitrary_nested_environment_values_override_yaml() {
     std::fs::write(
         &file,
         r"
+server:
+  tls:
+    certificate_base64: ''
+    private_key_base64: ''
 authn:
   canonical:
     token:
       audience: yaml-audience
+      private_key_base64: ''
     challenge_ttl: 1m
 storage:
   provider: SQLite
@@ -216,9 +222,9 @@ authn:
   canonical:
     token:
       private_key_base64: ${AUTHN_ONLY_KEY}
-authz:
-  api:
-    token: resolved-authz-secret
+server:
+  authz:
+    api_key: resolved-authz-secret
 ",
     )
     .unwrap();
@@ -234,9 +240,9 @@ authn:
   federation:
     oauth2:
       providers: {}
-authz:
-  api:
-    token: ${AUTHZ_ONLY_SECRET}
+server:
+  authz:
+    api_key: ${AUTHZ_ONLY_SECRET}
 storage: {}
 logging: {}
 mgmt: {}
@@ -244,7 +250,10 @@ mgmt: {}
     )
     .unwrap();
     expand_authn_owned_env_refs(&mut authentication_view, &HashMap::new()).unwrap();
-    assert_eq!(authentication_view["authz"]["api"]["token"].as_str(), Some("${AUTHZ_ONLY_SECRET}"));
+    assert_eq!(
+        authentication_view["server"]["authz"]["api_key"].as_str(),
+        Some("${AUTHZ_ONLY_SECRET}")
+    );
 }
 
 #[test]
@@ -255,36 +264,36 @@ canonical:
   account_linking:
     strategy: explicit
     authoritative_providers:
-    - corporate-dsp
+    - oidc
     allow_link:
-      corporate-dsp:
-      - github
-      - wechat
+      oidc:
+      - oauth2:github
+      - oauth2:wechat
 federation:
+  oidc:
+    enabled: true
+    metadata_url: https://sso.example.com/realms/corporate/.well-known/openid-configuration
+    client_id: authguard
+    client_secret: test-only-secret
+    callback_url: https://app.example.com/auth/federation/oidc/oidc/callback
+    scopes:
+    - openid
+    - profile
+    - email
+    userinfo: true
+    token_introspection:
+      enabled: true
+      endpoint: https://sso.example.com/realms/corporate/protocol/openid-connect/token/introspect
+      accepted_audiences:
+      - customer-growth-analysis-platform
+    identity:
+      subject: $.sub
+      username: $.preferred_username
+      email: $.email
   oauth2:
+    enabled: true
     providers:
-      corporate-oidc:
-        type: oidc
-        issuer: https://sso.example.com/realms/corporate
-        client_id: authguard
-        client_secret: test-only-secret
-        callback_url: https://app.example.com/auth/federation/oidc/corporate-oidc/callback
-        scopes:
-        - openid
-        - profile
-        - email
-        userinfo: true
-        token_introspection:
-          endpoint: https://sso.example.com/realms/corporate/protocol/openid-connect/token/introspect
-          accepted_audiences:
-          - customer-growth-analysis-platform
-        identity:
-          subject: $.sub
-          username: $.preferred_username
-          email: $.email
       github:
-        type: oauth2
-        issuer: https://github.com
         authorization:
           endpoint: https://github.com/login/oauth/authorize
           scopes:
@@ -302,17 +311,19 @@ federation:
     )
     .expect("provider configuration");
 
-    let ProviderProperties::Oidc(oidc) = &config.federation.oauth2.providers["corporate-oidc"]
-    else {
-        panic!("corporate-oidc must decode as OIDC");
-    };
     assert_eq!(
-        oidc.token_introspection.as_ref().expect("introspection").accepted_audiences,
+        config
+            .federation
+            .oidc
+            .token_introspection
+            .as_ref()
+            .expect("introspection")
+            .accepted_audiences,
         ["customer-growth-analysis-platform"]
     );
-    assert!(matches!(config.federation.oauth2.providers["github"], ProviderProperties::OAuth2(_)));
+    assert_eq!(config.federation.oauth2.providers["github"].identity.subject, "$.id");
     assert_eq!(config.canonical.account_linking.strategy, LinkingStrategy::Explicit);
-    assert!(config.canonical.account_linking.allow_link["corporate-dsp"].contains("github"));
+    assert!(config.canonical.account_linking.allow_link["oidc"].contains("oauth2:github"));
 }
 
 #[test]
@@ -323,7 +334,6 @@ federation:
   oauth2:
     providers:
       github:
-        type: oauth2
         role: secondary
 ",
     )
@@ -349,6 +359,8 @@ fn password_only_standalone_does_not_require_redis_but_totp_does() {
     authn.standalone.password.enabled = true;
     let cache = CacheProperties::default();
 
+    authn.standalone.password.registration.public.enabled = false;
+    authn.standalone.password.registration.invitation.enabled = false;
     validate_authn(&authn, &cache).expect("password-only standalone AuthN");
 
     authn.standalone.password.totp.enabled = true;
@@ -403,8 +415,8 @@ standalone:
 
 #[test]
 fn hosted_login_applications_require_exact_https_origins() {
-    let mut authn = AuthnProperties::default();
-    authn.canonical.applications.insert(
+    let mut authn = AppConfigProperties::default();
+    authn.applications.insert(
         "example-app".to_string(),
         ApplicationProperties {
             hosts: BTreeSet::from(["app.example.com".to_string()]),
@@ -417,18 +429,16 @@ fn hosted_login_applications_require_exact_https_origins() {
             return_uris: vec!["https://app.example.com/**".to_string()],
         },
     );
-    validate_authn(&authn, &CacheProperties::default()).expect("valid hosted application");
+    validate_applications(&authn.applications).expect("valid hosted application");
 
     let mut fallback = authn.clone();
-    let fallback_application =
-        fallback.canonical.applications.get_mut("example-app").expect("application");
+    let fallback_application = fallback.applications.get_mut("example-app").expect("application");
     fallback_application.logo.clear();
     fallback_application.theme = None;
-    validate_authn(&fallback, &CacheProperties::default())
+    validate_applications(&fallback.applications)
         .expect("text branding with the built-in visual fallback");
 
     authn
-        .canonical
         .applications
         .get_mut("example-app")
         .expect("application")
@@ -436,9 +446,8 @@ fn hosted_login_applications_require_exact_https_origins() {
         .as_mut()
         .expect("theme")
         .stylesheet = "https://cdn.example.com/theme.css".to_string();
-    assert!(validate_authn(&authn, &CacheProperties::default()).is_err());
+    assert!(validate_applications(&authn.applications).is_err());
     authn
-        .canonical
         .applications
         .get_mut("example-app")
         .expect("application")
@@ -446,9 +455,9 @@ fn hosted_login_applications_require_exact_https_origins() {
         .as_mut()
         .expect("theme")
         .stylesheet = "/auth/assets/themes/custom/example-app.css".to_string();
-    authn.canonical.applications.get_mut("example-app").expect("application").return_uris =
+    authn.applications.get_mut("example-app").expect("application").return_uris =
         vec!["http://app.example.com/**".to_string()];
-    assert!(validate_authn(&authn, &CacheProperties::default()).is_err());
+    assert!(validate_applications(&authn.applications).is_err());
 }
 
 #[test]
@@ -460,11 +469,52 @@ fn hosted_login_host_must_belong_to_one_application() {
         theme: None,
         return_uris: vec!["https://app.example.com/**".to_string()],
     };
-    let mut authn = AuthnProperties::default();
-    authn.canonical.applications.insert("first-app".to_string(), application.clone());
-    authn.canonical.applications.insert("second-app".to_string(), application);
+    let mut authn = AppConfigProperties::default();
+    authn.applications.insert("first-app".to_string(), application.clone());
+    authn.applications.insert("second-app".to_string(), application);
 
-    assert!(validate_authn(&authn, &CacheProperties::default()).is_err());
+    assert!(validate_applications(&authn.applications).is_err());
+}
+
+#[test]
+fn shared_application_registry_reuses_yaml_branding_and_normalizes_authorities() {
+    let directory = std::env::temp_dir().join(format!("authguard-apps-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("authguard.yaml");
+    std::fs::write(
+        &path,
+        r"
+applications:
+  business-a:
+    hosts: [a.example.com]
+    display_name: &name Example Business
+    theme: &theme
+      id: shared
+      stylesheet: /auth/assets/themes/shared.css
+    return_uris: [https://a.example.com/**]
+  business-b:
+    hosts: [b.example.com]
+    display_name: *name
+    theme: *theme
+    return_uris: [https://b.example.com/**]
+",
+    )
+    .unwrap();
+    let config = AppConfigProperties::from_file(&path).unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
+    assert_eq!(config.applications["business-a"].theme, config.applications["business-b"].theme);
+    assert_eq!(
+        ApplicationProperties::request_host("A.example.com:8443").as_deref(),
+        Some("a.example.com")
+    );
+    for host in [
+        "a.example.com@evil.example",
+        "a.example.com/path",
+        "a.example.com?query",
+        "a.example.com#fragment",
+    ] {
+        assert!(ApplicationProperties::request_host(host).is_none());
+    }
 }
 
 #[test]
@@ -534,15 +584,14 @@ fn validates_discovery_credentials_and_rejects_ambiguous_modes() {
         ..Default::default()
     };
     config.validate().expect("API-key discovery is valid");
-    config.authz.principal_discovery.keycloak.auth.private_key_jwt =
-        Some(PrivateKeyJwtProperties {
-            client_id: "discovery".into(),
-            key_id: "primary".into(),
-            private_key_file: "/run/secrets/private.pem".into(),
-            ..Default::default()
-        });
-    assert!(config.validate().is_err(), "two authentication modes are ambiguous");
-    config.authz.principal_discovery.keycloak.auth.api_key.clear();
+    config.authz.principal_discovery.keycloak.auth.private_key_jwt = PrivateKeyJwtProperties {
+        client_id: "discovery".into(),
+        key_id: "primary".into(),
+        private_key_base64: "cHJpdmF0ZQ==".into(),
+        ..Default::default()
+    };
+    config.validate().expect("unselected JWT credentials do not change API-key mode");
+    config.authz.principal_discovery.keycloak.auth.auth_type = DiscoveryAuthType::PrivateKeyJwt;
     config.validate().expect("private key credentials derive the Keycloak token endpoint");
 }
 
@@ -581,7 +630,8 @@ fn validates_resign_configuration() {
 #[test]
 fn projected_env_file_supports_structural_overrides_with_process_priority() {
     let _guard = ENV_LOCK.lock().unwrap();
-    let _cleanup = EnvCleanup(vec!["AUTHGUARD__SERVER__AUTHZ__API_KEY"]);
+    let _cleanup =
+        EnvCleanup(vec!["AUTHGUARD__SERVER__AUTHZ__API_KEY", "AG_RUNTIME_CONFIG_ENV_FILE"]);
     let directory =
         std::env::temp_dir().join(format!("authguard-secret-config-{}", uuid::Uuid::now_v7()));
     std::fs::create_dir_all(&directory).unwrap();
@@ -592,14 +642,8 @@ fn projected_env_file_supports_structural_overrides_with_process_priority() {
     )
     .unwrap();
     let yaml = directory.join("authguard.yaml");
-    std::fs::write(
-        &yaml,
-        format!(
-            "secrets:\n  env_file: {}\nserver:\n  authz:\n    api_key: '${{AG_AUTHZ_API_KEY}}'\n",
-            env.display()
-        ),
-    )
-    .unwrap();
+    std::env::set_var("AG_RUNTIME_CONFIG_ENV_FILE", &env);
+    std::fs::write(&yaml, "server:\n  tls:\n    certificate_base64: ''\n    private_key_base64: ''\n  authz:\n    api_key: '${AG_AUTHZ_API_KEY}'\nauthz:\n  scope_delivery:\n    direct_context_hmac_key: ''\n").unwrap();
     assert_eq!(
         AppConfigProperties::load(&yaml).unwrap().server.authz.api_key,
         "structural-file-key"
@@ -620,4 +664,90 @@ fn rejects_removed_authn_flat_keys_and_raw_signing_key_sources() {
     ] {
         assert!(serde_yaml::from_str::<AuthnProperties>(yaml).is_err());
     }
+}
+
+#[test]
+fn selects_only_explicit_discovery_authentication_credentials() {
+    for (mode, active, inactive) in [
+        ("api_key", "api_key", "private_key_jwt"),
+        ("private_key_jwt", "private_key_jwt", "api_key"),
+    ] {
+        let mut value: serde_yaml::Value = serde_yaml::from_str(&format!(
+            "type: {mode}\napi_key: '${{AG_AUTHZ_TEST_API_KEY}}'\nprivate_key_jwt:\n  client_id: '${{AG_AUTHZ_TEST_CLIENT_ID}}'\n  key_id: primary\n  private_key_base64: '${{AG_AUTHZ_TEST_PRIVATE_KEY_BASE64}}'\n"
+        )).unwrap();
+        let entries = if mode == "api_key" {
+            HashMap::from([("AG_AUTHZ_TEST_API_KEY".into(), "bearer".into())])
+        } else {
+            HashMap::from([
+                ("AG_AUTHZ_TEST_CLIENT_ID".into(), "directory".into()),
+                ("AG_AUTHZ_TEST_PRIVATE_KEY_BASE64".into(), "test-key".into()),
+            ])
+        };
+        expand_yaml_env_refs(&mut value, &entries).unwrap();
+        assert!(value.get(active).is_some());
+        assert!(value.get(inactive).is_some());
+        assert!(!serde_yaml::to_string(value.get(active).unwrap()).unwrap().contains("${"));
+    }
+    let mut disabled: serde_yaml::Value = serde_yaml::from_str(
+        "enabled: false\nauth:\n  type: api_key\n  api_key: '${AG_AUTHZ_TEST_UNUSED}'\n",
+    )
+    .unwrap();
+    expand_yaml_env_refs(&mut disabled, &HashMap::new()).unwrap();
+}
+
+#[test]
+fn singleton_protocols_reject_removed_configuration_identifiers() {
+    for text in [
+        "authn:\n  federation:\n    ldap: {provider_id: custom}",
+        "authn:\n  federation:\n    oidc: {provider_id: custom}",
+        "authn:\n  federation:\n    saml: {provider_id: custom}",
+        "authz:\n  principal_discovery:\n    ldap: {discovery_id: custom}",
+        "authz:\n  principal_discovery:\n    keycloak: {discovery_id: custom}",
+        "authz:\n  principal_discovery:\n    scim: {discovery_id: custom}",
+        "authz:\n  principal_discovery:\n    custom: {discovery_id: custom}",
+        "secrets: {env_file: /tmp/removed}",
+    ] {
+        assert!(serde_yaml::from_str::<AppConfigProperties>(text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn commented_reference_preserves_opt_in_provider_defaults() {
+    let config = AppConfigProperties::from_default_yaml().unwrap();
+    config.validate().unwrap();
+    validate_authn(&config.authn, &config.cache).unwrap();
+    assert!(config.applications.is_empty());
+    assert!(config.authn.provider_configs().is_empty());
+    assert!(!config.authn.federation.oauth2.enabled);
+    assert!(!config.authn.federation.ldap.enabled);
+    assert!(!config.authn.federation.oidc.enabled);
+    assert!(!config.authn.federation.saml2.enabled);
+    assert!(config.authn.standalone.oidc.clients.is_empty());
+}
+
+#[test]
+fn reference_examples_do_not_register_clients_or_providers_in_deployed_configs() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let directory =
+        std::env::temp_dir().join(format!("authguard-reference-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("authguard.yaml");
+    std::fs::write(
+        &path,
+        "server:\n  tls:\n    certificate_base64: ''\n    private_key_base64: ''\nauthn:\n  canonical:\n    token:\n      private_key_base64: ''\n",
+    )
+    .unwrap();
+    let config = AppConfigProperties::load_for_authn(&path).unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
+    assert!(config.applications.is_empty());
+    assert!(config.authn.standalone.oidc.clients.is_empty());
+    assert!(config.authn.federation.oauth2.providers.is_empty());
+    assert!(config.authn.standalone.wallet.chains.eip155.is_empty());
+}
+
+#[test]
+fn docker_configuration_uses_the_current_runtime_schema() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/docker/config/authguard.yaml");
+    AppConfigProperties::from_file(path).expect("Docker runtime configuration");
 }

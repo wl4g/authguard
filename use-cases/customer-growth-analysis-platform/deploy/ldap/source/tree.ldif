@@ -1,0 +1,18 @@
+dn: ${LDAP_INIT_ORG_DN}
+objectClass: top
+objectClass: dcObject
+objectClass: organization
+o: MyCoporate
+dc: Prod
+
+dn: OU=People,${LDAP_INIT_ORG_DN}
+objectClass: organizationalUnit
+ou: People
+
+dn: OU=Service-Account,${LDAP_INIT_ORG_DN}
+objectClass: organizationalUnit
+ou: Service-Account
+
+dn: OU=Groups,${LDAP_INIT_ORG_DN}
+objectClass: organizationalUnit
+ou: Groups

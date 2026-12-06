@@ -42,6 +42,8 @@ spec:
           env:
             - { name: TLS_CERTIFICATE_FILE, value: /etc/authguard/tls/tls.crt }
             - { name: TLS_PRIVATE_KEY_FILE, value: /etc/authguard/tls/tls.key }
+            - name: AUTHGUARD__SDK__AUTHZ__TOKEN_PUBLIC_KEY_BASE64
+              valueFrom: { configMapKeyRef: { name: keycloak-resign-public-key, key: resign-jwt-public-key-base64 } }
             - name: AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY
               valueFrom: { secretKeyRef: { name: {{ include "customer-growth-e2e.accessContextSecretName" . }}, key: {{ .Values.authguard.accessContext.key }} } }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, runAsNonRoot: true, runAsUser: 65532, capabilities: { drop: [ALL] } }

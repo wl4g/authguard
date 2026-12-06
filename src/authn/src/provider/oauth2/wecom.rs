@@ -125,9 +125,8 @@ impl<T: ProviderTransport> IProviderAdapter for OAuth2LikeWecomProvider<T> {
                 })
                 .await?;
             Self::check_response(&identity)?;
-            IdentityNormalizer::normalize_identity(
+            IdentityNormalizer::normalize_oauth_identity(
                 "wecom",
-                &self.config.issuer,
                 &self.config.identity,
                 &token,
                 Some(&identity),

@@ -13,7 +13,6 @@ impl IdentityNormalizer {
         config: &OAuthProviderProperties,
     ) -> Result<(), ProviderError> {
         IdentityNormalizer::require_canonical("provider id", provider_id)?;
-        IdentityNormalizer::require_canonical("issuer", &config.issuer)?;
         IdentityNormalizer::parse_http_url(
             "authorization endpoint",
             &config.authorization.endpoint,
@@ -35,6 +34,22 @@ impl IdentityNormalizer {
             IdentityNormalizer::validate_json_path(path)?;
         }
         Ok(())
+    }
+
+    pub(super) fn normalize_oauth_identity(
+        provider: &str,
+        mapping: &IdentityMappingProperties,
+        token: &Value,
+        profile: Option<&Value>,
+    ) -> Result<ExternalIdentity, ProviderError> {
+        let source = format!("oauth2:{provider}");
+        Self::normalize_identity(
+            &source,
+            &format!("authguard:authn:{source}"),
+            mapping,
+            token,
+            profile,
+        )
     }
 
     pub(in crate::provider) fn normalize_identity(
@@ -63,8 +78,13 @@ impl IdentityNormalizer {
             IdentityNormalizer::insert_claim(&mut claims, "username", source, path);
         }
         if let Some(path) = mapping.email.as_deref() {
-            // Email remains profile metadata and is never an account-linking key.
+            // Correlation is opt-in and runs only after the provider proof is verified.
             IdentityNormalizer::insert_claim(&mut claims, "email", source, path);
+            if let Some(Value::Bool(verified)) =
+                source.get("email_verified").or_else(|| source.get("verified_email"))
+            {
+                claims.insert("email_verified".into(), Value::Bool(*verified));
+            }
         }
         Ok(ExternalIdentity {
             provider: provider.to_string(),

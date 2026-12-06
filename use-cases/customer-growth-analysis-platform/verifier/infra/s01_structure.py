@@ -56,6 +56,7 @@ REQUIRED_PATHS = {
     ),
 }
 SUPPORT_PROJECTS = {
+    "mailpit",
     "mock-biz-gateway-service",
     "anvil",
     "solana",
@@ -169,7 +170,7 @@ AUTHN_ROLE_TYPES = {
     "router/federation/ldap.rs": "LdapFederationRouter",
     "router/federation/oauth2.rs": "OAuth2LikeFederationRouter",
     "router/federation/oidc.rs": "OidcFederationRouter",
-    "router/federation/saml.rs": "SamlFederationRouter",
+    "router/federation/saml2.rs": "Saml2FederationRouter",
     "handler/standalone/oidc/oidc.rs": "OidcStandaloneHandler",
     "handler/standalone/password.rs": "PasswordStandaloneHandler",
     "handler/standalone/wallet.rs": "WalletStandaloneHandler",
@@ -177,7 +178,7 @@ AUTHN_ROLE_TYPES = {
     "handler/federation/ldap.rs": "LdapFederationHandler",
     "handler/federation/oauth2.rs": "OAuth2LikeFederationHandler",
     "handler/federation/oidc.rs": "OidcFederationHandler",
-    "handler/federation/saml.rs": "SamlFederationHandler",
+    "handler/federation/saml2.rs": "Saml2FederationHandler",
 }
 
 AUTHGUARD_FORBIDDEN_PATHS = (
@@ -663,6 +664,7 @@ class E2ES01StructureVerifier(BaseVerifier):
             "docker.py",
             "report.py",
             "constant.py",
+            "ldap.py",
             "tls.py",
             "certificates.py",
         }
@@ -813,6 +815,8 @@ class E2ES01StructureVerifier(BaseVerifier):
             "authn/authn_protocol.py",
             "authn/standalone/oidc_topology.py",
             "authn/standalone/wallet.py",
+            "authn/standalone/account.py",
+            "authn/standalone/workload_identity.py",
             "authn/federation/oauth2.py",
             "otel/otel_contract.py",
             "web/browser_authenticator.py",
@@ -1275,10 +1279,10 @@ class E2ES01StructureVerifier(BaseVerifier):
             owner = chart_values["authguard"][role]
             if any(
                 name not in owner
-                for name in ("certs", "dns", "caCertificates", "serviceAccount")
+                for name in ("certs", "dns", "serviceAccount")
             ):
                 errors.append(
-                    f"authguard.{role} must own its certificate, trust, DNS and service-account settings"
+                    f"authguard.{role} must own its certificate, DNS and service-account settings"
                 )
             for provider in ("kubernetes", "gcp", "aws", "vault"):
                 if role + "SecretName" not in chart_values["secrets"][provider]:
@@ -1296,7 +1300,7 @@ class E2ES01StructureVerifier(BaseVerifier):
             "/usr/share/nginx/html/assets/themes/custom",
             "global.authguard.themeConfigMap",
             "existingConfigMap",
-            'set $canonical "applications" $applications',
+            'set $parsedConfig "applications" $applications',
         )
         theme_config_map_sources = (
             helm_web_source
@@ -1594,7 +1598,7 @@ class E2ES01StructureVerifier(BaseVerifier):
             "Mock sources keep application layers; Python E2E scenarios verify deployed APIs and data",
             "AuthGuard common/AuthN/AuthZ source boundaries match the converged module contract",
             f"The {E2E_NAMESPACE} namespace isolates formal component resource names; SQL uses {E2E_SQL_PREFIX}; host forwards use 288xx",
-            "Kubernetes and Docker share 00 deployment -> 30 pre-authorization -> 10..23 authentication -> 31 row authorization -> 40/41 UI -> 50..52 observability; independent structure/data/release/UI/runtime/configuration fixtures run before the full topology",
+            "Kubernetes and Docker share 00 deployment -> 30 pre-authorization -> 10..24 authentication -> 31 row authorization -> 40/41 UI -> 50..52 observability; independent structure/data/release/UI/runtime/configuration fixtures run before the full topology",
             "Runner selects a deployer and supports one-shot or post-run cleanup of owned resources",
             "Docker Compose uses the same reflected AuthGuard keys, real dependencies, and Envoy PEP order as Helm",
             "Hosted Login theming uses an immutable Web image plus a business service Helm Chart local directory mounted as a ConfigMap",

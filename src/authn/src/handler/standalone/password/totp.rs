@@ -77,8 +77,14 @@ impl super::PasswordStandaloneHandler {
         let service =
             state.totp.as_deref().ok_or_else(|| ApiError::not_found("TOTP is disabled"))?;
         let id = authguard_common::utils::new_id();
+        let config = authguard_common::config::AppConfig::get();
+        let application =
+            crate::router::appresolver::ApplicationResolver::new(&config, &headers).resolve()?;
+        let issuer = application
+            .as_ref()
+            .map_or(config.server.authn.service_name.as_str(), |app| app.display_name.as_str());
         let (secret, uri) = service
-            .generate(&session.principal.principal_id)
+            .generate(&session.principal.principal_id, issuer)
             .map_err(|_| ApiError::internal("TOTP enrollment failed"))?;
         let encrypted = service
             .encrypt(&secret, &id)

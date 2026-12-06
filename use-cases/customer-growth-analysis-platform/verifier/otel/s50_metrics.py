@@ -56,7 +56,7 @@ class E2ES50MetricsVerifier(BaseVerifier):
             (flow["provider_id"] for flow in self.authn_scenarios["provider_flows"])
         )
         E2ES50MetricsVerifier.verify_authn_metrics(
-            authn_metrics, providers, ("e2e-authguard-keycloak",)
+            authn_metrics, providers, ("oidc",)
         )
         self.details.append(
             "Positive OpenMetrics samples verified independently from AuthN :9091 and AuthZ :9091: authorize/callback latency, allow/deny decisions, and direct/opaque scope delivery/resolution"

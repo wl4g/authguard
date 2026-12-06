@@ -1,0 +1,26 @@
+services:
+  mailpit:
+    image: ${AUTHGUARD_E2E_MAILPIT_IMAGE:?use util/images.py}
+    platform: ${AUTHGUARD_E2E_PLATFORM:-linux/amd64}
+    environment:
+      MP_UI_TLS_CERT: /etc/authguard/tls/tls.crt
+      MP_UI_TLS_KEY: /etc/authguard/tls/tls.key
+      MP_SMTP_TLS_CERT: /etc/authguard/tls/tls.crt
+      MP_SMTP_TLS_KEY: /etc/authguard/tls/tls.key
+      MP_SMTP_REQUIRE_STARTTLS: 'true'
+      MP_SMTP_DISABLE_RDNS: 'true'
+      MP_DISABLE_VERSION_CHECK: 'true'
+      MP_UI_AUTH: ${AUTHGUARD_E2E_MAILPIT_USERNAME:?use runner.py}:${AUTHGUARD_E2E_MAILPIT_PASSWORD:?use runner.py}
+      MP_SMTP_AUTH: ${AUTHGUARD_E2E_MAILPIT_USERNAME:?use runner.py}:${AUTHGUARD_E2E_MAILPIT_PASSWORD:?use runner.py}
+      MP_MAX_MESSAGES: '500'
+    ports:
+      - 127.0.0.1::1025
+      - 127.0.0.1::8025
+    mem_limit: 128m
+    cpus: 0.3
+    pids_limit: 128
+    read_only: true
+    user: '65532:65532'
+    tmpfs: [/tmp]
+    volumes:
+      - ${AUTHGUARD_E2E_RUNTIME_DIR}/tls/mailpit:/etc/authguard/tls:ro

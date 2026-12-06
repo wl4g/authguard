@@ -24,6 +24,10 @@ spec:
     - matches:
         - path: { type: Exact, value: /auth/login }
           method: GET
+        - path: { type: Exact, value: /auth/register }
+          method: GET
+        - path: { type: Exact, value: /auth/activate }
+          method: GET
         - path: { type: Exact, value: /auth/oidc/callback }
           method: GET
       backendRefs:
@@ -68,5 +72,5 @@ spec:
             path: { type: ReplacePrefixMatch, replacePrefixMatch: /api }
       backendRefs:
         - name: {{ include "authguard.fullname" . }}
-          port: {{ .Values.authguard.authz.service.apiPort }}
+          port: {{ $apiPort }}
 {{- end }}

@@ -24,6 +24,19 @@ impl PasswordStandaloneRouter {
         }
         Router::new()
             .route("/auth/password/register", post(PasswordStandaloneHandler::register))
+            .route("/auth/password/link", post(PasswordStandaloneHandler::link_password))
+            .route(
+                "/auth/password/activation/info",
+                post(PasswordStandaloneHandler::activation_info),
+            )
+            .route(
+                "/auth/password/activation/challenge",
+                post(PasswordStandaloneHandler::activation_challenge),
+            )
+            .route(
+                "/auth/password/activation/verify",
+                post(PasswordStandaloneHandler::activation_verify),
+            )
             .route("/auth/password/verify", post(PasswordStandaloneHandler::verify))
             .with_state(handler)
     }

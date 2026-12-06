@@ -8,8 +8,8 @@ All further development must follow this file and the existing architecture and 
 - `Cargo.toml`: service Rust workspace containing only `src/{cmd,common,authn,authz}`; keep all SDKs as independent projects.
 - `src/cmd/src/{main.rs,console.rs}`: unified CLI, AuthN/AuthZ startup, and administration console.
 - `src/common/src/{config,model,storage,cache,apm,utils,principal,route}`: shared contracts and infrastructure.
-- `src/common/src/config/{config,discovery,oidc,saml,tls}.rs` and `etc/authguard.yaml`: runtime schema/defaults; `utils/{tls,key_material}.rs` owns transport trust and base64-or-file material loading; keep consumers synchronized.
-- `src/authn/src/{server.rs,router,handler,provider}`: router -> handler -> provider; providers group by protocol (`ldap/oauth2/oidc/password/saml/webauthn/wallet`), native OIDC issuance/state belong in `handler/standalone/oidc/`.
+- `src/common/src/config/{config,discovery,oidc,registration,request,saml2,tls}.rs` and `etc/authguard.yaml`: runtime schema/defaults; `utils/{tls,key_material}.rs` owns transport trust and base64-only material decoding; keep consumers synchronized.
+- `src/authn/src/{server.rs,router,handler,provider}`: router -> handler -> provider; providers group by protocol (`ldap/oauth2/oidc/password/saml2/webauthn/wallet`), native OIDC issuance/state belong in `handler/standalone/oidc/`.
 - `src/authz/src/{server.rs,router,handler,principal}`: authorization decisions, policies, scopes, principal discovery, and SCIM.
 - `src/sdk/{rust,golang,java,python}`: independent SDK manifests/dependencies/tests with separate authn/authz packages; Rust owns Cargo.toml/Cargo.lock and must not inherit service workspace settings. Preserve workload OIDC and scope protocol parity.
 - `web/src/{main.tsx,App.tsx,core}`: React entry points, routing, authentication, and API contexts.
@@ -27,7 +27,7 @@ All further development must follow this file and the existing architecture and 
 - Federated modules must reuse existing feature pages, isolate styles and routing, and preserve the host header, environment synchronization, and return-to-workspace behavior.
 - Build plugins belong in `devDependencies`; directly used runtime libraries require direct dependencies. Static deployments must contain complete build artifacts.
 - Synchronize feature changes with configuration, documentation, translations, deployment templates, and affected integration skills; vendored Chart archives must match their source.
-- Runtime configuration keys are snake_case: component binds live under `server.authn/authz`; AuthN groups canonical/resign/standalone/federation, AuthZ groups principal_discovery/identity/scope_delivery. Cryptographic material uses only `*_base64` and `*_file`, with nonempty base64 taking priority; hardcoded short ENV uses `AG_<MODULE>_<DOMAIN>_...`, structural overrides use `AUTHGUARD__...`.
+- Runtime configuration keys are snake_case; root `applications` is shared by Web/AuthN/AuthZ: component binds live under `server.authn/authz`; AuthN groups canonical/resign/standalone/federation, AuthZ groups principal_discovery/identity/scope_delivery. Cryptographic material uses only `*_base64: ${AG_...}`; each service consumes one role env bundle, and file fallbacks are forbidden; hardcoded short ENV uses `AG_<MODULE>_<DOMAIN>_...`, structural overrides use `AUTHGUARD__...`.
 
 ## Mandatory Vertical Scenarios and Unified E2E Entry Point
 - Every new or changed feature must have sufficient vertical scenario cases in `use-cases/customer-growth-analysis-platform/verifier/*/sNN_xx.py`.

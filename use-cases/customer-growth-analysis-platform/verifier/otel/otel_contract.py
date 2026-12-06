@@ -326,7 +326,7 @@ class OidcJaegerTraceVerifier:
     """Proves client -> Envoy -> AuthN OIDC normalization -> canonical Principal."""
 
     principal_id: str
-    provider: str = "e2e-authguard-keycloak"
+    provider: str = "oidc"
     envoy_service: str = "envoygateway"
     authn_service: str = "authguard-authn"
     verifier_service: str = "e2e-authguard-verifier"

@@ -24,6 +24,8 @@ static_resources:
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: customer_growth_edge
+                use_remote_address: true
+                xff_num_trusted_hops: 0
                 tracing:
                   provider:
                     name: envoy.tracers.opentelemetry
@@ -68,6 +70,20 @@ static_resources:
                           route: { cluster: web }
                           typed_per_filter_config: *public_filters
                         - match:
+                            path: /auth/register
+                            headers:
+                              - name: ":method"
+                                string_match: { exact: GET }
+                          route: { cluster: web }
+                          typed_per_filter_config: *public_filters
+                        - match:
+                            path: /auth/activate
+                            headers:
+                              - name: ":method"
+                                string_match: { exact: GET }
+                          route: { cluster: web }
+                          typed_per_filter_config: *public_filters
+                        - match:
                             path: /auth/oidc/callback
                             headers:
                               - name: ":method"
@@ -105,22 +121,34 @@ static_resources:
                           typed_per_filter_config: *public_filters
                     - name: go_sqlx
                       domains: [e2e-authguard-go-sqlx.customer-growth.local]
-                      routes: [{ match: { prefix: /customer-growth/jobs }, route: { cluster: go_sqlx } }]
+                      routes:
+                        - match: { prefix: /customer-growth/jobs }
+                          route: { cluster: go_sqlx }
                     - name: rust_sqlx
                       domains: [e2e-authguard-rust-sqlx.customer-growth.local]
-                      routes: [{ match: { prefix: /customer-growth/jobs }, route: { cluster: rust_sqlx } }]
+                      routes:
+                        - match: { prefix: /customer-growth/jobs }
+                          route: { cluster: rust_sqlx }
                     - name: python_sqlalchemy
                       domains: [e2e-authguard-python-sqlalchemy.customer-growth.local]
-                      routes: [{ match: { prefix: /customer-growth/jobs }, route: { cluster: python_sqlalchemy } }]
+                      routes:
+                        - match: { prefix: /customer-growth/jobs }
+                          route: { cluster: python_sqlalchemy }
                     - name: spring_jdbc
                       domains: [e2e-authguard-spring-jdbc.customer-growth.local]
-                      routes: [{ match: { prefix: /customer-growth/jobs }, route: { cluster: spring_jdbc } }]
+                      routes:
+                        - match: { prefix: /customer-growth/jobs }
+                          route: { cluster: spring_jdbc }
                     - name: spring_jpa
                       domains: [e2e-authguard-spring-jpa.customer-growth.local]
-                      routes: [{ match: { prefix: /customer-growth/jobs }, route: { cluster: spring_jpa } }]
+                      routes:
+                        - match: { prefix: /customer-growth/jobs }
+                          route: { cluster: spring_jpa }
                     - name: notification
                       domains: [e2e-authguard-notification.customer-growth.local]
-                      routes: [{ match: { prefix: /notifications/ }, route: { cluster: notification } }]
+                      routes:
+                        - match: { prefix: /notifications/ }
+                          route: { cluster: notification }
                 http_filters:
                   - name: envoy.filters.http.jwt_authn
                     typed_config:

@@ -5,6 +5,7 @@ services:
     - start
     - --db=dev-file
     - --cache=local
+    - --features=scim-api
     - --import-realm
     - --health-enabled=true
     - --http-enabled=false
@@ -16,6 +17,7 @@ services:
       KC_BOOTSTRAP_ADMIN_USERNAME: e2e-authguard-admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: e2e-authguard-admin-password
       KC_HOSTNAME: https://keycloak:8080
+      E2E_AUTHGUARD_SCIM_AUDIENCE: https://keycloak:8080/realms/example-corp/scim/v2
       KC_TRUSTSTORE_PATHS: /etc/keycloak/tls/ca.crt
       KC_HOSTNAME_STRICT: 'false'
     volumes:

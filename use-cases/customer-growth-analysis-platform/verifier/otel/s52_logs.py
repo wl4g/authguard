@@ -71,7 +71,7 @@ class E2ES52LogsVerifier(BaseVerifier):
             raise RuntimeError(
                 "Authguard structured logs lack SCIM push provisioning evidence"
             )
-        expected_providers = {"e2e-authguard-keycloak", "e2e-authguard-direct-ldap"}
+        expected_providers = {"keycloak", "ldap"}
         if missing := (expected_providers - discovery_providers):
             raise RuntimeError(
                 "Authguard structured logs lack provider-specific discovery evidence: "

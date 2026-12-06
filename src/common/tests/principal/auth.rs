@@ -90,14 +90,15 @@ async fn fixture() -> (String, StateData, tokio::task::JoinHandle<()>) {
 fn auth(endpoint: String) -> DiscoveryAuthProperties {
     DiscoveryAuthProperties {
         api_key: String::new(),
-        private_key_jwt: Some(PrivateKeyJwtProperties {
+        auth_type: crate::config::DiscoveryAuthType::PrivateKeyJwt,
+        private_key_jwt: PrivateKeyJwtProperties {
             token_endpoint: endpoint,
             client_id: "discovery-client".into(),
             key_id: "directory-key".into(),
             private_key_base64: STANDARD.encode(KEY),
-            private_key_file: "/does/not/exist".into(),
+
             ..Default::default()
-        }),
+        },
     }
 }
 
@@ -136,7 +137,7 @@ async fn private_token_caches_never_cross_identities() {
     let options = auth(endpoint);
     let first = bearer_provider("directory", &options, Client::new(), "", true).unwrap();
     let mut other = options;
-    other.private_key_jwt.as_mut().unwrap().client_id = "other-discovery".into();
+    other.private_key_jwt.client_id = "other-discovery".into();
     let second = bearer_provider("directory", &other, Client::new(), "", true).unwrap();
     assert_eq!(first.bearer_token().await.unwrap(), "token-1");
     assert_eq!(second.bearer_token().await.unwrap(), "token-2");
@@ -149,7 +150,7 @@ async fn rejects_tokens_whose_usable_lifetime_elapsed_during_the_request() {
     let (endpoint, state, task) = fixture().await;
     state.response_delay_ms.store(100, Ordering::SeqCst);
     let mut options = auth(endpoint);
-    options.private_key_jwt.as_mut().unwrap().max_cache_ttl = Duration::from_millis(50);
+    options.private_key_jwt.max_cache_ttl = Duration::from_millis(50);
     let provider = bearer_provider("delayed", &options, Client::new(), "", true).unwrap();
     let error = provider.bearer_token().await.unwrap_err();
     assert!(matches!(error, PrincipalDiscoveryError::InvalidResponse { .. }));
@@ -159,31 +160,21 @@ async fn rejects_tokens_whose_usable_lifetime_elapsed_during_the_request() {
 }
 
 #[tokio::test]
-async fn expires_cache_before_using_old_tokens_and_rereads_key_files() {
+async fn expires_cache_before_using_old_tokens_and_rejects_invalid_keys() {
     let (endpoint, state, task) = fixture().await;
     let mut options = auth(endpoint.clone());
-    options.private_key_jwt.as_mut().unwrap().max_cache_ttl = Duration::from_millis(50);
+    options.private_key_jwt.max_cache_ttl = Duration::from_millis(50);
     let provider = bearer_provider("expiry", &options, Client::new(), "", true).unwrap();
     assert_eq!(provider.bearer_token().await.unwrap(), "token-1");
     tokio::time::sleep(Duration::from_millis(80)).await;
     assert_eq!(provider.bearer_token().await.unwrap(), "token-2");
-    let file =
-        std::env::temp_dir().join(format!("authguard-discovery-{}.pem", crate::utils::new_id()));
-    std::fs::write(&file, KEY).unwrap();
-    let mut options = auth(endpoint);
-    let jwt = options.private_key_jwt.as_mut().unwrap();
-    jwt.private_key_base64.clear();
-    jwt.private_key_file = file.to_string_lossy().into();
-    let provider = bearer_provider("rotation", &options, Client::new(), "", true).unwrap();
-    assert_eq!(provider.bearer_token().await.unwrap(), "token-3");
-    std::fs::write(&file, "invalid private key").unwrap();
-    provider.invalidate_bearer_token("token-3").await;
-    assert!(provider.bearer_token().await.is_err());
+    let mut invalid = auth(endpoint);
+    invalid.private_key_jwt.private_key_base64 = STANDARD.encode("invalid private key");
+    assert!(bearer_provider("rotation", &invalid, Client::new(), "", true).is_err());
     assert_eq!(
         state.requests.load(Ordering::SeqCst),
-        3,
-        "invalid rotated key must fail before network I/O"
+        2,
+        "invalid key must fail before network I/O"
     );
-    std::fs::remove_file(file).unwrap();
     task.abort();
 }

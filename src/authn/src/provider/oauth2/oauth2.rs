@@ -28,7 +28,7 @@ impl<T> OAuth2LikeProvider<T> {
     ///
     /// # Errors
     ///
-    /// Rejects missing endpoints, issuer, or unsupported JSON paths.
+    /// Rejects missing endpoints or unsupported JSON paths.
     pub fn new(
         provider_id: impl Into<String>,
         config: OAuthProviderProperties,
@@ -147,6 +147,9 @@ impl<T> OAuth2LikeProvider<T> {
                 ClientCredentialPlacement::None => {}
             }
         }
+        if let Some(verifier) = &callback.pkce_verifier {
+            body.insert("code_verifier".into(), verifier.clone());
+        }
         TokenExchangeRequest {
             endpoint: self.config.token.endpoint.clone(),
             method: self.config.token.method,
@@ -223,9 +226,8 @@ impl<T> OAuth2LikeProvider<T> {
                 } else {
                     None
                 };
-                IdentityNormalizer::normalize_identity(
+                IdentityNormalizer::normalize_oauth_identity(
                     &self.provider_id,
-                    &self.config.issuer,
                     &self.config.identity,
                     &token_response,
                     identity_response.as_ref(),

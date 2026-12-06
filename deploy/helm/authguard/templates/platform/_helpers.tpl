@@ -8,63 +8,95 @@
 {{- end -}}
 
 {{- define "authguard.roleSecretEnv" -}}
-{{- $provider := include "authguard.secretsProvider" .root -}}
-{{- if has $provider (list "gcp" "aws") }}
-- name: AUTHGUARD__SECRETS__ENV_FILE
-  value: /etc/authguard/secrets/env
-{{- else if eq $provider "vault" }}
-- name: AUTHGUARD__SECRETS__ENV_FILE
-  value: /vault/secrets/env
+- name: AG_RUNTIME_CONFIG_ENV_FILE
+  value: /run/secret/authguard/{{ .role }}.env
+- name: SSL_CERT_FILE
+  value: /tmp/authguard-ca.crt
+{{- with (index .root.Values.authguard .role).extraEnvVars }}
+{{ toYaml . }}
 {{- end }}
 {{- end -}}
 
 {{- define "authguard.roleSecretMount" -}}
-{{- if has (include "authguard.secretsProvider" .root) (list "kubernetes" "gcp" "aws") }}
 - name: credentials
-  mountPath: /etc/authguard/secrets
+  mountPath: /run/secret/authguard
   readOnly: true
-{{- end }}
-{{- if (index .root.Values.authguard .role).caCertificates }}
-- name: external-ca
-  mountPath: /etc/authguard/ca
-  readOnly: true
-{{- end }}
 {{- end -}}
 
 {{- define "authguard.roleSecretVolumes" -}}
 {{- $provider := include "authguard.secretsProvider" .root -}}
-{{- if eq $provider "kubernetes" }}
 - name: credentials
+  emptyDir: { medium: Memory }
+{{- if eq $provider "kubernetes" }}
+- name: credential-source
   secret:
     secretName: {{ required (printf "secrets.kubernetes.%sSecretName is required" .role) (include "authguard.roleSecretName" .) }}
     defaultMode: 0440
+    items:
+      - {key: env, path: env}
 {{- else if has $provider (list "gcp" "aws") }}
-- name: credentials
+- name: credential-source
   csi:
     driver: secrets-store.csi.k8s.io
     readOnly: true
     volumeAttributes:
       secretProviderClass: {{ include "authguard.roleSecretClassName" . }}
 {{- end }}
-{{- with (index .root.Values.authguard .role).caCertificates }}
-- name: external-ca
-  projected:
-    defaultMode: 0440
-    sources:
-      {{- range $file, $reference := . }}
-      - secret:
-          name: {{ required "caCertificates entry requires secretName" $reference.secretName }}
-          items:
-            - key: {{ required "caCertificates entry requires key" $reference.key }}
-              path: {{ $file | quote }}
-      {{- end }}
-{{- end }}
+{{- end -}}
+
+{{- define "authguard.roleSecretProjection" -}}
+{{- $settings := index .root.Values.authguard .role -}}
+{{- $secret := include "authguard.certs.secretName" (dict "root" .root "component" .role) -}}
+{{- $provider := include "authguard.secretsProvider" .root -}}
+- name: project-credentials
+  image: "{{ $settings.image.repository }}:{{ default .root.Chart.AppVersion $settings.image.tag }}"
+  imagePullPolicy: {{ $settings.image.pullPolicy }}
+  command: [/bin/sh, -ec]
+  args:
+    - |
+      umask 077
+      target=/run/secret/authguard/{{ .role }}.env
+      cat {{ if eq $provider "vault" }}/vault/secrets/env{{ else }}/run/authguard-source/env{{ end }} > "$target"
+      printf '\nAG_RUNTIME_TLS_CERTIFICATE_BASE64=%s\nAG_RUNTIME_TLS_PRIVATE_KEY_BASE64=%s\n' \
+        "$(printf '%s' "$TLS_CERTIFICATE" | base64 | tr -d '\n')" \
+        "$(printf '%s' "$TLS_PRIVATE_KEY" | base64 | tr -d '\n')" >> "$target"
+      printf '%s' "$TLS_CA" > /tmp/authguard-ca.crt
+      ca=$(printf '%s' "$TLS_CA" | base64 | tr -d '\n')
+      printf 'AG_RUNTIME_TLS_CA_BASE64=%s\n' "$ca" >> "$target"
+      for domain in {{ if eq .role "authn" }}REGISTRATION_SMTP LDAP OIDC SAML2 OAUTH2_GITHUB OAUTH2_GOOGLE OAUTH2_WECHAT OAUTH2_WECOM OAUTH2_QQ OAUTH2_ENTRAID{{ else }}LDAP SCIM KEYCLOAK CUSTOM{{ end }}; do
+        key=AG_{{ upper .role }}_${domain}_TLS_CA
+        grep -q "^${key}=" "$target" || printf '%s=%s\n' "$key" "$ca" >> "$target"
+      done
+      {{- include "authguard.projectMiddlewareCredentials" .root | nindent 6 }}
+  env:
+    - name: TLS_CERTIFICATE
+      valueFrom: {secretKeyRef: {name: {{ $secret }}, key: tls.crt}}
+    - name: TLS_PRIVATE_KEY
+      valueFrom: {secretKeyRef: {name: {{ $secret }}, key: tls.key}}
+    - name: TLS_CA
+      valueFrom: {secretKeyRef: {name: {{ $secret }}, key: ca.crt}}
+    {{- include "authguard.middlewareSecretEnv" .root | nindent 4 }}
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities: {drop: ["ALL"]}
+  resources:
+    requests: {cpu: 10m, memory: 16Mi}
+    limits: {cpu: 100m, memory: 64Mi}
+  volumeMounts:
+    - {name: credentials, mountPath: /run/secret/authguard}
+    - {name: tmp, mountPath: /tmp}
+    {{- if ne $provider "vault" }}
+    - {name: credential-source, mountPath: /run/authguard-source, readOnly: true}
+    {{- end }}
 {{- end -}}
 
 {{- define "authguard.vaultAnnotations" -}}
 {{- $settings := .root.Values.secrets.vault -}}
 {{- $path := required (printf "secrets.vault.%sSecretName is required" .role) (include "authguard.roleSecretName" .) -}}
 vault.hashicorp.com/agent-inject: "true"
+vault.hashicorp.com/agent-inject-containers: project-credentials
+vault.hashicorp.com/agent-pre-populate-only: "true"
 vault.hashicorp.com/role: {{ required (printf "secrets.vault.%sRole is required" .role) (index $settings (printf "%sRole" .role)) | quote }}
 vault.hashicorp.com/agent-init-first: "true"
 vault.hashicorp.com/agent-inject-secret-env: {{ $path | quote }}
@@ -111,4 +143,13 @@ vault.hashicorp.com/agent-inject-template-env: |
 {{- else -}}
 {{- include "common.images.image" (dict "imageRoot" .Values.volumePermissions.image "global" .Values.global) -}}
 {{- end -}}
+{{- end -}}
+
+{{- define "authguard.projectMiddlewareCredentials" -}}
+if [ -n "${AUTHGUARD__STORAGE__POSTGRES__PASSWORD:-}" ]; then
+  printf 'AUTHGUARD__STORAGE__POSTGRES__PASSWORD=%s\n' "$AUTHGUARD__STORAGE__POSTGRES__PASSWORD" >> "$target"
+fi
+if [ -n "${AUTHGUARD__CACHE__REDIS__PASSWORD:-}" ]; then
+  printf 'AUTHGUARD__CACHE__REDIS__PASSWORD=%s\n' "$AUTHGUARD__CACHE__REDIS__PASSWORD" >> "$target"
+fi
 {{- end -}}

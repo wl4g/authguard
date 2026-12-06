@@ -45,14 +45,40 @@ impl MemoryAuthorizationCache {
         }
     }
 
-    fn expires_at(&self, ttl: Duration) -> u64 {
-        let effective_ttl = ttl.min(self.default_ttl).as_secs().max(1);
+    fn expires_at(ttl: Duration) -> u64 {
+        let effective_ttl = ttl.as_secs().max(1);
         epoch_seconds().saturating_add(effective_ttl)
     }
 }
 
 #[async_trait]
 impl ICache for MemoryAuthorizationCache {
+    async fn get(&self, key: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        let now = epoch_seconds();
+        let mut values = self.values.lock().await;
+        values.retain(|_, value| value.expires_at_epoch_seconds > now);
+        Ok(values.get(key).map(|entry| entry.value.clone()))
+    }
+
+    async fn increment(&self, key: &str, ttl: Duration) -> anyhow::Result<u64> {
+        let now = epoch_seconds();
+        let mut values = self.values.lock().await;
+        values.retain(|_, value| value.expires_at_epoch_seconds > now);
+        if !values.contains_key(key) && values.len() >= self.max_capacity {
+            anyhow::bail!("authentication state cache capacity is exhausted");
+        }
+        let entry = values.entry(key.into()).or_insert_with(|| MemoryValue {
+            value: b"0".to_vec(),
+            expires_at_epoch_seconds: Self::expires_at(ttl),
+        });
+        let count = std::str::from_utf8(&entry.value)?
+            .parse::<u64>()?
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("rate counter is exhausted"))?;
+        entry.value = count.to_string().into_bytes();
+        Ok(count)
+    }
+
     async fn put_if_absent(&self, key: &str, value: &[u8], ttl: Duration) -> anyhow::Result<bool> {
         let now = epoch_seconds();
         let mut values = self.values.lock().await;
@@ -65,7 +91,7 @@ impl ICache for MemoryAuthorizationCache {
         }
         values.insert(
             key.to_string(),
-            MemoryValue { value: value.to_vec(), expires_at_epoch_seconds: self.expires_at(ttl) },
+            MemoryValue { value: value.to_vec(), expires_at_epoch_seconds: Self::expires_at(ttl) },
         );
         Ok(true)
     }
@@ -115,7 +141,7 @@ impl IAuthorizationCache for MemoryAuthorizationCache {
             token.to_string(),
             MemoryScope {
                 encoded_context: encoded_context.to_string(),
-                expires_at_epoch_seconds: self.expires_at(ttl),
+                expires_at_epoch_seconds: Self::expires_at(ttl.min(self.default_ttl)),
                 last_access_sequence,
             },
         );

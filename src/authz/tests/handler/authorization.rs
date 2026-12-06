@@ -78,11 +78,13 @@ fn resign_token_claims_mark_authguard_origin_and_keep_scalar_claims() {
     let claims = DefaultAuthorizationHandler::resign_token_claims(
         &identity,
         "01a2347d-6776-71a4-b522-042cb0ca3ead",
+        "https://growth.example.com",
         1_700_000_000,
         std::time::Duration::from_secs(30),
     );
 
     assert_eq!(claims["iss"], "authguard-authz");
+    assert_eq!(claims["aud"], "https://growth.example.com");
     assert_eq!(claims["sub"], "01a2347d-6776-71a4-b522-042cb0ca3ead");
     assert_eq!(claims["principal_id"], "01a2347d-6776-71a4-b522-042cb0ca3ead");
     assert_eq!(claims["principal_kind"], "USER");
@@ -99,6 +101,64 @@ fn resign_token_claims_mark_authguard_origin_and_keep_scalar_claims() {
         claims.as_object().is_some_and(|object| object.contains_key("exp")),
         "expiry claim present"
     );
+}
+
+#[test]
+fn internal_audience_uses_the_shared_application_id_without_route_metadata() {
+    use authguard_common::config::ApplicationProperties;
+    use std::collections::{BTreeMap, BTreeSet};
+    let applications = BTreeMap::from([
+        (
+            "business-a".to_string(),
+            ApplicationProperties {
+                hosts: BTreeSet::from(["a.example.com".to_string()]),
+                ..Default::default()
+            },
+        ),
+        (
+            "business-b".to_string(),
+            ApplicationProperties {
+                hosts: BTreeSet::from(["b.example.com".to_string()]),
+                ..Default::default()
+            },
+        ),
+    ]);
+    let key =
+        super::resign::load_signing_key(include_str!("../../../sdk/testdata/workload-key.pem"))
+            .unwrap();
+    let signer = super::ResignSigner::new(
+        key,
+        std::time::Duration::from_secs(30),
+        "gateway".into(),
+        &applications,
+    );
+    assert_eq!(signer.application_audience("A.example.com:8443"), Some("business-a"));
+    assert_eq!(signer.application_audience("b.example.com"), Some("business-b"));
+    assert_eq!(signer.application_audience("unknown.example.com"), None);
+    assert_eq!(signer.application_audience("a.example.com@b.example.com"), None);
+}
+
+#[test]
+fn gateway_credentials_do_not_cross_the_business_cookie_boundary() {
+    let mut request = super::WorkloadRequest {
+        method: "GET".into(),
+        host: "app.example.com".into(),
+        path: "/api".into(),
+        headers: HeaderMap::new(),
+        source_ip: None,
+        secure_transport: true,
+    };
+    assert_eq!(request.business_cookies(), None);
+    request.headers.insert("cookie", HeaderValue::from_static("authguard_token=canonical; business_session=keep; authguard_sso=as-session; preference=dark"));
+    assert_eq!(
+        request.business_cookies().as_deref(),
+        Some("business_session=keep; preference=dark")
+    );
+    request.headers.insert(
+        "cookie",
+        HeaderValue::from_static("authguard_token=canonical; authguard_flow=one-use"),
+    );
+    assert_eq!(request.business_cookies().as_deref(), Some(""));
 }
 
 struct SelfTestData;

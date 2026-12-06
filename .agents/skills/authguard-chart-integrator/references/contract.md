@@ -29,13 +29,13 @@ authguard-middleware:
     # Keep false when the cluster already owns a compatible controller.
     enabled: false
   authguard:
+    applications:
+      "<application-id>":
+        hosts: ["<business-service-domain>"]
+        display_name: "<business-service-name>"
+        return_uris: ["https://<business-service-domain>/**"]
     authn:
       enabled: true
-      applications:
-        "<application-id>":
-          hosts: ["<business-service-domain>"]
-          display_name: "<business-service-name>"
-          return_uris: ["https://<business-service-domain>/**"]
     web:
       enabled: true
     authz:
@@ -51,9 +51,19 @@ to actual ownership. Reuse the business service Helm Chart's Secret mechanism; n
 production credentials in values. Keep `authguard-middleware.enabled: false` for normal service
 releases and enable it only for the separately managed AuthGuard release.
 
+Use the application ID in the business SDK's `forApplication(...)` initialization.
+Runtime `applications` is shared by Web metadata, AuthN and AuthZ. AuthZ derives
+an allowed request's re-signed JWT audience from the registered request host;
+the business verifies the audience against its own constant. Do not create a
+second audience map, Gateway annotation, or per-service audience environment
+variable. Enable `authn.resign` when using this SDK verifier; its private key
+belongs only in the AuthZ role payload. Supply the paired public signing key to
+the business SDK, never the private key. For a custom complete `authguard-config`, define `applications`
+once inside that YAML or override it through `authguard.applications`.
+
 ## 3. Routing boundary
 
-Web owns GET `/auth/login`, `/auth/oidc/callback`, `/auth/account/security`, and `/auth/assets/*` (including the federation entry); AuthN owns
+Web owns GET `/auth/login`, `/auth/register`, `/auth/activate`, `/auth/oidc/callback`, `/auth/account/security`, and `/auth/assets/*` (including the federation entry); AuthN owns
 `/.well-known/*` and `/auth/*`. Web also publishes `/auth/assets/authguard-remoteEntry.js`. The dedicated `/auth/management/api/*` route rewrites to the AuthZ management API without claiming the business API namespace. The business service Helm Chart retains `/api/*` and `/*`. The
 browser-facing business Web route MUST use that same Gateway origin; a NodePort, port-forward, or
 direct Service URL bypasses Hosted Login routing and is not a valid integration endpoint. Protect
@@ -119,22 +129,24 @@ credentials. AuthZ owns its API key, scope HMAC, principal-discovery credentials
 allowed-decision re-signing key at logical `authn.resign`. Never put canonical/provider
 private credentials into the AuthZ payload. Bundled PG/Redis retain one native password
 source and inject only those password keys into both roles; external client credentials stay
-in the relevant role payload. Role-specific `dns`, `caCertificates` and `serviceAccount`
-settings belong under `authguard.authn` or `authguard.authz`; no root `secrets.files` map exists.
+in the relevant role payload. Role-specific `dns` and `serviceAccount` settings
+belong under `authguard.authn` or `authguard.authz`.
 
-Kubernetes mounts the selected role Secret under `/etc/authguard/secrets`; cloud/Vault
-providers supply a role-specific env-file. PEM `*_file` sources and env-file loading are
-different mechanisms. Keys/certificates use only `*_base64` or `*_file`; the base64 value
-has priority. Explicit short references use `${AG_<MODULE>_<DOMAIN>_...}`, such as
-`${AG_AUTHN_OAUTH2_GITHUB_SECRET}`; dynamic hierarchy overrides retain `AUTHGUARD__`.
+Each role supplies one `env` payload through Kubernetes, AWS, GCP or Vault. The
+application mounts only `/run/secret/authguard/authn.env` or `authz.env`; a restricted
+projection init adds managed cert-manager identities as Base64 values. Cryptographic
+runtime inputs support only `*_base64: ${AG_...}`; no file fallback exists. Discovery
+`auth.type` explicitly selects `api_key` or `private_key_jwt`, and only selected
+credentials are resolved. The `tls` block includes `enabled` and `trust_ca_cert_base64`.
+Singleton protocol provider/discovery IDs are derived from their protocol.
 
 For opaque scopes, enable `AUTHGUARD_GRPC_TLS=true` and mount the issuing CA through
 `AUTHGUARD_GRPC_TLS_CA_FILE`. Runtime sockets live in `server.authn` / `server.authz`,
 using `service_name`, `api_http_bind`, `ext_auth_grpc_bind` and `scope_grpc_bind`. A null
 AuthZ `api_http_bind` disables the administration API; its credential is
 `server.authz.api_key`. There is no `authz.api` block or separate console endpoint.
-Product TLS identities use `server.tls.certificate_base64` / `certificate_file` and
-`private_key_base64` / `private_key_file`. Internal health/metrics remain HTTPS and
+Product TLS identities use `server.tls.certificate_base64` and
+`private_key_base64`. Internal health/metrics remain HTTPS and
 unrouted. Validate real issuance, rejected plaintext, wrong CA/SAN and recovery via runner
 scenario 05; scenario 06 covers declarative contracts and disposable PKI bootstrap.
 
@@ -218,19 +230,19 @@ an issuer on literal loopback/localhost development. Principal-owned `authn.stan
 apply equally to local and LDAP user passwords, using the single `authn.standalone.password.totp.credential_encryption_key_base64` Secret value. All internal IAM IDs
 and configured workload `principal_id` values must be UUID v7, obtained from Principal creation/materialization. Do not create a second credential store or compatibility aliases. Validate discovery, PKCE/nonce/single-use
 codes, SDK TLS/cache/rotation, disabled Principals and absence of browser cookies on workload
-responses through the unified E2E runner (scenario 04); retain the deployed workload/notification (23) and user row-policy (31) cases as well.
+responses through the unified E2E runner (scenario 04); retain the deployed workload/notification (24) and user row-policy (31) cases as well.
 
-Capability discovery uses metadata v2: `bizApp`, `federation.{ldap,oauth2,oidc,saml}.{enabled,providers}`,
+Capability discovery uses metadata v2: `bizApp`, `federation.{ldap,oauth2,oidc,saml2}.{enabled,providers}`,
 and the leaf `enabled` flags in `standalone.{password,webauthn,wallet,oidc}`. UI integrations must
 honor both protocol and provider flags. Native RP settings live in `standalone.oidc`; no flat
 `methods` or provider aliases exist. Service CLI accepts only `--config` / `-c` for configuration;
 AuthN's socket comes from `server.authn.api_http_bind`.
 
-For SAML, configure the single `authn.federation.saml` entry with expected `issuer`, `entity_id`, exact `callback_url`,
-and trusted HTTPS `metadata_url` or local `metadata_file`. Register its `/metadata` SP descriptor
+For SAML, configure the single `authn.federation.saml2` entry with `entity_id`, exact `callback_url`,
+and trusted HTTPS `metadata_url` or encoded `metadata_base64`. Register its `/metadata` SP descriptor
 with the IdP; `/connect` and `/link` start Redirect Web SSO, `/callback` receives POST assertions.
-Inject paired SP `private_key_base64`/`certificate_base64` (or file sources) through existing recursive Secret
-paths; request signing is required when the IdP requests it. Signed assertions, original-request
+Inject paired SP `signing.private_key_base64`/`signing.certificate_base64` through the AuthN env
+bundle; request signing is required when the IdP requests it. Signed assertions, original-request
 and browser binding, lifetime, audience/recipient and shared-cache replay checks are mandatory.
 SAML also establishes only an AS session; business tokens still come from `/auth/oidc/token`.
 Publish overlapping IdP certificates and roll AuthN before removing the old key. Artifact/ECP,
@@ -239,16 +251,16 @@ unsolicited login, encrypted/multiple assertions and SLO are not advertised or a
 ## 7. Runtime grouping and discovery
 
 Keep runtime AuthN sections ordered `canonical`, `resign`, `standalone`, `federation`.
-`canonical` owns token signing, account linking and Applications; standalone owns local
+`canonical` owns token signing and account linking; root `applications` is shared by Web/AuthN/AuthZ; standalone owns local
 password/TOTP, OIDC, wallet and WebAuthn. Federation contains one LDAP/OIDC/SAML server
 and the OAuth2 provider map at `authn.federation.oauth2.providers`. Configuration keys
 are snake_case; protocol attribute values and standard claims keep their wire spelling.
 
 AuthZ is ordered `principal_discovery`, `identity`, `scope_delivery`. Discovery LDAP,
 SCIM, Keycloak and custom entries are single configurations. Optional TLS uses
-`trust_ca_cert_base64` / `trust_ca_cert_file`; bearer `api_key` is the default HTTP
+`tls.enabled` / `trust_ca_cert_base64`; bearer `api_key` is the default HTTP
 authentication mode. `private_key_jwt` uses `token_endpoint`, `client_id`, `key_id`,
-`private_key_base64` / `private_key_file`, `scope` and a bounded token cache. It never uses
+`private_key_base64`, `scope` and a bounded token cache. It never uses
 a symmetric `client_secret` as an asymmetric signing key. SCIM keeps inbound provisioning;
 an endpoint additionally enables pull discovery. Custom mapping uses `request_params` and
 `response_extractor`. LDAP interpolates escaped runtime query values into RFC 4515 filters.
@@ -257,3 +269,28 @@ OAuth templates use literal `{{client_id}}`, `{{client_secret}}`, `{{code}}` and
 `{{redirect_uri}}`; discovery uses `{{kind}}`, `{{search}}`, `{{offset}}` and `{{limit}}`.
 These are runtime protocol variables, preserved through Helm `tpl`; they are not secret
 environment references or legacy camelCase placeholders.
+
+## 8. Primary account activation
+
+When enabling password login, configure `authn.standalone.password.registration` in the
+runtime YAML. Its public and invitation switches both default to true. Public registration
+requires a real Cloudflare Turnstile site/secret pair, matching region and action, application
+hostname validation, and certificate-validated SMTP (`starttls` or `implicit`). Put SMTP
+credentials and optional base64 CA in the existing AuthN env bundle; never in AuthZ.
+
+`POST /auth/password/register` accepts an email and Turnstile proof and sends a verification
+link without creating credentials or a session. Administrators use the existing protected
+`POST /api/v1/principal-invitations` API to issue a one-use link tied to a canonical USER;
+it does not set or reset passwords. Links use opaque URL fragments, a hashed Redis record,
+and a one-hour default deadline. The recipient completes `/auth/activate`: choose password,
+scan the authenticator QR and verify TOTP. Only the final transaction persists password/MFA
+and establishes the AS session; business tokens remain exclusive to the OIDC token endpoint.
+Authenticated primary-password linking also requires email verification.
+
+Normalized-email and client-IP registration limits default to five and twenty attempts per
+hour, with a fixed 72-hour lock. Managed Gateways automatically contribute DNS-discovered Envoy peers to
+`server.request.trusted_proxies`. Add CIDRs/DNS names for external trusted proxy hops;
+standard `X-Forwarded-For` is walked from the trusted boundary, and client-supplied
+prefixes from untrusted peers are ignored. Peer discovery exposes no API port. Verify SMTP TLS, bot rejection, invitation revocation and
+expiry, one-use/concurrency, disabled recipients, mandatory MFA and both switches through the
+unified runner (scenario 25), plus the real activation UI in scenario 40.

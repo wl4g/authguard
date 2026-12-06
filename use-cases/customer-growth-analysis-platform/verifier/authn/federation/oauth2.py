@@ -331,12 +331,15 @@ class OAuth2LoginVerifier(AuthnProtocolVerifier):
         self._expect_status("inspect provider wire-contract evidence", status, 200)
         calls = json.loads(history)
         assert calls and all(call["provider"] == self.provider_id for call in calls)
-        if self.provider_id in ("github", "google"):
+        if self.provider_id in ("github", "google", "entraid"):
             assert any(
                 call["method"] == "POST" and "code" in call["formKeys"]
                 for call in calls
             )
             assert any(call["bearer"] for call in calls)
+            if self.provider_id == "entraid":
+                assert any("code_verifier" in call["formKeys"] for call in calls)
+                assert any({"code_challenge", "code_challenge_method"}.issubset(call["queryKeys"]) for call in calls)
         elif self.provider_id == "wecom":
             assert any(
                 call["path"].endswith("/gettoken")

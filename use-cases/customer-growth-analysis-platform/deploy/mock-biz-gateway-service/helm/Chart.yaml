@@ -64,3 +64,8 @@ dependencies:
   version: 0.1.0
   repository: file://../../mock-notification-service/helm
   condition: mockBusiness.enabled
+- name: mailpit
+  alias: mock-mailpit
+  version: 0.1.0
+  repository: file://../../mailpit/helm
+  condition: mockSources.enabled

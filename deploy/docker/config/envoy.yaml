@@ -22,6 +22,8 @@ static_resources:
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: edge
+                use_remote_address: true
+                xff_num_trusted_hops: 0
                 codec_type: AUTO
                 route_config:
                   name: edge_routes
@@ -31,6 +33,32 @@ static_resources:
                       routes:
                         - match:
                             path: /auth/login
+                            headers:
+                              - name: ":method"
+                                string_match: { exact: GET }
+                          route: { cluster: web }
+                          typed_per_filter_config:
+                            envoy.filters.http.jwt_authn:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+                              disabled: true
+                            envoy.filters.http.ext_authz:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                              disabled: true
+                        - match:
+                            path: /auth/register
+                            headers:
+                              - name: ":method"
+                                string_match: { exact: GET }
+                          route: { cluster: web }
+                          typed_per_filter_config:
+                            envoy.filters.http.jwt_authn:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+                              disabled: true
+                            envoy.filters.http.ext_authz:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                              disabled: true
+                        - match:
+                            path: /auth/activate
                             headers:
                               - name: ":method"
                                 string_match: { exact: GET }

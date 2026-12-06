@@ -41,13 +41,8 @@ impl ScimSearchDiscovery {
     /// Rejects invalid endpoint, trust or service-account credentials.
     pub fn new(config: &ScimPrincipalDiscoveryProperties) -> Result<Self, PrincipalDiscoveryError> {
         let (endpoint, client) = Self::transport(config)?;
-        let bearer = bearer_provider(
-            &config.discovery_id,
-            &config.auth,
-            client.clone(),
-            "",
-            config.allow_insecure_http,
-        )?;
+        let bearer =
+            bearer_provider("scim", &config.auth, client.clone(), "", config.allow_insecure_http)?;
         Ok(Self { config: config.clone(), endpoint, client, bearer })
     }
 
@@ -68,9 +63,7 @@ impl ScimSearchDiscovery {
                 "SCIM endpoint must use HTTPS without URL credentials, query or fragment",
             ));
         }
-        if config.discovery_id.is_empty()
-            || config.issuer.is_empty()
-            || config.response_max_bytes == 0
+        if config.response_max_bytes == 0
             || config.connect_timeout.is_zero()
             || config.request_timeout.is_zero()
             || !(1..=PrincipalSearchQuery::MAX_PAGE_SIZE).contains(&config.max_page_size)
@@ -83,9 +76,9 @@ impl ScimSearchDiscovery {
         ))
     }
 
-    fn invalid_response(&self, message: &str) -> PrincipalDiscoveryError {
+    fn invalid_response(message: &str) -> PrincipalDiscoveryError {
         PrincipalDiscoveryError::InvalidResponse {
-            provider_id: self.config.discovery_id.clone(),
+            provider_id: "scim".into(),
             message: message.into(),
         }
     }
@@ -109,7 +102,7 @@ impl ScimSearchDiscovery {
         let token = self.bearer.bearer_token().await?;
         let response = self.client.get(url).bearer_auth(&token).send().await.map_err(|_| {
             PrincipalDiscoveryError::Transport {
-                provider_id: self.config.discovery_id.clone(),
+                provider_id: "scim".into(),
                 operation: "search",
                 reason: "SCIM transport failed",
             }
@@ -119,12 +112,12 @@ impl ScimSearchDiscovery {
         }
         if !response.status().is_success() {
             return Err(PrincipalDiscoveryError::HttpStatus {
-                provider_id: self.config.discovery_id.clone(),
+                provider_id: "scim".into(),
                 operation: "search",
                 status: response.status().as_u16(),
             });
         }
-        response_json(&self.config.discovery_id, response, self.config.response_max_bytes).await
+        response_json("scim", response, self.config.response_max_bytes).await
     }
 
     fn projection(
@@ -133,28 +126,26 @@ impl ScimSearchDiscovery {
         kind: PrincipalKind,
     ) -> Result<PrincipalProjection, PrincipalDiscoveryError> {
         let id = resource
-            .get("externalId")
+            .get("id")
             .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .or_else(|| resource.get("id").and_then(Value::as_str))
             .filter(|value| !value.is_empty() && value.trim() == *value)
-            .ok_or_else(|| self.invalid_response("SCIM resource requires a stable id"))?;
+            .ok_or_else(|| Self::invalid_response("SCIM resource requires a stable id"))?;
         let name = resource
             .get("displayName")
             .or_else(|| resource.get("userName"))
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| self.invalid_response("SCIM resource requires a name"))?;
+            .ok_or_else(|| Self::invalid_response("SCIM resource requires a name"))?;
         let attributes = resource
             .as_object()
-            .ok_or_else(|| self.invalid_response("SCIM resource must be an object"))?
+            .ok_or_else(|| Self::invalid_response("SCIM resource must be an object"))?
             .iter()
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         Ok(PrincipalProjection {
             reference: ExternalPrincipalRef {
-                provider_id: self.config.discovery_id.clone(),
-                issuer: self.config.issuer.clone(),
+                provider_id: "scim".into(),
+                issuer: self.config.issuer(),
                 external_id: if kind == PrincipalKind::Group {
                     format!("group:{id}")
                 } else {
@@ -189,8 +180,8 @@ impl IPrincipalDiscovery<PrincipalSearchQuery> for ScimSearchDiscovery {
     fn provider(&self) -> &'static str {
         "FED_SCIM"
     }
-    fn provider_id(&self) -> &str {
-        &self.config.discovery_id
+    fn provider_id(&self) -> &'static str {
+        "scim"
     }
 
     async fn discover(
@@ -206,7 +197,7 @@ impl IPrincipalDiscovery<PrincipalSearchQuery> for ScimSearchDiscovery {
             if !query.supports_kind(kind) {
                 continue;
             }
-            let offset = query.offset_cursor(&self.config.discovery_id, stream)?;
+            let offset = query.offset_cursor("scim", stream)?;
             let limit = query.per_provider_limit.min(self.config.max_page_size);
             let filter = format!(
                 "{attribute} co {}",
@@ -217,9 +208,11 @@ impl IPrincipalDiscovery<PrincipalSearchQuery> for ScimSearchDiscovery {
             let items = response
                 .get("Resources")
                 .and_then(Value::as_array)
-                .ok_or_else(|| self.invalid_response("SCIM response requires Resources"))?;
+                .ok_or_else(|| Self::invalid_response("SCIM response requires Resources"))?;
             if items.len() > limit as usize {
-                return Err(self.invalid_response("SCIM response exceeds the requested page size"));
+                return Err(Self::invalid_response(
+                    "SCIM response exceeds the requested page size",
+                ));
             }
             for item in items {
                 result.principals.push(self.projection(item, kind)?);
@@ -227,10 +220,10 @@ impl IPrincipalDiscovery<PrincipalSearchQuery> for ScimSearchDiscovery {
             let total = response
                 .get("totalResults")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| self.invalid_response("SCIM response requires totalResults"))?;
+                .ok_or_else(|| Self::invalid_response("SCIM response requires totalResults"))?;
             if u64::from(offset) + (items.len() as u64) < total {
                 result.next_cursors.insert(
-                    PrincipalSearchQuery::cursor_key(&self.config.discovery_id, stream),
+                    PrincipalSearchQuery::cursor_key("scim", stream),
                     (offset + limit).to_string(),
                 );
             }
@@ -242,9 +235,7 @@ impl IPrincipalDiscovery<PrincipalSearchQuery> for ScimSearchDiscovery {
         &self,
         reference: &ExternalPrincipalRef,
     ) -> Result<Option<PrincipalProjection>, PrincipalDiscoveryError> {
-        if reference.provider_id != self.config.discovery_id
-            || reference.issuer != self.config.issuer
-        {
+        if reference.provider_id != "scim" || reference.issuer != self.config.issuer() {
             return Err(PrincipalDiscoveryError::UnknownProvider(reference.provider_id.clone()));
         }
         let (kind, id) = reference
@@ -256,27 +247,39 @@ impl IPrincipalDiscovery<PrincipalSearchQuery> for ScimSearchDiscovery {
         if id.is_empty() {
             return Err(invalid("SCIM reference requires an external id"));
         }
-        let filter = format!(
-            "externalId eq {} or id eq {}",
-            serde_json::to_string(id).map_err(|_| invalid("cannot encode SCIM filter"))?,
-            serde_json::to_string(id).map_err(|_| invalid("cannot encode SCIM filter"))?
-        );
-        let response = self.page(kind, filter, 0, 2).await?;
-        let items = response
-            .get("Resources")
-            .and_then(Value::as_array)
-            .ok_or_else(|| self.invalid_response("SCIM response requires Resources"))?;
-        let mut matches = items
-            .iter()
-            .map(|item| self.projection(item, kind))
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .filter(|entry| entry.reference == *reference);
-        let result = matches.next();
-        if matches.next().is_some() {
-            return Err(self.invalid_response("SCIM reference resolves to multiple resources"));
+        let mut url = self.endpoint.clone();
+        url.path_segments_mut()
+            .map_err(|()| invalid("SCIM endpoint is not hierarchical"))?
+            .pop_if_empty()
+            .push(if kind == PrincipalKind::Group { "Groups" } else { "Users" })
+            .push(id);
+        let token = self.bearer.bearer_token().await?;
+        let response = self.client.get(url).bearer_auth(&token).send().await.map_err(|_| {
+            PrincipalDiscoveryError::Transport {
+                provider_id: "scim".into(),
+                operation: "resolve",
+                reason: "SCIM transport failed",
+            }
+        })?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
         }
-        Ok(result)
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            self.bearer.invalidate_bearer_token(&token).await;
+        }
+        if !response.status().is_success() {
+            return Err(PrincipalDiscoveryError::HttpStatus {
+                provider_id: "scim".into(),
+                operation: "resolve",
+                status: response.status().as_u16(),
+            });
+        }
+        let resource = response_json("scim", response, self.config.response_max_bytes).await?;
+        let projection = self.projection(&resource, kind)?;
+        if projection.reference != *reference {
+            return Err(Self::invalid_response("SCIM resource does not match the requested id"));
+        }
+        Ok(Some(projection))
     }
 }
 

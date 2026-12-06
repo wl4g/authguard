@@ -38,7 +38,7 @@ Release workflow separately verifies actual GHCR manifests and chart pulls.
 
 Scenario 04 additionally starts the real current AuthN/AuthZ processes with disposable SQLite and PostgreSQL, a
 generated TLS CA, real Envoy and Keycloak, and production Web assets; it exercises native user/workload OIDC,
-OIDC/SAML federation, and all four SDKs/five example stacks without simulating authentication or authorization. Its LDAP fixture uses verified LDAPS. The loopback Keycloak HTTP and PostgreSQL fixtures are external test dependencies for protocol/storage conformance; this scenario does not claim full deployed middleware transport coverage. Run it through
+OIDC/SAML federation, and all four SDKs/five example stacks without simulating authentication or authorization. Its LDAP, Keycloak and PostgreSQL fixtures use verified TLS. Scenario 24 separately verifies the five deployed business services' workload-to-notification flow; common proof vectors live in `standalone/workload_identity.py`. Run native OIDC conformance through
 `runner.py --scenario 04`; reports follow the same standard directory rules. These temporary process/container fixtures clean themselves and do not create Kubernetes Pods.
 
 The suite deploys the complete request path through Kubernetes or Docker Compose:
@@ -66,7 +66,7 @@ growth result, then asks its long-lived NotificationClient to deliver it. That c
 the SDK's `AuthguardAuthnClient.fromEnv().forWorkloadIdentity()` entry and feature (language-equivalent
 function) to create a reusable cached `WorkloadIdentityClient` from `authn/workloadidentity/` and acquire
 an OIDC access token using the service's mounted RSA key. Both token issuance and notification invocation use the real HTTPS
-Envoy gateway. Scenario 23 checks canonical WORKLOAD claims, ten deliveries across five
+Envoy gateway. Scenario 24 checks canonical WORKLOAD claims, ten deliveries across five
 profiles, and zero business arrivals for missing/tampered/expired/wrong-audience tokens,
 missing scope, ungranted services and a USER with the same notification role. The PDP
 requires WORKLOAD kind plus `scope=api` and an explicit action/resource grant. This API
@@ -98,10 +98,12 @@ customer-growth-analysis-platform/
     context.py                         VerificationContext and shared runtime/result contract
     scenarios.json                     shared verification inputs and expected outcomes
     infra/s00..s03_*.py, s05_*.py, s06_*.py
-    authn/federation/s10..s17_*.py      provider-specific OAuth2, OIDC, SAML and LDAP
-    authn/standalone/s04_*.py, s18..s23_*.py
+    authn/federation/s10..s18_*.py      provider-specific OAuth2, OIDC, SAML and LDAP
+    authn/standalone/s04_*.py, s19..s24_*.py
                                        native OIDC conformance, credentials and workload SA
-    authz/s30_*.py, s31_*.py
+    authn/standalone/account.py, workload_identity.py
+                                       shared account/TOTP state and workload proof helpers
+    authz/s30_*.py, s31_*.py, s32_*.py
     web/s40..s42_*.py
     otel/s50_metrics.py, s51_tracing.py, s52_logs.py
   util/
@@ -455,7 +457,7 @@ Persistent-state checks follow the function being exercised:
 | Scenario | Persistent assertions |
 | --- | --- |
 | 00 infrastructure | AuthGuard IAM schema migrations |
-| 10–22 authentication | identity bindings, active password/TOTP/WebAuthn credentials, canonical CAIP identities |
+| 10–24 authentication | identity bindings, active password/TOTP/WebAuthn credentials, canonical CAIP identities |
 | 30 administrator pre-authorization | materialized enterprise Principals, roles, actions and bindings |
 | 31 gateway/business CRUD | five business schemas/tables, denied cross-schema privileges and row results |
 | 40 browser administration | Action counts restored and deleted Principals leave no identity/credential rows |
@@ -534,9 +536,9 @@ password/TOTP, OIDC, wallet and WebAuthn settings stay in their own domains; fed
 one LDAP, OIDC and SAML server plus the `oauth2.providers` registry. AuthZ contains singular
 `principal_discovery` connectors, `identity`, and `scope_delivery`.
 
-Cryptographic values use `*_base64` and `*_file`. Nonempty base64 wins; invalid supplied
-base64 fails instead of falling back. Files contain raw PEM/bytes, while `secrets.env_file`
-contains a role-specific `KEY=VALUE` bundle. Hardcoded credential references use names such
+Cryptographic values use only `*_base64: ${AG_...}` and reject invalid Base64.
+`AG_RUNTIME_CONFIG_ENV_FILE` selects one role-specific `KEY=VALUE` bundle; it is a
+deployment input, not a runtime YAML `secrets` block. Hardcoded credential references use names such
 as `${AG_AUTHN_OAUTH2_GITHUB_SECRET}`, `${AG_AUTHN_RESIGN_PRIVATE_KEY_BASE64}` and
 `${AG_AUTHZ_DISCOVERY_KEYCLOAK_CLIENT_ID}`. Automatic structural overrides retain the
 `AUTHGUARD__` separator, for example `AUTHGUARD__SERVER__AUTHZ__API_HTTP_BIND` and
@@ -547,8 +549,8 @@ which are runtime substitutions rather than environment variables.
 
 Discovery HTTP connectors accept a pre-issued bearer `auth.api_key` or standard
 `auth.private_key_jwt` client credentials. The latter signs an assertion using
-`private_key_base64`/`private_key_file`; a client secret is not an asymmetric signing key.
-Optional `tls.trust_ca_cert_base64`/`trust_ca_cert_file` configures provider trust. LDAP search
+`private_key_base64`; a client secret is not an asymmetric signing key.
+Optional `tls.enabled`/`tls.trust_ca_cert_base64` configures provider trust. LDAP search
 values are RFC 4515 escaped before replacing every `{0}` placeholder. The example person
 filter matches `uid` or `mail`; directory attribute names such as `displayName` remain wire values.
 
@@ -557,13 +559,13 @@ filter matches `uid` or `mail`; directory attribute names such as `displayName` 
 The platform installs cert-manager once. The Chart's optional `certmanager.enabled` defaults
 to false, while `certmanager.pki` selects shared infrastructure issuers. A private CA is created
 automatically when no external issuer is supplied. AuthGuard role identity overrides belong to
-`authguard.authn.certs` and `authguard.authz.certs`; their `dns`, `caCertificates`, and
+`authguard.authn.certs` and `authguard.authz.certs`; their `dns` and
 `serviceAccount` settings also stay with the consuming service. Business charts own their
 `Certificate` objects and reference the same infrastructure Issuer/ClusterIssuer. A common
 platform ClusterIssuer preserves one Root CA across namespaces without distributing its private key.
 
-The complete Kubernetes E2E creates **22 managed Certificate objects: one private Root CA
-and 21 distinct leaf identities**. Replicas, API ports and Redis nodes reuse their service's
+The complete Kubernetes E2E creates **23 managed Certificate objects: one private Root CA
+and 22 distinct leaf identities**. Replicas, API ports and Redis nodes reuse their service's
 identity; they do not require separate keys.
 
 | Owner | Identity / TLS Secret | Count |
@@ -572,7 +574,7 @@ identity; they do not require separate keys.
 | AuthGuard services | `authguard-authn-tls`, `authguard-authz-tls`, `authguard-web-tls` | 3 |
 | Public Gateway | `authguard-gateway-tls` | 1 |
 | Bundled middleware | `postgresql-tls`, `authguard-redis-tls`, `authguard-jaeger-tls` | 3 |
-| Identity / chain fixtures | `keycloak-tls`, `ldap-tls`, `mock-idp-tls`, `anvil-tls`, `solana-tls` | 5 |
+| Identity / mail / chain fixtures | `keycloak-tls`, `ldap-tls`, `mock-idp-tls`, `mailpit-tls`, `anvil-tls`, `solana-tls` | 6 |
 | Business services | `go-sqlx-tls`, `rust-sqlx-tls`, `python-sqlalchemy-tls`, `spring-jdbc-tls`, `spring-jpa-tls`, `notification-tls` | 6 |
 | Envoy control plane | `envoy-gateway`, `envoy`, `envoy-rate-limit` | 3 |
 
@@ -592,8 +594,8 @@ internal services continue trusting the same private Root CA.
 Credential providers select separate `authnSecretName` and `authzSecretName` references under
 `secrets.kubernetes`, `secrets.gcp`, `secrets.aws`, or `secrets.vault`. Private JWT signing keys,
 passwords and externally supplied certificate material use these role-specific sources; managed
-server identities are issued by cert-manager. Static external CA references belong to the consuming
-role's `caCertificates`; there is no generic `secrets.files` mount. Each service has its own key,
+server identities are issued by cert-manager. Upstream CA values belong to the consuming role env bundle; there is no generic
+credential-file mount. Each service has its own key,
 while API ports and replicas reuse that service identity.
 
 Public Gateway certificates may opt into `certmanager.pki.acme` with a real public domain,
@@ -625,3 +627,18 @@ checks ownership, role-specific secrets and private/public issuer render contrac
 mode it additionally boots/reuses real cert-manager and verifies a signed probe Certificate against
 the namespace CA without reading the signing private key. In Docker mode those issuer/render
 contracts are fixtures; real cert-manager issuance belongs to the Kubernetes evidence.
+
+Scenario 25 verifies public email registration against Cloudflare's actual HTTPS Siteverify
+service using its official dummy keys, and reads the verification message from a real
+TLS-required Mailpit SMTP server. The dummy API returns the reserved `example.com`
+hostname without an action, so only this fixture declares that hostname and an empty
+Turnstile action. Production keeps a real site key, a bound action and its own application
+hosts; there is no test-key bypass in AuthN. SMTP and mailbox credentials are fixture-only.
+This verifies integration and error handling; production bot-detection efficacy requires
+operator-owned Turnstile keys and is not covered by the dummy-key results.
+New users prove email ownership or use an administrator-issued, one-use invitation, then
+set a password and enroll TOTP before obtaining an AS session. Defaults enable both modes,
+expire activation links after one hour, and lock normalized email/IP registration attempts
+for 72 hours. All requests and browser flows run through the standard runner. Scenario 04
+uses explicitly provisioned legacy password fixtures to retain first-factor/TOTP migration
+coverage; registration is disabled there and tested independently by scenario 25.

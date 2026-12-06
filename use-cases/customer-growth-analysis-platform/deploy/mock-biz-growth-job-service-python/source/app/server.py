@@ -166,7 +166,7 @@ def create_app() -> Flask:
         return str(error), 403
 
     original_wsgi = app.wsgi_app
-    authz_client = AuthguardAuthzClient.from_env()
+    authz_client = AuthguardAuthzClient.from_env().for_application("growth-job-service-python")
     secured_wsgi = authz_client.for_wsgi_middleware(original_wsgi)
 
     def authguard_wsgi(environ: dict[str, Any], start_response: Any) -> Any:

@@ -12,6 +12,7 @@ import (
 )
 
 type AuthguardAuthzClient struct {
+	gateway   *filter.GatewayTokenVerifier
 	resolvers []access.IAccessContextResolver
 }
 
@@ -35,12 +36,23 @@ func NewAuthguardAuthzClientFromEnv() (*AuthguardAuthzClient, error) {
 	return NewAuthguardAuthzClient(resolvers...), nil
 }
 
+func (client *AuthguardAuthzClient) ForApplication(application string) (*AuthguardAuthzClient, error) {
+	gateway, err := filter.NewGatewayTokenVerifierFromEnv(application)
+	if err != nil {
+		return nil, err
+	}
+	client.gateway = gateway
+	return client, nil
+}
+
 func (client *AuthguardAuthzClient) ForHTTPMiddleware() filter.AccessMiddleware {
-	return filter.NewAccessMiddleware(client.resolvers...)
+	return filter.AccessMiddleware{AccessFilter: client.ForAccessFilter()}
 }
 
 func (client *AuthguardAuthzClient) ForAccessFilter() filter.AccessFilter {
-	return filter.NewAccessFilter(client.resolvers...)
+	result := filter.NewAccessFilter(client.resolvers...)
+	result.GatewayVerifier = client.gateway
+	return result
 }
 
 func (client *AuthguardAuthzClient) CurrentScopeForAction(ctx context.Context, action string, mapping model.ResourceSQLMapping) (model.SqlScope, error) {

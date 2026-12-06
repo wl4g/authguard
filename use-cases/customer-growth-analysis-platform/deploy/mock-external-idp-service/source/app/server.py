@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -16,6 +17,7 @@ import time
 from urllib.parse import urlencode, urlsplit
 
 from flask import Flask, Response, jsonify, redirect, request
+from app.directory import DirectoryError, DirectoryRepository
 
 CLIENTS = {
     "e2e-authguard-github-client": {
@@ -55,6 +57,11 @@ CLIENTS = {
         "identity": {"openid": "qq-open-001"},
     },
 }
+CLIENTS["e2e-authguard-entraid-client"] = {
+    "provider": "entraid",
+    "secret": os.environ.get("MOCK_IDP_ENTRAID_CLIENT_SECRET", ""),
+    "identity": {"id": "714e5c0d-4839-431b-ac3a-6494a23200df", "displayName": "Corporate Entra Analyst", "userPrincipalName": "entra-analyst@example-corp.example", "mail": "entra-analyst@example-corp.example"},
+}
 AUTHORIZATION_CODES: dict[str, dict[str, str]] = {}
 ACCESS_TOKENS: dict[str, str] = {}
 EXPECTED_SCOPES = {
@@ -63,11 +70,74 @@ EXPECTED_SCOPES = {
     "wechat": "snsapi_login",
     "qq": "get_user_info,get_vip_info",
     "wecom": "snsapi_base",
+    "entraid": "https://graph.microsoft.com/User.Read",
 }
 
 FAULTS: dict[str, str] = {}
 CALLS: list[dict[str, object]] = []
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 16384
+
+
+@app.before_request
+def directory_authentication():
+    if not request.path.startswith("/directory/v1/"):
+        return None
+    # Consume the bounded body before an early denial can close its TLS socket.
+    request.get_data()
+    expected = os.getenv("MOCK_IDP_DIRECTORY_ADMIN_KEY" if request.method not in {"GET", "HEAD"} else "MOCK_IDP_DIRECTORY_API_KEY", "")
+    supplied = request.headers.get("Authorization", "").removeprefix("Bearer ")
+    if not expected or not supplied:
+        return jsonify(error="invalid_directory_credentials"), 401
+    if not hmac.compare_digest(expected, supplied):
+        return jsonify(error="directory_access_denied"), 403
+    if "directory" not in app.extensions:
+        app.extensions["directory"] = DirectoryRepository()
+    return None
+
+
+@app.errorhandler(DirectoryError)
+def directory_error(failure):
+    return jsonify(error=failure.code), failure.status
+
+
+@app.get("/directory/v1/<kind>/search")
+def directory_search(kind):
+    repository = app.extensions["directory"]
+    if request.args.get("id"):
+        return jsonify(repository.get(kind, request.args["id"]))
+    try:
+        offset, limit = int(request.args.get("offset", "0")), int(request.args.get("limit", "20"))
+    except ValueError:
+        raise DirectoryError(400, "invalid_search") from None
+    return jsonify(data={"items": repository.search(kind, request.args.get("search", ""), offset, limit)})
+
+
+@app.post("/directory/v1/<kind>")
+def directory_create(kind):
+    resource = app.extensions["directory"].create(kind, request.get_json())
+    return jsonify(resource), 201, {"ETag": '"' + str(resource["revision"]) + '"'}
+
+
+@app.route("/directory/v1/<kind>/<identifier>", methods=["GET", "PATCH", "DELETE"])
+def directory_resource(kind, identifier):
+    repository = app.extensions["directory"]
+    if request.method == "GET":
+        resource = repository.get(kind, identifier)
+    else:
+        expected = request.headers.get("If-Match")
+        if expected is None:
+            raise DirectoryError(428, "revision_required")
+        try:
+            revision = int(expected.strip('"'))
+        except ValueError:
+            raise DirectoryError(400, "invalid_revision") from None
+        if request.method == "DELETE":
+            repository.delete(kind, identifier, revision)
+            return "", 204
+        resource = repository.update(kind, identifier, request.get_json(), revision)
+    return jsonify(resource), 200, {"ETag": '"' + str(resource["revision"]) + '"'}
+
 
 
 @app.before_request
@@ -93,6 +163,7 @@ def record_protocol_call():
             "/" + provider + "/o/oauth2/v2/auth",
             "/" + provider + "/oauth2.0/authorize",
             "/wecom/connect/oauth2/authorize",
+            "/entraid/11111111-2222-3333-4444-555555555555/oauth2/v2.0/authorize",
         }:
             return jsonify(error="temporarily_unavailable"), 503
         if mode == "invalid_json" and request.path not in {
@@ -101,6 +172,7 @@ def record_protocol_call():
             "/wechat/connect/qrconnect",
             "/qq/oauth2.0/authorize",
             "/wecom/connect/oauth2/authorize",
+            "/entraid/11111111-2222-3333-4444-555555555555/oauth2/v2.0/authorize",
         }:
             return Response("invalid provider JSON", mimetype="application/json")
 
@@ -223,6 +295,28 @@ def wechat_authorize():
 @app.get("/qq/oauth2.0/authorize")
 def qq_authorize():
     return _authorize("qq", "client_id")
+
+
+# Local Microsoft v2 wire contract; this does not claim live Microsoft cloud validation.
+@app.get("/entraid/11111111-2222-3333-4444-555555555555/oauth2/v2.0/authorize")
+def entraid_authorize():
+    if request.args.get("code_challenge_method") != "S256" or not request.args.get("code_challenge"):
+        return jsonify(error="invalid_request"), 400
+    return _authorize("entraid", "client_id")
+
+
+@app.post("/entraid/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token")
+def entraid_token():
+    client_id, client_secret = _client_credentials()
+    response = _exchange_token("entraid", request.form.get("code", ""), client_id,
+                               client_secret, request.form.get("redirect_uri", ""),
+                               request.form.get("grant_type", ""), request.form.get("code_verifier", ""))
+    return response if isinstance(response, tuple) else jsonify(**response, expires_in=3600, token_type="Bearer")
+
+
+@app.get("/entraid/graph/v1.0/me")
+def entraid_profile():
+    return _bearer_identity("entraid")
 
 
 # GitHub authorization-code token exchange:

@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 
 use super::http::{response_json, StaticBearerToken};
 use super::{BearerTokenProvider, PrincipalDiscoveryError};
-use crate::config::{DiscoveryAuthProperties, PrivateKeyJwtProperties};
+use crate::config::{DiscoveryAuthProperties, DiscoveryAuthType, PrivateKeyJwtProperties};
 use crate::utils::{jwt, key_material};
 
 /// Creates one immutable API-key or OIDC identity with its own token cache.
@@ -26,18 +26,20 @@ pub fn bearer_provider(
     default_token_endpoint: &str,
     allow_insecure_http: bool,
 ) -> Result<Arc<dyn BearerTokenProvider>, PrincipalDiscoveryError> {
-    match (&auth.api_key.is_empty(), &auth.private_key_jwt) {
-        (false, None) if valid_token(&auth.api_key) => {
+    match auth.auth_type {
+        DiscoveryAuthType::ApiKey if valid_token(&auth.api_key) => {
             Ok(Arc::new(StaticBearerToken(auth.api_key.clone())))
         }
-        (true, Some(options)) => Ok(Arc::new(PrivateKeyBearerProvider::new(
+        DiscoveryAuthType::PrivateKeyJwt => Ok(Arc::new(PrivateKeyBearerProvider::new(
             provider_id,
-            options,
+            &auth.private_key_jwt,
             client,
             default_token_endpoint,
             allow_insecure_http,
         )?)),
-        _ => Err(invalid("discovery auth requires one api_key or private_key_jwt")),
+        DiscoveryAuthType::ApiKey => {
+            Err(invalid("api_key authentication requires a valid bearer credential"))
+        }
     }
 }
 
@@ -112,14 +114,9 @@ impl PrivateKeyBearerProvider {
     }
 
     fn signing_key(&self) -> Result<jwt::JwtSigningKey, PrincipalDiscoveryError> {
-        let bytes = key_material::material_bytes(
-            &self.options.private_key_base64,
-            &self.options.private_key_file,
-        )
-        .map_err(|_| invalid("cannot load private_key_jwt signing key"))?
-        .ok_or_else(|| {
-            invalid("private_key_jwt requires private_key_base64 or private_key_file")
-        })?;
+        let bytes = key_material::material_bytes(&self.options.private_key_base64)
+            .map_err(|_| invalid("cannot load private_key_jwt signing key"))?
+            .ok_or_else(|| invalid("private_key_jwt requires private_key_base64"))?;
         let pem = std::str::from_utf8(&bytes)
             .map_err(|_| invalid("private_key_jwt signing key is not PEM"))?;
         jwt::load_signing_key(pem)

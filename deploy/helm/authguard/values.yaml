@@ -223,7 +223,7 @@ redis_cluster:
       limits: { cpu: 500m, memory: 256Mi }
 
 # Credential sources contain one role-specific KEY=VALUE payload per service.
-# Kubernetes also mounts each role's Secret keys at /etc/authguard/secrets.
+# Each service reads one projected role env file under /run/secret/authguard.
 secrets:
   provider: kubernetes  # kubernetes | gcp | aws | vault
   kubernetes:
@@ -247,6 +247,8 @@ secrets:
 # AuthN and AuthZ deployment knobs share one product root. Runtime settings
 # remain in the single authguard-config payload below.
 authguard:
+  # Shared application identities, trusted hosts and Hosted Login presentation.
+  applications: {}
   # Process-level diagnostics shared by AuthN and AuthZ. These endpoints are
   # internal and never routed through the public Gateway.
   mgmt:
@@ -261,20 +263,16 @@ authguard:
 
   # AuthN owns provider callbacks, normalization, token issuance, and account linking.
   authn:
+    extraEnvVars: []  # Process environment, e.g. an enterprise HTTPS proxy.
     certs: {}
     dns: {}
-    # External CA references: <filename>: {secretName: <name>, key: <data-key>}.
-    caCertificates: {}
+    # External trust CAs are base64 values in this role's env bundle.
     serviceAccount:
       create: true
       name: ""
       annotations: {}
     enabled: true
     replicaCount: 2
-    # Trusted relying applications rendered into the default authguard.yaml.
-    # Umbrella Charts can configure Hosted Login without replacing the complete
-    # authguard-config block.
-    applications: {}
     image:
       repository: ghcr.io/wl4g/authguard
       # Empty pins the image to this chart's appVersion.
@@ -285,8 +283,6 @@ authguard:
     # Envoy verifies only AuthN-issued canonical JWTs. External OIDC
     # discovery, callback, token exchange and ID-token validation stay in AuthN.
     canonical_jwt:
-      issuer: authguard-authn
-      audiences: [authguard]
       local_jwks:
         existing_config_map: ""
         inline: '{"keys":[]}'
@@ -344,10 +340,10 @@ authguard:
   # injection mechanism selected by the top-level `secrets` block.
   # ───────────────────────────────────────────────────────────────────
   authz:
+    extraEnvVars: []  # Process environment, e.g. an enterprise HTTPS proxy.
     certs: {}
     dns: {}
-    # External CA references: <filename>: {secretName: <name>, key: <data-key>}.
-    caCertificates: {}
+    # External trust CAs are base64 values in this role's env bundle.
     serviceAccount:
       create: true
       name: ""
@@ -421,12 +417,13 @@ authguard:
         scope_grpc_bind: {{ printf "0.0.0.0:%v" .Values.authguard.authz.service.scopeGrpcPort | quote }}
         api_key: "${AG_AUTHZ_API_KEY}"
       tls:
-        certificate_base64: ""
-        private_key_base64: ""
-        certificate_file: /etc/authguard/tls/tls.crt
-        private_key_file: /etc/authguard/tls/tls.key
+        certificate_base64: "${AG_RUNTIME_TLS_CERTIFICATE_BASE64}"
+        private_key_base64: "${AG_RUNTIME_TLS_PRIVATE_KEY_BASE64}"
+
+
       shutdown_timeout: 15s
       request:
+        trusted_proxies: []
         max_message_bytes: 1048576 # 1 MiB; extAuth normally sends headers only
         timeout: 5s
       response:
@@ -464,7 +461,11 @@ authguard:
     # The Generic Application Storage database configuration.
     storage:
       provider: Postgres
-      bootstrap_policy: null
+      bootstrap_policy:
+        revision: 0
+        actions: []
+        roles: []
+        role_bindings: []
       sqlite:
         url: "sqlite:///tmp/authguard.db"
         max_connections: 1
@@ -472,7 +473,7 @@ authguard:
       postgres:
         # URL without credentials; username/password are separate fields so the
         # password can resolve from a secret store without leaking into the URL.
-        url: {{ printf "postgresql://%s:5432/%s?sslmode=verify-full&sslrootcert=/etc/authguard/tls/ca.crt" (include "authguard.postgresqlFullname" .) .Values.postgresql.auth.database | quote }}
+        url: {{ printf "postgresql://%s:5432/%s?sslmode=verify-full&sslrootcert=/tmp/authguard-ca.crt" (include "authguard.postgresqlFullname" .) .Values.postgresql.auth.database | quote }}
         username: {{ .Values.postgresql.auth.username | quote }}
         password: ""  # e.g, Use the 'AUTHGUARD__STORAGE__POSTGRES__PASSWORD' inject from environment.
         max_connections: 20
@@ -509,195 +510,452 @@ authguard:
       canonical:
         account_linking:
           strategy: explicit
+          auto_binding_attribute: email
           authoritative_providers: []
-          allow_link: {}
-        applications: {}
-        challenge_ttl: 5m
+          allow_link:
+            oidc:
+            - github
         token:
-          issuer: {{ .Values.authguard.authn.canonical_jwt.issuer | quote }}
-          audience: {{ first .Values.authguard.authn.canonical_jwt.audiences | quote }}
+          issuer: https://auth.example.com
+          audience: authguard
           ttl: 5m
-          private_key_base64: "" # ${AG_AUTHN_CANONICAL_TOKEN_PRIVATE_KEY_BASE64}
-          private_key_file: ""
+          private_key_base64: "${AG_AUTHN_CANONICAL_TOKEN_PRIVATE_KEY_BASE64}"
+        challenge_ttl: 5m
       # Applied only after an allowed external-authorization decision. The private
       # signing key stays in Authguard; business workloads receive only its public key.
       resign:
         enabled: false
         max_ttl: 60s
-        private_key_base64: "" # ${AG_AUTHN_RESIGN_PRIVATE_KEY_BASE64}
-        private_key_file: ""
+        private_key_base64: "${AG_AUTHN_RESIGN_PRIVATE_KEY_BASE64}"
+      # The Standalone Authentication configuration.
       standalone:
-        issuer: authguard:standalone
+        # The Standalone Authentication method of Password+TOTP configuration.
         password:
           enabled: false
           min_length: 12
+          registration:
+            public:
+              enabled: true
+              # turnstile:
+              #   region: global # global | china; widget and Siteverify regions must match.
+              #   site_key: example-site-key
+              #   secret_key: "${AG_AUTHN_REGISTRATION_TURNSTILE_SECRET_KEY}"
+              #   action: registration
+              #   request_timeout: 5s
+            invitation:
+              enabled: true
+            # Shared one-use email/invitation proof lifetime; enrollment has its own TOTP deadline.
+            challenge_ttl: 1h
+            rate_limit:
+              email_attempts: 5
+              ip_attempts: 20
+              window: 1h
+              lock_ttl: 72h
+            # smtp:
+            #   enabled: true
+            #   host: smtp.example.com
+            #   port: 587
+            #   security: starttls # starttls | implicit; plaintext delivery is forbidden.
+            #   sender: "Authguard <no-reply@example.com>"
+            #   auth:
+            #     username: "${AG_AUTHN_REGISTRATION_SMTP_USERNAME}"
+            #     password: "${AG_AUTHN_REGISTRATION_SMTP_PASSWORD}"
+            #   tls:
+            #     enabled: true
+            #     trust_ca_cert_base64: "${AG_AUTHN_REGISTRATION_SMTP_TLS_CA}"
+            #   request_timeout: 10s
           totp:
             enabled: false
             challenge_ttl: 1m
-            credential_encryption_key_base64: "" # ${AG_AUTHN_PASSWORD_TOTP_KEY_BASE64}
-            credential_encryption_key_file: ""
-            issuer: AuthGuard
+            credential_encryption_key_base64: "${AG_AUTHN_PASSWORD_TOTP_KEY_BASE64}"
             digits: 6
             step_seconds: 30
             skew: 1
+        # The Standalone Authentication method of OIDC configuration.
         oidc:
           enabled: false
           authorization_code_ttl: 60s
           session_ttl: 1h
-          clients: {}
+          clients:
+            example-ui:
+              grant_types:
+              - authorization_code
+              token_endpoint_auth_method: none
+              redirect_uris:
+              - https://app.example.com/oidc/callback
+              principal_id: 019c3a51-0000-7000-8000-000000000001
+              audience: example
+              token_ttl: 5m
+              scopes:
+              - openid
+              - profile
+              claims:
+                tenant_id: example
+              jwks:
+                keys: []
+              browser_session: false
+            example-workload:
+              grant_types:
+              - client_credentials
+              token_endpoint_auth_method: private_key_jwt
+              redirect_uris: []
+              principal_id: 019c3a51-0000-7000-8000-000000000002
+              audience: example
+              token_ttl: 3m
+              scopes:
+              - api
+              claims:
+                tenant_id: example
+              jwks:
+                keys:
+                - kty: RSA
+                  kid: example
+                  use: sig
+                  alg: RS256
+                  "n": yF00cXD13CSBMW46xjiCvq4sDfpJN9oPno1f9CWXngfbuwqfINETlZlu650QyT2xt3nXyrg9_4GWRLuevP48PezjN9kObl5ZWvLwwAIbQVCYxqZ0LjISbLSF6y83_NCAVfMq6ZrNkOifTTDh-rT6nkrnPmFJN5Y7eWETfKwWH9IMnpwj8DXK8F-rDZ7B7sb-j9CS8wgY6E9gh3HJBUuCeTKfG7lR4Zu7TEy9rTeJ39h98kkTx_RkB-8GlcquUoaDs3PKX0L56KQvT5otLljC1X4Q1sITBjvyCjkqr0JVfLnssOnSnYL5qdbRP1IS1WV6PxeTr5ptW7XPpLzvZOi-0w
+                  e: AQAB
+              browser_session: false
         wallet:
           enabled: false
-          domain: ""
-          uri: ""
+          domain: app.example.com
+          uri: https://app.example.com
           statement: Sign in to AuthGuard
           rpc_timeout: 5s
           chains:
-            eip155: {}
-            solana: []
-            bip122: {}
+            eip155:
+              '1':
+                rpc: https://ethereum-rpc.example.com
+            solana:
+            - 5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp
+            bip122:
+              000000000019d6689c085ae165831e93:
+                network: mainnet
         webauthn:
           enabled: false
           challenge_ttl: 2m
-          rp_id: ""
-          rp_origin: ""
+          rp_id: app.example.com
+          rp_origin: https://app.example.com
           rp_name: AuthGuard
+      # The Federation Authentication configuration.
       federation:
+        # The Federation Authentication method of LDAP configuration.
         ldap:
           enabled: false
-          provider_id: corporate-ldap
-          issuer: ldaps://ldap.example.com
           url: ldaps://ldap.example.com:636
-          tls: null
-          base_dn: dc=example,dc=com
-          bind_dn: cn=authguard-readonly,ou=service,dc=example,dc=com
+          tls:
+            enabled: true
+            trust_ca_cert_base64: "${AG_AUTHN_LDAP_TLS_CA}"
+          base_dn: DC=Prod,DC=MyCoporate,DC=Com
+          bind_dn: CN=Authguard-Svc-Readonly,OU=Service-Account,DC=Prod,DC=MyCoporate,DC=Com
           bind_password: "${AG_AUTHN_LDAP_BIND_PASSWORD}"
-          bind_password_file: ""
-          user_filter: (&(objectClass=person)(|(uid={login})(mail={login})))
+          user_filter: (&(objectClass=person)(|(uid={login})(email={login})))
           subject_attribute: entryUUID
           display_name_attribute: displayName
+          attribute_mapping:
+            email: mail
           connect_timeout: 3s
           request_timeout: 5s
           start_tls: false
           allow_insecure: false
+        # The Federation Authentication method of OIDC configuration.
         oidc:
           enabled: false
-          provider_id: corporate-oidc
-          issuer: ""
-          client_id: ""
+          metadata_url: "https://sso.example.com/realms/example/.well-known/openid-configuration"
+          client_id: example-authguard
           client_secret: "${AG_AUTHN_OIDC_CLIENT_SECRET}"
-          callback_url: ""
-          tls: null
+          callback_url: https://auth.example.com/auth/federation/oidc/oidc/callback
+          tls:
+            enabled: true
+            trust_ca_cert_base64: "${AG_AUTHN_OIDC_TLS_CA}"
           scopes: [openid, profile, email]
           userinfo: true
-          token_introspection: null
+          token_introspection:
+            enabled: false
+            endpoint: https://sso.example.com/realms/example/protocol/openid-connect/token/introspect
+            accepted_audiences:
+            - example-authguard
           identity:
             subject: $.sub
             username: $.preferred_username
             email: $.email
-        saml:
+        # The Federation Authentication method of SAML2 configuration.
+        saml2:
           enabled: false
-          provider_id: corporate-saml
-          issuer: ""
-          entity_id: ""
-          metadata_url: ""
-          metadata_file: ""
-          callback_url: ""
-          tls: null
-          private_key_base64: ""
-          private_key_file: ""
-          certificate_base64: ""
-          certificate_file: ""
+          entity_id: https://auth.example.com
+          metadata_url: https://sso.example.com/realms/example/protocol/saml/descriptor
+          metadata_base64: ''
+          callback_url: https://auth.example.com/auth/federation/saml2/saml2/callback
+          tls:
+            enabled: true
+            trust_ca_cert_base64: "${AG_AUTHN_SAML2_TLS_CA}"
+          signing:
+            private_key_base64: "${AG_AUTHN_SAML2_PRIVATE_KEY_BASE64}"
+            certificate_base64: "${AG_AUTHN_SAML2_CERTIFICATE_BASE64}"
           name_id_format: urn:oasis:names:tc:SAML:2.0:nameid-format:persistent
-          attribute_mapping: {}
+          attribute_mapping:
+            tenant_id: tenant
           request_timeout: 10s
           allow_insecure_http: false
+        # The Federation Authentication method of OAuth2.1 configuration.
         oauth2:
-          providers: {}
-          # github:
-          #   type: oauth2
-          #   client_id: <registered-client-id>
-          #   client_secret: ${AG_AUTHN_OAUTH2_GITHUB_SECRET}
-          #   callback_url: https://<application-host>/auth/federation/oauth2/github/callback
-
-    # AuthZ consumes protocol-neutral identity and evaluates authorization policy.
+          enabled: false
+          providers:
+            github:
+              client_id: example-github
+              client_secret: ${AG_AUTHN_OAUTH2_GITHUB_SECRET}
+              callback_url: https://auth.example.com/auth/federation/oauth2/github/callback
+              authorization:
+                endpoint: https://idp.example.com/github/login/oauth/authorize
+                scopes:
+                - read:user
+                - user:email
+                query:
+                  prompt: consent
+              token:
+                endpoint: https://idp.example.com/github/login/oauth/access_token
+                method: POST
+                headers:
+                  accept: application/json
+                query:
+                  example: '{{client_id}}'
+                body:
+                  grant_type: authorization_code
+              identity:
+                endpoint: https://idp.example.com/github/user
+                subject: $.id
+                username: $.login
+                email: $.email
+                trusted_claims:
+                  tenant_id: $.tenant_id
+              tls:
+                enabled: true
+                trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_GITHUB_TLS_CA}
+            google:
+              client_id: example-google
+              client_secret: ${AG_AUTHN_OAUTH2_GOOGLE_SECRET}
+              callback_url: https://auth.example.com/auth/federation/oauth2/google/callback
+              authorization:
+                endpoint: https://idp.example.com/google/o/oauth2/v2/auth
+                scopes:
+                - profile
+                - email
+                query:
+                  prompt: consent
+              token:
+                endpoint: https://idp.example.com/google/token
+                method: POST
+                headers:
+                  Accept: application/json
+                query:
+                  example: '{{client_id}}'
+                body:
+                  grant_type: authorization_code
+              identity:
+                endpoint: https://idp.example.com/google/oauth2/v3/userinfo
+                subject: $.sub
+                username: $.name
+                email: $.email
+                trusted_claims:
+                  tenant_id: $.tenant_id
+              tls:
+                enabled: true
+                trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_GOOGLE_TLS_CA}
+            wechat:
+              client_id: example-wechat
+              client_secret: ${AG_AUTHN_OAUTH2_WECHAT_SECRET}
+              callback_url: https://auth.example.com/auth/federation/oauth2/wechat/callback
+              authorization:
+                endpoint: https://idp.example.com/wechat/connect/qrconnect
+                scopes:
+                - snsapi_login
+                query:
+                  prompt: consent
+              token:
+                endpoint: https://idp.example.com/wechat/sns/oauth2/access_token
+                method: GET
+                client_credentials: query
+                query:
+                  appid: '{{client_id}}'
+                  secret: '{{client_secret}}'
+                  code: '{{code}}'
+                  grant_type: authorization_code
+                headers:
+                  Accept: application/json
+                body:
+                  grant_type: authorization_code
+              identity:
+                subject: $.unionid
+                fallback_subject: $.openid
+                trusted_claims:
+                  tenant_id: $.tenant_id
+              tls:
+                enabled: true
+                trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_WECHAT_TLS_CA}
+            wecom:
+              client_id: example-wecom
+              client_secret: ${AG_AUTHN_OAUTH2_WECOM_SECRET}
+              callback_url: https://auth.example.com/auth/federation/oauth2/wecom/callback
+              authorization:
+                endpoint: https://idp.example.com/wecom/connect/oauth2/authorize
+                scopes:
+                - snsapi_base
+                query:
+                  agentid: '100001'
+              token:
+                endpoint: https://idp.example.com/wecom/cgi-bin/gettoken
+                method: GET
+                client_credentials: query
+                headers:
+                  Accept: application/json
+                query:
+                  example: '{{client_id}}'
+                body:
+                  grant_type: authorization_code
+              identity:
+                endpoint: https://idp.example.com/wecom/cgi-bin/auth/getuserinfo
+                subject: $.userid
+                fallback_subject: $.openid
+                trusted_claims:
+                  tenant_id: $.tenant_id
+              tls:
+                enabled: true
+                trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_WECOM_TLS_CA}
+            qq:
+              client_id: example-qq
+              client_secret: ${AG_AUTHN_OAUTH2_QQ_SECRET}
+              callback_url: https://auth.example.com/auth/federation/oauth2/qq/callback
+              authorization:
+                endpoint: https://idp.example.com/qq/oauth2.0/authorize
+                scopes:
+                - get_user_info
+                - get_vip_info
+                query:
+                  prompt: consent
+              token:
+                endpoint: https://idp.example.com/qq/oauth2.0/token
+                method: GET
+                client_credentials: query
+                query:
+                  grant_type: authorization_code
+                  client_id: '{{client_id}}'
+                  client_secret: '{{client_secret}}'
+                  code: '{{code}}'
+                  redirect_uri: '{{redirect_uri}}'
+                  fmt: json
+                headers:
+                  Accept: application/json
+                body:
+                  grant_type: authorization_code
+              identity:
+                endpoint: https://idp.example.com/qq/oauth2.0/me?fmt=json
+                subject: $.openid
+                trusted_claims:
+                  tenant_id: $.tenant_id
+              tls:
+                enabled: true
+                trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_QQ_TLS_CA}
     authz:
       principal_discovery:
+        # The principal discovery of LDAP configuration.
         ldap:
           enabled: false
-          discovery_id: corporate-ldap
-          issuer: ldaps://ldap.example.com
           url: ldaps://ldap.example.com:636
-          tls: null
-          base_dn: dc=example,dc=com
+          tls:
+            enabled: true
+            trust_ca_cert_base64: "${AG_AUTHZ_LDAP_TLS_CA}"
+          base_dn: DC=Prod,DC=MyCoporate,DC=Com
           auth:
-            bind_dn: cn=authguard-readonly,ou=service,dc=example,dc=com
+            bind_dn: CN=Authguard-Svc-Readonly,OU=Service-Account,DC=Prod,DC=MyCoporate,DC=Com
             bind_password: "${AG_AUTHZ_LDAP_BIND_PASSWORD}"
-            bind_password_file: ""
           user:
-            search_base: ou=people
+            search_base: OU=People
             object_filter: (&(objectClass=person)(|(uid={0})(mail={0})))
             id_attribute: entryUUID
-            name_attribute: cn
+            name_attribute: CN
             display_name_attribute: displayName
-            email_attribute: mail
+            email_attribute: email
             enabled_attribute: ""
-            search_attributes: [uid, mail]
+            search_attributes: [uid, email]
           group:
-            search_base: ou=groups
-            object_filter: (&(objectClass=groupOfNames)(cn={0}))
-            id_attribute: cn
-            name_attribute: cn
+            search_base: OU=Groups
+            object_filter: (&(objectClass=groupOfNames)(CN={0}))
+            id_attribute: entryUUID
+            name_attribute: CN
             display_name_attribute: displayName
-            search_attributes: [cn]
+            search_attributes: [CN]
           connect_timeout: 3s
           request_timeout: 5s
           max_page_size: 100
           allow_insecure: false
+        # The principal discovery of SCIM configuration.
         scim:
           enabled: false
-          discovery_id: corporate-scim
-          issuer: https://idp.example.com
-          endpoint: ""
-          tls: null
+          endpoint: https://idp.example.com/scim/v2
+          tls:
+            enabled: true
+            trust_ca_cert_base64: "${AG_AUTHZ_SCIM_TLS_CA}"
           auth:
+            type: api_key
             api_key: "${AG_AUTHZ_SCIM_API_KEY}"
-            private_key_jwt: null
+            private_key_jwt:
+              token_endpoint: https://idp.example.com/oidc/token
+              client_id: "${AG_AUTHZ_DISCOVERY_SCIM_CLIENT_ID}"
+              key_id: "${AG_AUTHZ_DISCOVERY_SCIM_KEY_ID}"
+              private_key_base64: "${AG_AUTHZ_DISCOVERY_SCIM_PRIVATE_KEY_BASE64}"
+              scope: discovery.read
+              max_cache_ttl: 10m
           connect_timeout: 3s
           request_timeout: 5s
           response_max_bytes: 1m
           max_page_size: 100
           allow_insecure_http: false
+        # The principal discovery of Keycloak configuration.
         keycloak:
           enabled: false
-          discovery_id: corporate-keycloak
-          base_url: ""
-          realm: ""
-          issuer: ""
-          tls: null
+          base_url: https://sso.example.com
+          realm: example
+          tls:
+            enabled: true
+            trust_ca_cert_base64: "${AG_AUTHZ_KEYCLOAK_TLS_CA}"
           auth:
+            type: api_key
             api_key: "${AG_AUTHZ_KEYCLOAK_API_KEY}"
-            private_key_jwt: null
+            private_key_jwt:
+              token_endpoint: https://idp.example.com/oidc/token
+              client_id: "${AG_AUTHZ_DISCOVERY_KEYCLOAK_CLIENT_ID}"
+              key_id: "${AG_AUTHZ_DISCOVERY_KEYCLOAK_KEY_ID}"
+              private_key_base64: "${AG_AUTHZ_DISCOVERY_KEYCLOAK_PRIVATE_KEY_BASE64}"
+              scope: discovery.read
+              max_cache_ttl: 10m
           connect_timeout: 3s
           request_timeout: 5s
           response_max_bytes: 1m
           max_page_size: 100
           allow_insecure_http: false
+        # The principal discovery of Custom configuration.
         custom:
           enabled: false
-          discovery_id: corporate-custom
-          endpoint: ""
-          issuer: ""
-          tls: null
+          endpoint: https://idp.example.com
+          tls:
+            enabled: true
+            trust_ca_cert_base64: "${AG_AUTHZ_CUSTOM_TLS_CA}"
           auth:
+            type: api_key
             api_key: "${AG_AUTHZ_CUSTOM_API_KEY}"
-            private_key_jwt: null
+            private_key_jwt:
+              token_endpoint: https://idp.example.com/oidc/token
+              client_id: "${AG_AUTHZ_DISCOVERY_CUSTOM_CLIENT_ID}"
+              key_id: "${AG_AUTHZ_DISCOVERY_CUSTOM_KEY_ID}"
+              private_key_base64: "${AG_AUTHZ_DISCOVERY_CUSTOM_PRIVATE_KEY_BASE64}"
+              scope: discovery.read
+              max_cache_ttl: 10m
           request_params:
-            path: api/v1/users/{{ "{{kind}}" }}/search
+            path: api/v1/users/{{kind}}/search
             text_param: search
             offset_param: offset
             limit_param: limit
             external_id_param: id
-            body_template: null
+            body_template: '{"query":"{{search}}","offset":{{offset}},"limit":{{limit}},"kind":"{{kind}}"}'
           response_extractor:
             array_path: /data/items
             id_attr: id
@@ -718,13 +976,10 @@ authguard:
         principal_id_claim: principal_id
         principal_kind_claim: principal_kind
         groups_claim: authguard_group_ids
+      # The consumes scope granted URNs resources APIs for biz apps.
       scope_delivery:
         direct_urn_limit: 32
         max_direct_header_bytes: 8192
         direct_context_hmac_key: "${AG_AUTHZ_SCOPE_HMAC_KEY}"
         context_ttl: 30s
         scope_token_ttl: 30s
-
-    # CSI/Vault may project a KEY=VALUE bundle through AUTHGUARD__SECRETS__ENV_FILE.
-    secrets:
-      env_file: ""

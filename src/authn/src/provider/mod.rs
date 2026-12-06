@@ -4,7 +4,7 @@ pub mod oauth2;
 pub mod oidc;
 pub(crate) mod password;
 pub(crate) mod principal;
-pub(crate) mod saml;
+pub(crate) mod saml2;
 #[cfg(feature = "web3")]
 pub(crate) mod wallet;
 pub(crate) mod webauthn;

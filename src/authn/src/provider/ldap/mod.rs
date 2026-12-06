@@ -10,21 +10,10 @@ pub(crate) struct LdapProvider {
     pub(crate) config: LdapAuthnProperties,
 }
 impl LdapProvider {
-    pub(crate) fn new(mut config: LdapAuthnProperties) -> anyhow::Result<Self> {
+    pub(crate) fn new(config: LdapAuthnProperties) -> anyhow::Result<Self> {
         config.validate()?;
         if ldap3::parse_filter(config.user_filter.replace("{login}", "user")).is_err() {
             anyhow::bail!("authn.federation.ldap.user_filter is not a valid LDAP search filter");
-        }
-        if !config.bind_password_file.is_empty() {
-            config.bind_password = std::fs::read_to_string(&config.bind_password_file)
-                .map_err(|_| {
-                    anyhow::anyhow!("authn.federation.ldap bind credential file could not be read")
-                })?
-                .trim_end_matches(['\r', '\n'])
-                .to_string();
-            if config.bind_password.is_empty() {
-                anyhow::bail!("authn.federation.ldap bind credential is empty");
-            }
         }
         Ok(Self { config })
     }
@@ -73,6 +62,7 @@ impl LdapProvider {
             let filter = config.user_filter.replace("{login}", &ldap_escape(login));
             let attrs = [&config.subject_attribute, &config.display_name_attribute]
                 .into_iter()
+                .chain(config.attribute_mapping.values())
                 .filter(|s| !s.is_empty())
                 .map(String::as_str)
                 .collect::<Vec<_>>();
@@ -105,11 +95,20 @@ impl LdapProvider {
                 .success()
                 .map_err(|_| ProviderError::InvalidCredentials("invalid credentials"))?;
             let name = Self::attribute(&entry, &config.display_name_attribute).unwrap_or(login);
+            let mut claims = BTreeMap::from([
+                ("display_name".to_string(), json!(name)),
+                ("username".to_string(), json!(login)),
+            ]);
+            for (name, attribute) in &config.attribute_mapping {
+                if let Some(value) = Self::attribute(&entry, attribute) {
+                    claims.insert(name.clone(), json!(value));
+                }
+            }
             Ok(ExternalIdentity {
-                provider: config.provider_id.clone(),
-                issuer: config.issuer.clone(),
+                provider: "ldap".into(),
+                issuer: config.issuer().to_string(),
                 subject,
-                claims: BTreeMap::from([("display_name".to_string(), json!(name))]),
+                claims,
             })
         }
         .await;

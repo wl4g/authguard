@@ -37,7 +37,7 @@ struct FederationAuthnMetadata {
     ldap: FederationProtocolMetadata<LdapMetadata>,
     oauth2: FederationProtocolMetadata<ProviderMetadata>,
     oidc: FederationProtocolMetadata<ProviderMetadata>,
-    saml: FederationProtocolMetadata<ProviderMetadata>,
+    saml2: FederationProtocolMetadata<ProviderMetadata>,
 }
 
 #[derive(Debug, Serialize)]
@@ -65,7 +65,6 @@ struct StandaloneAuthnMetadata {
 struct ProviderMetadata {
     enabled: bool,
     id: String,
-    issuer: String,
     authorization_endpoint: String,
 }
 
@@ -88,11 +87,33 @@ struct PasswordMetadata {
     enabled: bool,
     login_endpoint: &'static str,
     registration_endpoint: &'static str,
-    totp: TotpMetadata,
+    registration: RegistrationMetadata,
+    totp: FeatureMetadata,
 }
 
 #[derive(Debug, Serialize)]
-struct TotpMetadata {
+#[serde(rename_all = "camelCase")]
+struct RegistrationMetadata {
+    public: PublicRegistrationMetadata,
+    invitation: FeatureMetadata,
+    challenge_ttl_seconds: u64,
+    activation_info_endpoint: &'static str,
+    activation_challenge_endpoint: &'static str,
+    activation_verify_endpoint: &'static str,
+    link_endpoint: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PublicRegistrationMetadata {
+    enabled: bool,
+    site_key: String,
+    widget_script: String,
+    action: String,
+}
+
+#[derive(Debug, Serialize)]
+struct FeatureMetadata {
     enabled: bool,
 }
 
@@ -122,9 +143,8 @@ struct WalletMetadata {
 struct LdapMetadata {
     enabled: bool,
     id: String,
-    issuer: String,
     login_endpoint: &'static str,
-    totp: TotpMetadata,
+    totp: FeatureMetadata,
 }
 
 #[derive(Debug, Serialize)]
@@ -142,7 +162,7 @@ impl MetaHandler {
         let application_config = AppConfig::get();
         let config = application_config.get_authn();
         let application =
-            ApplicationResolver::new(config, &headers).resolve()?.map(|application| {
+            ApplicationResolver::new(&application_config, &headers).resolve()?.map(|application| {
                 BizAppMetadata {
                     id: application.id,
                     display_name: application.display_name,
@@ -265,29 +285,26 @@ impl MetaHandler {
         let mut oidc = Vec::new();
         let mut saml = Vec::new();
         for (id, provider) in &config.provider_configs() {
-            let (protocol, issuer, providers) = match provider {
-                ProviderProperties::Oidc(properties) => ("oidc", &properties.issuer, &mut oidc),
-                ProviderProperties::OAuth2(properties)
-                | ProviderProperties::OAuth2Like(properties) => {
-                    ("oauth2", &properties.issuer, &mut oauth2)
+            let (protocol, providers) = match provider {
+                ProviderProperties::Oidc(_) => ("oidc", &mut oidc),
+                ProviderProperties::OAuth2(_) | ProviderProperties::OAuth2Like(_) => {
+                    ("oauth2", &mut oauth2)
                 }
-                ProviderProperties::Saml(properties) => ("saml", &properties.issuer, &mut saml),
+                ProviderProperties::Saml2(_) => ("saml2", &mut saml),
                 ProviderProperties::Custom(_) => continue,
             };
             providers.push(ProviderMetadata {
                 enabled: true,
                 id: id.clone(),
-                issuer: issuer.clone(),
                 authorization_endpoint: format!("/auth/federation/{protocol}/{id}/connect"),
             });
         }
         let ldap = if config.federation.ldap.enabled {
             vec![LdapMetadata {
                 enabled: true,
-                id: config.federation.ldap.provider_id.clone(),
-                issuer: config.federation.ldap.issuer.clone(),
+                id: "ldap".into(),
                 login_endpoint: "/auth/federation/ldap/verify",
-                totp: TotpMetadata { enabled: config.standalone.password.totp.enabled },
+                totp: FeatureMetadata { enabled: config.standalone.password.totp.enabled },
             }]
         } else {
             Vec::new()
@@ -299,7 +316,7 @@ impl MetaHandler {
                 ldap: FederationProtocolMetadata::new(ldap),
                 oauth2: FederationProtocolMetadata::new(oauth2),
                 oidc: FederationProtocolMetadata::new(oidc),
-                saml: FederationProtocolMetadata::new(saml),
+                saml2: FederationProtocolMetadata::new(saml),
             },
             standalone: StandaloneAuthnMetadata {
                 oidc: server.unwrap_or_default(),
@@ -307,7 +324,47 @@ impl MetaHandler {
                     enabled: config.standalone.password.enabled,
                     login_endpoint: "/auth/password/verify",
                     registration_endpoint: "/auth/password/register",
-                    totp: TotpMetadata { enabled: config.standalone.password.totp.enabled },
+                    registration: RegistrationMetadata {
+                        public: PublicRegistrationMetadata {
+                            enabled: config.standalone.password.enabled
+                                && config.standalone.password.registration.public.enabled,
+                            site_key: config
+                                .standalone
+                                .password
+                                .registration
+                                .public
+                                .turnstile
+                                .site_key
+                                .clone(),
+                            widget_script: format!(
+                                "{}/turnstile/v0/api.js?render=explicit",
+                                config.standalone.password.registration.public.turnstile.origin()
+                            ),
+                            action: config
+                                .standalone
+                                .password
+                                .registration
+                                .public
+                                .turnstile
+                                .action
+                                .clone(),
+                        },
+                        invitation: FeatureMetadata {
+                            enabled: config.standalone.password.enabled
+                                && config.standalone.password.registration.invitation.enabled,
+                        },
+                        challenge_ttl_seconds: config
+                            .standalone
+                            .password
+                            .registration
+                            .challenge_ttl
+                            .as_secs(),
+                        activation_info_endpoint: "/auth/password/activation/info",
+                        activation_challenge_endpoint: "/auth/password/activation/challenge",
+                        activation_verify_endpoint: "/auth/password/activation/verify",
+                        link_endpoint: "/auth/password/link",
+                    },
+                    totp: FeatureMetadata { enabled: config.standalone.password.totp.enabled },
                 },
                 webauthn: WebauthnMetadata {
                     enabled: config.standalone.password.enabled

@@ -135,7 +135,7 @@ impl WalletStandaloneHandler {
         Json(request): Json<WalletVerifyRequest>,
     ) -> Result<LoginResponse, ApiError> {
         let return_to = crate::router::appresolver::ApplicationResolver::new(
-            authguard_common::config::AppConfig::get().get_authn(),
+            &authguard_common::config::AppConfig::get(),
             &headers,
         )
         .validate_return_to(&request.return_to)?;

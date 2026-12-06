@@ -72,7 +72,7 @@ fn canonical_issuer_accepts_a_base64_pkcs8_key() {
     config.standalone.password.enabled = true;
     config.canonical.token.private_key_base64 =
         base64::Engine::encode(&base64::engine::general_purpose::STANDARD, TEST_PRIVATE_KEY);
-    config.canonical.token.private_key_file = "/unreadable/key.pem".into();
+
     OidcIssuer::from_config(&config).expect("base64 canonical token key");
 }
 

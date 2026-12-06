@@ -12,6 +12,7 @@ pub(super) struct KeycloakUser {
     pub(super) first_name: Option<String>,
     pub(super) last_name: Option<String>,
     pub(super) email: Option<String>,
+    pub(super) email_verified: Option<bool>,
     pub(super) enabled: Option<bool>,
     pub(super) service_account_client_id: Option<String>,
     #[serde(default)]

@@ -8,12 +8,18 @@ import java.util.List;
 
 public class AuthguardAccessFilter implements AutoCloseable {
   private final List<AuthguardAccess.IAccessContextResolver> resolvers;
+  private final AuthguardGatewayTokenVerifier gateway;
 
   public AuthguardAccessFilter() {
     this(new AuthguardAccess.HeaderAccessContextResolver());
   }
 
   public AuthguardAccessFilter(AuthguardAccess.IAccessContextResolver... resolvers) {
+    this(null, resolvers);
+  }
+
+  public AuthguardAccessFilter(AuthguardGatewayTokenVerifier gateway, AuthguardAccess.IAccessContextResolver... resolvers) {
+    this.gateway = gateway;
     this.resolvers = Arrays.stream(resolvers).filter(resolver -> resolver != null).toList();
   }
 
@@ -21,16 +27,17 @@ public class AuthguardAccessFilter implements AutoCloseable {
     return enterHeadersInternal(
         request.header(AuthguardUtils.ACCESS_CONTEXT_HEADER),
         request.header(AuthguardUtils.SCOPE_TOKEN_HEADER),
-        request.header(AuthguardUtils.REQUEST_ID_HEADER));
+        request.header(AuthguardUtils.REQUEST_ID_HEADER), request.header("authorization"));
   }
 
   public AccessScope enterHeaders(String encodedAccessContext, String scopeToken) {
-    return enterHeadersInternal(encodedAccessContext, scopeToken, null);
+    return enterHeadersInternal(encodedAccessContext, scopeToken, null, null);
   }
 
   private AccessScope enterHeadersInternal(
-      String encodedAccessContext, String scopeToken, String requestId) {
+      String encodedAccessContext, String scopeToken, String requestId, String authorization) {
     AuthguardAccess.ContextHolder.clear();
+    String principal = gateway != null && (hasText(encodedAccessContext) || hasText(scopeToken)) ? gateway.verify(authorization) : null;
     AuthguardUtils.logDebug(
         "authguard.access_filter.started",
         "request_id",
@@ -65,6 +72,7 @@ public class AuthguardAccessFilter implements AutoCloseable {
         var resolved = resolver.resolve(headers);
         if (resolved.isPresent()) {
           RequestAccess requestAccess = resolved.get();
+          if (principal != null && !principal.equals(requestAccess.principalId())) throw new SecurityException("gateway token and scope principal differ");
           AuthguardAccess.ContextHolder.set(requestAccess);
           AuthguardUtils.logDebug(
               "authguard.access_filter.authenticated",

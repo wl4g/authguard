@@ -1,0 +1,14 @@
+{{- if and .Values.authguard.authn.enabled .Values.envoy_gateway.ext_authz.gateway.create }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "authguard.gatewayPeersName" . }}
+  labels:
+    {{- include "authguard.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  ports: []
+  selector:
+    gateway.envoyproxy.io/owning-gateway-namespace: {{ .Release.Namespace | quote }}
+    gateway.envoyproxy.io/owning-gateway-name: {{ .Values.envoy_gateway.ext_authz.gateway.name | quote }}
+{{- end }}

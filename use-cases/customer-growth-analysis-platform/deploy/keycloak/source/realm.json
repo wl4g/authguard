@@ -181,7 +181,20 @@
         "use.jwks.url": "false",
         "use.jwks.string": "true",
         "jwks.string": "${E2E_AUTHGUARD_DISCOVERY_JWKS}"
-      }
+      },
+      "protocolMappers": [
+        {
+          "name": "scim-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "${E2E_AUTHGUARD_SCIM_AUDIENCE}",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
     },
     {
       "id": "99999999-9999-4999-8999-999999999999",
@@ -269,8 +282,20 @@
       "name": "Authguard SAML SP",
       "protocol": "saml",
       "enabled": true,
+      "protocolMappers": [
+        {
+          "name": "email",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-property-mapper",
+          "config": {
+            "user.attribute": "email",
+            "attribute.name": "email",
+            "attribute.nameformat": "Basic"
+          }
+        }
+      ],
       "redirectUris": [
-        "https://e2e-authguard-authn.customer-growth.local:8082/auth/federation/saml/e2e-authguard-saml/callback"
+        "https://e2e-authguard-authn.customer-growth.local:8082/auth/federation/saml2/saml2/callback"
       ],
       "attributes": {
         "saml.client.signature": "true",
@@ -341,7 +366,7 @@
       "id": "77777777-7777-4777-8777-777777777777",
       "secret": "${E2E_AUTHGUARD_PRINCIPAL_DISCOVERY_CLIENT_SECRET}",
       "redirectUris": [
-        "https://e2e-authguard-authn.customer-growth.local:8082/auth/federation/oidc/e2e-authguard-keycloak/callback"
+        "https://e2e-authguard-authn.customer-growth.local:8082/auth/federation/oidc/oidc/callback"
       ]
     }
   ],
@@ -500,5 +525,6 @@
       "lastName": "Job Runner",
       "serviceAccountClientId": "e2e-authguard-growth-job-runner"
     }
-  ]
+  ],
+  "scimApiEnabled": true
 }

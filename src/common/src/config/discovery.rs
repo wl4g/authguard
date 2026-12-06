@@ -19,8 +19,18 @@ pub struct PrincipalDiscoveryProperties {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DiscoveryAuthProperties {
+    #[serde(rename = "type")]
+    pub auth_type: DiscoveryAuthType,
     pub api_key: String,
-    pub private_key_jwt: Option<PrivateKeyJwtProperties>,
+    pub private_key_jwt: PrivateKeyJwtProperties,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveryAuthType {
+    #[default]
+    ApiKey,
+    PrivateKeyJwt,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -30,7 +40,6 @@ pub struct PrivateKeyJwtProperties {
     pub client_id: String,
     pub key_id: String,
     pub private_key_base64: String,
-    pub private_key_file: String,
     pub scope: String,
     #[serde(with = "humantime_serde")]
     pub max_cache_ttl: Duration,
@@ -43,7 +52,6 @@ impl Default for PrivateKeyJwtProperties {
             client_id: String::new(),
             key_id: String::new(),
             private_key_base64: String::new(),
-            private_key_file: String::new(),
             scope: String::new(),
             max_cache_ttl: Duration::from_secs(600),
         }
@@ -54,9 +62,7 @@ impl Default for PrivateKeyJwtProperties {
 #[serde(default, deny_unknown_fields)]
 pub struct KeycloakPrincipalDiscoveryProperties {
     pub enabled: bool,
-    pub discovery_id: String,
     pub base_url: String,
-    pub issuer: String,
     pub realm: String,
     pub tls: Option<ClientTlsProperties>,
     pub auth: DiscoveryAuthProperties,
@@ -74,9 +80,7 @@ impl Default for KeycloakPrincipalDiscoveryProperties {
     fn default() -> Self {
         Self {
             enabled: false,
-            discovery_id: "corporate-keycloak".into(),
             base_url: String::new(),
-            issuer: String::new(),
             realm: String::new(),
             tls: None,
             auth: DiscoveryAuthProperties::default(),
@@ -93,9 +97,7 @@ impl Default for KeycloakPrincipalDiscoveryProperties {
 #[serde(default, deny_unknown_fields)]
 pub struct LdapPrincipalDiscoveryProperties {
     pub enabled: bool,
-    pub discovery_id: String,
     pub url: String,
-    pub issuer: String,
     pub base_dn: String,
     pub tls: Option<ClientTlsProperties>,
     pub auth: LdapBindAuthProperties,
@@ -113,9 +115,7 @@ impl Default for LdapPrincipalDiscoveryProperties {
     fn default() -> Self {
         Self {
             enabled: false,
-            discovery_id: "corporate-ldap".into(),
             url: String::new(),
-            issuer: String::new(),
             base_dn: String::new(),
             tls: None,
             auth: LdapBindAuthProperties::default(),
@@ -134,7 +134,6 @@ impl Default for LdapPrincipalDiscoveryProperties {
 pub struct LdapBindAuthProperties {
     pub bind_dn: String,
     pub bind_password: String,
-    pub bind_password_file: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -157,9 +156,7 @@ pub struct LdapObjectMappingProperties {
 #[serde(default, deny_unknown_fields)]
 pub struct CustomPrincipalDiscoveryProperties {
     pub enabled: bool,
-    pub discovery_id: String,
     pub endpoint: String,
-    pub issuer: String,
     pub tls: Option<ClientTlsProperties>,
     pub auth: DiscoveryAuthProperties,
     pub request_params: CustomRequestBindingProperties,
@@ -178,9 +175,7 @@ impl Default for CustomPrincipalDiscoveryProperties {
     fn default() -> Self {
         Self {
             enabled: false,
-            discovery_id: "corporate-custom".into(),
             endpoint: String::new(),
-            issuer: String::new(),
             tls: None,
             auth: DiscoveryAuthProperties::default(),
             request_params: CustomRequestBindingProperties::default(),
@@ -248,8 +243,6 @@ impl Default for CustomResponseMappingProperties {
 #[serde(default, deny_unknown_fields)]
 pub struct ScimPrincipalDiscoveryProperties {
     pub enabled: bool,
-    pub discovery_id: String,
-    pub issuer: String,
     /// Empty keeps SCIM provisioning local; an endpoint also enables outbound discovery.
     pub endpoint: String,
     pub tls: Option<ClientTlsProperties>,
@@ -268,8 +261,6 @@ impl Default for ScimPrincipalDiscoveryProperties {
     fn default() -> Self {
         Self {
             enabled: false,
-            discovery_id: "corporate-scim".into(),
-            issuer: "https://idp.example.com/scim/example-corp".into(),
             endpoint: String::new(),
             tls: None,
             auth: DiscoveryAuthProperties::default(),
@@ -287,14 +278,12 @@ pub(super) fn validate_principal_discovery(
 ) -> anyhow::Result<()> {
     if config.ldap.enabled {
         let ldap = &config.ldap;
-        if ldap.discovery_id.trim().is_empty()
-            || ldap.url.trim().is_empty()
-            || ldap.issuer.trim().is_empty()
+        if ldap.url.trim().is_empty()
             || ldap.base_dn.trim().is_empty()
             || ldap.auth.bind_dn.trim().is_empty()
-            || (ldap.auth.bind_password.is_empty() && ldap.auth.bind_password_file.is_empty())
+            || (ldap.auth.bind_password.is_empty())
         {
-            bail!("LDAP discovery requires id, URL, issuer, base DN and bind credentials");
+            bail!("LDAP discovery requires URL, issuer, base DN and bind credentials");
         }
         validate_limits(ldap.connect_timeout, ldap.request_timeout, ldap.max_page_size, 1)?;
         for mapping in [&ldap.user, &ldap.group] {
@@ -311,9 +300,6 @@ pub(super) fn validate_principal_discovery(
     }
     if config.scim.enabled {
         let scim = &config.scim;
-        if scim.discovery_id.is_empty() || scim.issuer.is_empty() {
-            bail!("SCIM requires discovery_id and issuer");
-        }
         if !scim.endpoint.is_empty() {
             validate_http(&scim.endpoint, scim.allow_insecure_http)?;
             validate_auth(&scim.auth, "")?;
@@ -327,8 +313,8 @@ pub(super) fn validate_principal_discovery(
     }
     if config.keycloak.enabled {
         let keycloak = &config.keycloak;
-        if keycloak.discovery_id.is_empty() || keycloak.realm.is_empty() {
-            bail!("Keycloak discovery requires id and realm");
+        if keycloak.realm.is_empty() {
+            bail!("Keycloak discovery requires realm");
         }
         validate_http(&keycloak.base_url, keycloak.allow_insecure_http)?;
         validate_auth(
@@ -348,15 +334,11 @@ pub(super) fn validate_principal_discovery(
     }
     if config.custom.enabled {
         let custom = &config.custom;
-        if custom.discovery_id.is_empty()
-            || custom.issuer.is_empty()
-            || custom.request_params.path.is_empty()
+        if custom.request_params.path.is_empty()
             || custom.response_extractor.id_attr.is_empty()
             || custom.response_extractor.display_name_attr.is_empty()
         {
-            bail!(
-                "Custom discovery requires id, issuer, request path and response id/name mapping"
-            );
+            bail!("Custom discovery requires issuer, request path and response id/name mapping");
         }
         validate_http(&custom.endpoint, custom.allow_insecure_http)?;
         validate_auth(&custom.auth, "")?;
@@ -399,12 +381,13 @@ fn validate_http(value: &str, allow_insecure: bool) -> anyhow::Result<()> {
 }
 
 fn validate_auth(auth: &DiscoveryAuthProperties, default_endpoint: &str) -> anyhow::Result<()> {
-    match (&auth.api_key.is_empty(), &auth.private_key_jwt) {
-        (false, None) => Ok(()),
-        (true, Some(jwt))
-            if !jwt.client_id.is_empty()
+    let jwt = &auth.private_key_jwt;
+    match auth.auth_type {
+        DiscoveryAuthType::ApiKey if !auth.api_key.is_empty() => Ok(()),
+        DiscoveryAuthType::PrivateKeyJwt
+            if !auth.private_key_jwt.client_id.is_empty()
                 && !jwt.key_id.is_empty()
-                && (!jwt.private_key_base64.is_empty() || !jwt.private_key_file.is_empty())
+                && (!jwt.private_key_base64.is_empty())
                 && !jwt.max_cache_ttl.is_zero() =>
         {
             if jwt.token_endpoint.is_empty() && default_endpoint.is_empty() {
@@ -412,7 +395,7 @@ fn validate_auth(auth: &DiscoveryAuthProperties, default_endpoint: &str) -> anyh
             }
             Ok(())
         }
-        _ => bail!("Discovery auth requires exactly one api_key or private_key_jwt"),
+        _ => bail!("Discovery auth requires credentials for the selected auth.type"),
     }
 }
 
@@ -454,6 +437,7 @@ fn response_size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<us
 impl std::fmt::Debug for DiscoveryAuthProperties {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DiscoveryAuthProperties")
+            .field("type", &self.auth_type)
             .field("api_key", &"<redacted>")
             .field("private_key_jwt", &self.private_key_jwt)
             .finish()
@@ -466,7 +450,6 @@ impl std::fmt::Debug for PrivateKeyJwtProperties {
             .field("token_endpoint", &self.token_endpoint)
             .field("key_id", &self.key_id)
             .field("private_key_base64", &"<redacted>")
-            .field("private_key_file", &"<redacted>")
             .field("scope", &self.scope)
             .field("max_cache_ttl", &self.max_cache_ttl)
             .finish()
@@ -477,7 +460,29 @@ impl std::fmt::Debug for LdapBindAuthProperties {
         f.debug_struct("LdapBindAuthProperties")
             .field("bind_dn", &self.bind_dn)
             .field("bind_password", &"<redacted>")
-            .field("bind_password_file", &"<redacted>")
             .finish()
+    }
+}
+
+impl LdapPrincipalDiscoveryProperties {
+    #[must_use]
+    pub const fn issuer(&self) -> &'static str {
+        "authguard:authn:ldap"
+    }
+}
+impl ScimPrincipalDiscoveryProperties {
+    #[must_use]
+    pub fn issuer(&self) -> String {
+        if self.endpoint.is_empty() {
+            "authguard:discovery:scim".into()
+        } else {
+            self.endpoint.trim_end_matches('/').into()
+        }
+    }
+}
+impl CustomPrincipalDiscoveryProperties {
+    #[must_use]
+    pub fn issuer(&self) -> &str {
+        self.endpoint.trim_end_matches('/')
     }
 }

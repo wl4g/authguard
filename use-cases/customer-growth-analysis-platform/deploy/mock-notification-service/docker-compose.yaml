@@ -9,6 +9,7 @@ services:
         PYTHON_IMAGE: ${PYTHON_IMAGE:?use util/images.py}
     environment:
       AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY: e2e-authguard-access-context-hmac-key
+      AUTHGUARD__SDK__AUTHZ__TOKEN_PUBLIC_KEY_BASE64: ${AUTHGUARD_E2E_TOKEN_PUBLIC_KEY_BASE64:?use runner.py}
       TLS_CERTIFICATE_FILE: /etc/authguard/tls/tls.crt
       TLS_PRIVATE_KEY_FILE: /etc/authguard/tls/tls.key
     ports:

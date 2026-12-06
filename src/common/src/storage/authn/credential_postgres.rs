@@ -5,14 +5,71 @@ use sqlx::postgres::PgRow;
 use sqlx::Row as _;
 
 use super::{
-    AuthnPostgresRepository, CredentialRepository, CredentialRepositoryError, TotpCredential,
+    AccountActivation, AuthnPostgresRepository, CredentialRepository, CredentialRepositoryError,
+    TotpCredential,
 };
 use crate::model::{
     CredentialIdentity, CredentialKind, ExternalIdentity, ExternalIdentityKey, IamCredential,
+    IamPrincipalInfo, PrincipalKind, PrincipalStatus,
 };
 
 #[async_trait]
 impl CredentialRepository for AuthnPostgresRepository {
+    async fn activate_account(
+        &self,
+        activation: &AccountActivation,
+    ) -> Result<IamPrincipalInfo, CredentialRepositoryError> {
+        let mut transaction = self.pool.begin().await.map_err(map_error)?;
+        let principal = self.activation_owner(activation, &mut transaction).await?;
+        let principal_id = parse_id(&principal.id)?;
+        let password_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM iam_credential WHERE principal_id = $1 AND kind = 'password' AND revoked_at IS NULL)"
+        ).bind(principal_id).fetch_one(&mut *transaction).await.map_err(map_error)?;
+        if password_exists {
+            return Err(CredentialRepositoryError::KeyConflict);
+        }
+        let factors: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM iam_credential WHERE principal_id = $1 AND kind = 'totp' AND revoked_at IS NULL"
+        ).bind(principal_id).fetch_one(&mut *transaction).await.map_err(map_error)?;
+        if activation.totp.is_some() {
+            if factors != 0 {
+                return Err(CredentialRepositoryError::ActivationRejected);
+            }
+        } else {
+            let factor = activation
+                .verified_totp_id
+                .as_deref()
+                .ok_or(CredentialRepositoryError::ActivationRejected)?;
+            let active: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM iam_credential WHERE id = $1 AND principal_id = $2 AND kind = 'totp' AND revoked_at IS NULL)"
+            ).bind(parse_id(factor)?).bind(principal_id).fetch_one(&mut *transaction).await.map_err(map_error)?;
+            if !active {
+                return Err(CredentialRepositoryError::ActivationRejected);
+            }
+        }
+        let claims = serde_json::to_value(&activation.identity.claims)
+            .map_err(|error| CredentialRepositoryError::Backend(error.to_string()))?;
+        sqlx::query("INSERT INTO iam_principal_identity(id, principal_id, provider, issuer, subject, claims, last_authenticated_at) VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)")
+            .bind(crate::utils::new_uuid()).bind(principal_id)
+            .bind(&activation.identity.provider).bind(&activation.identity.issuer).bind(&activation.identity.subject).bind(claims)
+            .execute(&mut *transaction).await.map_err(map_error)?;
+        sqlx::query("INSERT INTO iam_credential(id, principal_id, identity_provider, identity_issuer, identity_subject, kind, credential_key, secret_data) VALUES ($1, $2, $3, $4, $5, 'password', $6, $7)")
+            .bind(parse_id(&activation.password_id)?).bind(principal_id)
+            .bind(&activation.identity.provider).bind(&activation.identity.issuer).bind(&activation.identity.subject)
+            .bind(&activation.email).bind(&activation.password_hash)
+            .execute(&mut *transaction).await.map_err(map_error)?;
+        if let Some(totp) = &activation.totp {
+            let counter = i64::try_from(totp.counter)
+                .map_err(|_| CredentialRepositoryError::ActivationRejected)?;
+            let data = serde_json::json!({"lastCounter": counter});
+            sqlx::query("INSERT INTO iam_credential(id, principal_id, kind, secret_data, credential_data) VALUES ($1, $2, 'totp', $3, $4)")
+                .bind(parse_id(&totp.id)?).bind(principal_id).bind(&totp.encrypted_secret).bind(data)
+                .execute(&mut *transaction).await.map_err(map_error)?;
+        }
+        transaction.commit().await.map_err(map_error)?;
+        Ok(principal)
+    }
+
     async fn find_by_key(
         &self,
         issuer: &str,
@@ -233,5 +290,27 @@ fn map_error(error: sqlx::Error) -> CredentialRepositoryError {
         CredentialRepositoryError::KeyConflict
     } else {
         CredentialRepositoryError::Backend(message)
+    }
+}
+
+impl AuthnPostgresRepository {
+    async fn activation_owner(
+        &self,
+        activation: &AccountActivation,
+        transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ) -> Result<IamPrincipalInfo, CredentialRepositoryError> {
+        let id = parse_id(&activation.principal_id)?;
+        if activation.create_principal {
+            sqlx::query("INSERT INTO iam_principal(id, kind, display_name, status, authorization_state) VALUES ($1, 'USER', $2, 'ACTIVE', '{}')")
+                .bind(id).bind(&activation.display_name).execute(&mut **transaction).await.map_err(map_error)?;
+        }
+        let principal: IamPrincipalInfo = sqlx::query_as(
+            "SELECT id, kind, display_name, status, authorization_state FROM iam_principal WHERE id = $1 FOR UPDATE"
+        ).bind(id).fetch_optional(&mut **transaction).await.map_err(map_error)?
+            .ok_or(CredentialRepositoryError::ActivationRejected)?;
+        if principal.kind != PrincipalKind::User || principal.status != PrincipalStatus::Active {
+            return Err(CredentialRepositoryError::ActivationRejected);
+        }
+        Ok(principal)
     }
 }

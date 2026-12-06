@@ -9,8 +9,12 @@ services:
       MOCK_IDP_WECHAT_CLIENT_SECRET: e2e-authguard-wechat-secret
       MOCK_IDP_WECOM_CLIENT_SECRET: e2e-authguard-wecom-secret
       MOCK_IDP_QQ_CLIENT_SECRET: e2e-authguard-qq-secret
+      MOCK_IDP_ENTRAID_CLIENT_SECRET: e2e-authguard-entraid-secret
+      MOCK_IDP_DIRECTORY_API_KEY: e2e-authguard-directory-read
+      MOCK_IDP_DIRECTORY_ADMIN_KEY: e2e-authguard-directory-admin
     volumes:
     - ${AUTHGUARD_E2E_RUNTIME_DIR}/tls/mock-idp:/etc/mock-idp/tls:ro
+    - mock-idp-directory:/var/lib/mock-idp
     ports:
     - 127.0.0.1::8080
     tmpfs:
@@ -21,3 +25,5 @@ services:
       dockerfile: use-cases/customer-growth-analysis-platform/deploy/mock-external-idp-service/Dockerfile
       args:
         PYTHON_IMAGE: ${PYTHON_IMAGE:?use util/images.py}
+volumes:
+  mock-idp-directory: {}

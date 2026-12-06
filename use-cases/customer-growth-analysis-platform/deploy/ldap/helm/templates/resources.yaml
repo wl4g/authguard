@@ -2,22 +2,41 @@
 {{- $name := include "customer-growth-e2e.ldapName" . -}}
 {{ include "customer-growth-e2e.certificate" (dict "root" . "name" $name) }}
 ---
-{{- $bindPassword := .Values.ldap.bindPassword -}}
-{{- $principal := lookup "v1" "Secret" .Release.Namespace (include "customer-growth-e2e.authzSecretName" .) -}}
-{{- if and $principal (hasKey $principal.data "AG_AUTHZ_LDAP_BIND_PASSWORD") -}}
-{{- $bindPassword = index $principal.data "AG_AUTHZ_LDAP_BIND_PASSWORD" | b64dec -}}
-{{- end -}}
 apiVersion: v1
 kind: Secret
 metadata:
   name: ldap-credentials
 type: Opaque
 stringData:
-  ldap-config.cfg: |
-{{ required "ldap.config is required" .Values.ldap.config | replace "@LDAP_BIND_PASSWORD_SHA256@" (sha256sum $bindPassword | quote) | nindent 4 }}
+  admin-password: {{ .Values.ldap.adminPassword | quote }}
+  bind-password: {{ .Values.ldap.bindPassword | quote }}
+  bind-password-hash: {{ required "ldap.bindPasswordHash is required" .Values.ldap.bindPasswordHash | quote }}
+  user-password-hash: {{ required "ldap.userPasswordHash is required" .Values.ldap.userPasswordHash | quote }}
 ---
-{{- $name := include "customer-growth-e2e.ldapName" . -}}
-{{- $secretName := "ldap-credentials" -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-bootstrap
+data:
+  tree.ldif: |
+{{ required "ldap.tree is required" .Values.ldap.tree | nindent 4 }}
+  entries.ldif: |
+{{ required "ldap.entries is required" .Values.ldap.entries | nindent 4 }}
+  security.ldif: |
+{{ required "ldap.security is required" .Values.ldap.security | nindent 4 }}
+{{- range $volume := list "data" "config" }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-{{ $volume }}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 128Mi
+{{- end }}
+---
 apiVersion: v1
 kind: Service
 metadata:
@@ -30,7 +49,7 @@ spec:
     app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/component: ldap
   ports:
-    - { name: ldap, port: 389, targetPort: ldap }
+    - {name: ldaps, port: 636, targetPort: ldaps, appProtocol: ldaps}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -41,6 +60,7 @@ metadata:
     app.kubernetes.io/component: ldap
 spec:
   replicas: 1
+  strategy: {type: Recreate}
   selector:
     matchLabels:
       app.kubernetes.io/instance: {{ .Release.Name }}
@@ -53,52 +73,75 @@ spec:
     spec:
       automountServiceAccountToken: false
       securityContext:
-        runAsNonRoot: true
-        runAsUser: 65532
-        runAsGroup: 65532
-        fsGroup: 65532
-        seccompProfile: { type: RuntimeDefault }
+        seccompProfile: {type: RuntimeDefault}
       containers:
         - name: ldap
           image: {{ .Values.ldap.image | quote }}
           imagePullPolicy: {{ .Values.ldap.pullPolicy }}
           securityContext:
             allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: ["ALL"]
-              add: ["NET_BIND_SERVICE"]
+          env:
+            - {name: LDAP_INIT_ORG_DN, value: {{ .Values.ldap.baseDn | quote }}}
+            - {name: LDAP_INIT_ORG_NAME, value: "AuthGuard E2E"}
+            - {name: LDAP_INIT_ROOT_USER_DN, value: {{ .Values.ldap.adminDn | quote }}}
+            - {name: LDAP_INIT_ROOT_USER_PW, valueFrom: {secretKeyRef: {name: ldap-credentials, key: admin-password}}}
+            - {name: LDAP_BIND_PASSWORD_HASH, valueFrom: {secretKeyRef: {name: ldap-credentials, key: bind-password-hash}}}
+            - {name: LDAP_USER_PASSWORD_HASH, valueFrom: {secretKeyRef: {name: ldap-credentials, key: user-password-hash}}}
+            - {name: LDAP_INIT_RFC2307BIS_SCHEMA, value: "1"}
+            - {name: LDAP_INIT_ALLOW_ANONYMOUS_ROOT_DSE, value: "false"}
+            - {name: LDAP_TLS_ENABLED, value: "true"}
+            - {name: LDAP_LDAPS_ENABLED, value: "true"}
+            - {name: LDAP_TLS_CERT_FILE, value: /run/secrets/ldap/tls.crt}
+            - {name: LDAP_TLS_KEY_FILE, value: /run/secrets/ldap/tls.key}
+            - {name: LDAP_TLS_CA_FILE, value: /run/secrets/ldap/ca.crt}
+            - {name: LDAP_TLS_VERIFY_CLIENT, value: never}
+            - {name: LDAP_BACKUP_TIME, value: ""}
           ports:
-            - { name: ldap, containerPort: 389 }
+            - {name: ldaps, containerPort: 636}
           startupProbe:
-            tcpSocket: { port: ldap }
+            tcpSocket: {port: ldaps}
             periodSeconds: 2
-            failureThreshold: 30
+            failureThreshold: 60
           readinessProbe:
-            tcpSocket: { port: ldap }
+            tcpSocket: {port: ldaps}
             periodSeconds: 5
             timeoutSeconds: 2
           livenessProbe:
-            tcpSocket: { port: ldap }
+            tcpSocket: {port: ldaps}
             periodSeconds: 10
             timeoutSeconds: 2
           resources:
             {{- toYaml .Values.ldap.resources | nindent 12 }}
           volumeMounts:
-            - {name: tls, mountPath: /etc/glauth/tls, readOnly: true}
-            - name: config
-              mountPath: /app/config/config.cfg
-              subPath: ldap-config.cfg
-              readOnly: true
-            - name: tmp
-              mountPath: /tmp
+            - {name: tls, mountPath: /run/secrets/ldap, readOnly: true}
+            - {name: bootstrap, mountPath: /opt/ldifs/init_org_tree.ldif, subPath: tree.ldif, readOnly: true}
+            - {name: bootstrap, mountPath: /opt/ldifs/init_org_entries.ldif, subPath: entries.ldif, readOnly: true}
+            - {name: bootstrap, mountPath: /opt/ldifs/custom-schema/10-security.ldif, subPath: security.ldif, readOnly: true}
+            - {name: data, mountPath: /var/lib/ldap}
+            - {name: config, mountPath: /etc/ldap/slapd.d}
       volumes:
         - name: tls
           secret: {secretName: {{ $name }}-tls}
+        - name: bootstrap
+          configMap: {name: {{ $name }}-bootstrap}
+        - name: data
+          persistentVolumeClaim: {claimName: {{ $name }}-data}
         - name: config
-          secret:
-            secretName: {{ $secretName }}
-            defaultMode: 0440
-        - name: tmp
-          emptyDir: {}
+          persistentVolumeClaim: {claimName: {{ $name }}-config}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-tls-only
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: ldap
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+      ports:
+        - {protocol: TCP, port: 636}
 {{- end }}

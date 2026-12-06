@@ -1,3 +1,4 @@
+pub mod activation;
 pub mod auth;
 pub mod custom;
 pub mod http;
@@ -13,8 +14,8 @@ pub use custom::CustomPrincipalDiscovery;
 
 /// Stable reference to one Principal in one configured identity provider.
 ///
-/// The `(issuer, external_id)` pair is the external identity key. For an OIDC
-/// Principal, the values are the verified `iss` and `sub` claims respectively.
+/// The `(provider_id, issuer, external_id)` tuple is the external identity key.
+/// For OIDC, issuer and external ID are the verified `iss` and `sub` claims.
 /// <https://openid.net/specs/openid-connect-core-1_0.html#ClaimStability>
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ExternalPrincipalRef {
@@ -23,8 +24,7 @@ pub struct ExternalPrincipalRef {
     pub external_id: String,
 }
 
-/// Materializes a discovered candidate into the canonical Principal that `AuthN`
-/// has already resolved or created.
+/// Materializes a discovered candidate into a new or explicitly selected canonical Principal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrincipalMaterializationRequest {
     #[serde(default)]
@@ -47,8 +47,8 @@ pub struct PrincipalProjection {
 
 impl PrincipalProjection {
     #[must_use]
-    pub fn identity_key(&self) -> (&str, &str) {
-        (&self.reference.issuer, &self.reference.external_id)
+    pub fn identity_key(&self) -> (&str, &str, &str) {
+        (&self.reference.provider_id, &self.reference.issuer, &self.reference.external_id)
     }
 }
 
@@ -203,10 +203,9 @@ where
     /// synchronization returns `SCIM`.
     fn provider(&self) -> &'static str;
 
-    /// Returns the configured provider identity (`discovery_id`) stamped as
-    /// the `provider_id` of every projection this provider produces.
+    /// Returns the discovery source handle stamped as `provider_id` on its projections.
     ///
-    /// The protocol string is only a capability label; the `provider_id` is
+    /// The protocol string is a capability label; the source handle is
     /// the value callers echo back when re-resolving or materializing a
     /// search candidate.
     fn provider_id(&self) -> &str;

@@ -37,6 +37,7 @@ class E2EImagesDefinitions:
     }
     MATRIX = {
         "aliyun": {
+            "mailpit": "registry.cn-shenzhen.aliyuncs.com/wl4g/axllent_mailpit:v1.34.1",
             "cert_manager_controller": f"registry.cn-shenzhen.aliyuncs.com/wl4g/quay.io_jetstack_cert-manager-controller:{CERT_MANAGER_VERSION}",
             "cert_manager_webhook": f"registry.cn-shenzhen.aliyuncs.com/wl4g/quay.io_jetstack_cert-manager-webhook:{CERT_MANAGER_VERSION}",
             "cert_manager_cainjector": f"registry.cn-shenzhen.aliyuncs.com/wl4g/quay.io_jetstack_cert-manager-cainjector:{CERT_MANAGER_VERSION}",
@@ -46,7 +47,7 @@ class E2EImagesDefinitions:
             "redis": "registry.cn-shenzhen.aliyuncs.com/wl4g-k8s/bitnami_redis-cluster:7.0.14",
             "keycloak": "registry.cn-shenzhen.aliyuncs.com/wl4g/keycloak:26.7.0",
             "oidc_postgres": "registry.cn-shenzhen.aliyuncs.com/wl4g/postgres:18.3",
-            "ldap": "registry.cn-shenzhen.aliyuncs.com/wl4g/glauth:v2.5.0",
+            "ldap": "registry.cn-shenzhen.aliyuncs.com/wl4g/vegardit_openldap@sha256:ce884ad168a575eb9fe2b8a97786b31a3a4beaa978c77a680436b3494bb6aaed",
             "jaeger": "registry.cn-shenzhen.aliyuncs.com/wl4g/jaegertracing_all-in-one:1.76.0",
             "postgres": "registry.cn-shenzhen.aliyuncs.com/wl4g/bitnami_postgresql:18.6",
             "anvil": "registry.cn-shenzhen.aliyuncs.com/wl4g/foundry_anvil:1.7.1",
@@ -62,6 +63,7 @@ class E2EImagesDefinitions:
             "debian": "registry.cn-shenzhen.aliyuncs.com/wl4g/debian:trixie-slim",
         },
         "global": {
+            "mailpit": "docker.io/axllent/mailpit:v1.34.1",
             "cert_manager_controller": f"quay.io/jetstack/cert-manager-controller:{CERT_MANAGER_VERSION}",
             "cert_manager_webhook": f"quay.io/jetstack/cert-manager-webhook:{CERT_MANAGER_VERSION}",
             "cert_manager_cainjector": f"quay.io/jetstack/cert-manager-cainjector:{CERT_MANAGER_VERSION}",
@@ -71,7 +73,7 @@ class E2EImagesDefinitions:
             "redis": "docker.io/bitnamilegacy/redis-cluster:7.0.14",
             "keycloak": "quay.io/keycloak/keycloak:26.7.0",
             "oidc_postgres": "postgres:18.3",
-            "ldap": "docker.io/glauth/glauth:v2.5.0",
+            "ldap": "docker.io/vegardit/openldap@sha256:ce884ad168a575eb9fe2b8a97786b31a3a4beaa978c77a680436b3494bb6aaed",
             "jaeger": "docker.io/jaegertracing/all-in-one:1.76.0",
             # PostgreSQL 18.6, mirrored as the same patch version in Aliyun.
             "postgres": "docker.io/bitnami/postgresql@sha256:7d77a46bbf200709237318c27dec0eaeae2520e403dd18fdebde2be7a6b04993",
@@ -99,6 +101,7 @@ class E2EImagesDefinitions:
             )
     del _source, _images, _key, _image
     COMPONENT_ENV = {
+        "mailpit": "AUTHGUARD_E2E_MAILPIT_IMAGE",
         "notification": "AUTHGUARD_E2E_NOTIFICATION_IMAGE",
         "authguard": "AUTHGUARD_E2E_AUTHGUARD_IMAGE",
         "web": "AUTHGUARD_E2E_WEB_IMAGE",
@@ -133,6 +136,7 @@ class E2EImagesDefinitions:
         "RUNTIME_IMAGE": "debian",
     }
     HELM_IMAGES = {
+        "mailpit.image": "mailpit",
         "global.images.envoy": "envoy",
         "notification.image": "notification",
         "keycloak.image": "keycloak",
@@ -414,6 +418,7 @@ class E2EImagesDefinitions:
         """Pinned equivalent images selected for the build host's network path."""
 
         source: str
+        mailpit: str
         envoy: str
         envoy_gateway: str
         redis: str
@@ -459,6 +464,7 @@ class E2EImagesDefinitions:
         @property
         def all_images(self) -> tuple[str, ...]:
             return (
+                self.mailpit,
                 self.envoy,
                 self.envoy_gateway,
                 self.redis,

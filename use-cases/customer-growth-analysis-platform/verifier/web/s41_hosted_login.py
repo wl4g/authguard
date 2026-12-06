@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 from verifier.authn.authn_protocol import AuthnProtocolVerifier
+from verifier.authn.standalone.account import AccountEnrollment, AuthenticatorAppTotpOracle
 from util.constant import E2EOtherDefinitions
 import json
 import os
@@ -282,7 +283,7 @@ class E2ES41HostedLoginVerifier(BaseVerifier):
                 f"absolute same-origin return_to was not normalized: {payload}"
             )
         self.details.append(
-            "Password AuthN issued the same canonical JWT in an HttpOnly/Secure/Lax host-only cookie and normalized relative/absolute allow-listed return targets"
+            "Password proof established only an HttpOnly/Secure/Lax host-only AS session and normalized relative/absolute allow-listed return targets; business tokens remain exclusive to the OIDC token endpoint."
         )
 
     def _branded_pages(self) -> None:
@@ -407,6 +408,7 @@ class E2ES41HostedLoginVerifier(BaseVerifier):
         page.get_by_test_id("login-password-source").select_option("standalone")
         page.get_by_test_id("login-id").fill(self.login)
         page.get_by_test_id("login-password").fill(self.password)
+        page.get_by_test_id("login-totp").fill(self._next_totp())
         page.get_by_test_id("login-password-submit").click()
         page.wait_for_url(
             re.compile(
@@ -436,9 +438,10 @@ class E2ES41HostedLoginVerifier(BaseVerifier):
         )
         page.get_by_test_id("security-login-id").fill(self.login)
         page.get_by_test_id("security-password").fill(self.password)
+        page.get_by_test_id("security-totp").fill(self._next_totp())
         page.get_by_test_id("account-register-webauthn").click()
         expect(page.get_by_test_id("account-security-result")).to_contain_text(
-            "pwd + webauthn", timeout=20000
+            "pwd + otp + webauthn", timeout=20000
         )
         credentials = cdp.send(
             "WebAuthn.getCredentials", {"authenticatorId": self.authenticator_id}
@@ -513,6 +516,7 @@ class E2ES41HostedLoginVerifier(BaseVerifier):
         page.get_by_test_id("login-password-source").select_option("standalone")
         page.get_by_test_id("login-id").fill(self.login)
         page.get_by_test_id("login-password").fill(self.password)
+        page.get_by_test_id("login-totp").fill(self._next_totp())
         page.get_by_test_id("login-password-submit").click()
         page.wait_for_url(
             re.compile(
@@ -604,6 +608,7 @@ class E2ES41HostedLoginVerifier(BaseVerifier):
         page.get_by_test_id("login-password-source").select_option("standalone")
         page.get_by_test_id("login-id").fill(self.login)
         page.get_by_test_id("login-password").fill(self.password)
+        page.get_by_test_id("login-totp").fill(self._next_totp())
         page.get_by_test_id("login-password-submit").click()
         page.wait_for_url(
             f"https://{E2EOtherDefinitions.AUTHN_BROWSER_HOST}:8082/", timeout=20000
@@ -617,28 +622,19 @@ class E2ES41HostedLoginVerifier(BaseVerifier):
         self._screenshot("HL-17", "AuthGuard Dashboard login branding")
 
     def _register_standalone(self) -> None:
-        status, body = self._http(
-            self.gateway_port,
-            E2EOtherDefinitions.CUSTOMER_GROWTH_HOST,
-            "/auth/password/register",
-            method="POST",
-            json_body={
-                "login": self.login,
-                "displayName": "Hosted Login E2E",
-                "password": self.password,
-            },
-        )
-        self._expect_status("hosted standalone registration", status, 200)
-        if not json.loads(body).get("principal", {}).get("principalId"):
-            raise RuntimeError(
-                "hosted standalone registration did not create a canonical Principal"
-            )
+        enrollment = AccountEnrollment(self, self.gateway_port)
+        invitation = enrollment.invite(self.login, "Hosted Login E2E")
+        self.totp_secret, self.totp_counter, _, _ = enrollment.activate(invitation, self.password, "Hosted Login E2E")
+
+    def _next_totp(self):
+        self.totp_counter, code = AuthenticatorAppTotpOracle.next_code(self.totp_secret, self.totp_counter)
+        return code
 
     def _login_response(self, return_to: str) -> tuple[int, dict, object]:
         outgoing = request.Request(
             f"https://127.0.0.1:{self.gateway_port}/auth/password/verify",
             data=json.dumps(
-                {"login": self.login, "password": self.password, "returnTo": return_to}
+                {"login": self.login, "password": self.password, "totp": self._next_totp(), "returnTo": return_to}
             ).encode(),
             method="POST",
             headers={

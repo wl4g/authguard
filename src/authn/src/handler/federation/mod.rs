@@ -96,7 +96,7 @@ impl ProviderRegistration {
 
             let server = match properties {
                 ProviderProperties::Oidc(oidc) => {
-                    if oidc.issuer.is_empty()
+                    if oidc.metadata_url.is_empty()
                         || oidc.client_id.is_empty()
                         || oidc.callback_url.is_empty()
                     {
@@ -129,6 +129,12 @@ impl ProviderRegistration {
                         );
                     }
                     let adapter: Arc<dyn IProviderAdapter> = match provider.as_str() {
+                        "entraid" => {
+                            Arc::new(crate::provider::oauth2::OAuth2LikeEntraIdProvider::new(
+                                oauth.clone(),
+                                transport.clone(),
+                            )?)
+                        }
                         "github" => Arc::new(OAuth2LikeGithubProvider::new(
                             oauth.clone(),
                             transport.clone(),
@@ -212,7 +218,7 @@ impl FederationChallenge {
     }
 }
 
-pub(crate) mod saml;
+pub(crate) mod saml2;
 
 impl FederationChallenge {
     pub(super) async fn issue(

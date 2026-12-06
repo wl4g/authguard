@@ -1,3 +1,4 @@
+mod entraid;
 mod github;
 mod google;
 #[allow(clippy::module_inception)]
@@ -6,6 +7,7 @@ mod qq;
 mod wechat;
 mod wecom;
 
+pub use entraid::OAuth2LikeEntraIdProvider;
 pub use github::OAuth2LikeGithubProvider;
 pub use google::OAuth2LikeGoogleProvider;
 pub use oauth2::OAuth2LikeProvider;

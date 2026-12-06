@@ -35,5 +35,8 @@ dependencies:
 - name: mock-notification-service
   repository: file://../../mock-notification-service/helm
   version: 0.1.0
-digest: sha256:76508434fd90646b627ae1812b3f147a180fb13911ffa506af389aec4020d7cd
-generated: "2026-12-05T03:02:18.551646+08:00"
+- name: mailpit
+  repository: file://../../mailpit/helm
+  version: 0.1.0
+digest: sha256:fd727309b7627336d9f9243377576bac4f4562bbd3b461bc91dcb447486d248a
+generated: "2026-12-06T18:26:06.322524+08:00"

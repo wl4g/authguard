@@ -51,6 +51,8 @@ services:
     - /etc/authguard/authguard.yaml
     - authn
     environment:
+      HTTPS_PROXY: ${AUTHGUARD_E2E_OUTBOUND_PROXY:-}
+      NO_PROXY: localhost,127.0.0.1,.svc,.cluster.local,.customer-growth.local,keycloak,mock-idp,ldap,redis,postgresql,mailpit,jaeger,anvil,solana
       AUTHGUARD__MGMT__OTEL__ENDPOINT: https://jaeger:4317
     ports:
     - 127.0.0.1::8082

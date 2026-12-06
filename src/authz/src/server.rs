@@ -122,8 +122,9 @@ impl AuthguardServer {
         metrics: AuthzMetrics,
         config: &AppConfigProperties,
     ) -> Router {
-        let routes =
-            ApiRoutes::new(policy, principals, Some(config.server.authz.api_key.clone())).router();
+        let routes = ApiRoutes::new(policy, principals, Some(config.server.authz.api_key.clone()))
+            .with_registration(config)
+            .router();
         Self::instrument_http(routes, metrics, config)
     }
 
@@ -432,7 +433,11 @@ impl RuntimeComponents {
             authguard.policy.role_binding_count = authorization_catalog.role_bindings.len(),
             "authorization policy runtime is ready"
         );
-        let resign = Self::open_resign_signer(&config.authn.resign)?;
+        let resign = Self::open_resign_signer(
+            &config.authn.resign,
+            &config.authn.canonical.token.audience,
+            &config.applications,
+        )?;
         let authorization = DefaultAuthorizationHandler::new(
             policy.clone(),
             principals.clone(),
@@ -447,13 +452,18 @@ impl RuntimeComponents {
         Ok(Self { policy, principals, authorization, cache, metrics })
     }
 
-    /// Opens the RS256 resign-JWT signing key from its file-or-inline key.
+    /// Opens the RS256 resign-JWT signing key from its base64 key.
     ///
     /// Disabled configuration yields `None` and the original identity token is
     /// simply stripped. The private key never leaves this process; business
     /// workloads only hold the paired public key.
     fn open_resign_signer(
         config: &crate::config::ResignProperties,
+        gateway_audience: &str,
+        applications: &std::collections::BTreeMap<
+            String,
+            authguard_common::config::ApplicationProperties,
+        >,
     ) -> anyhow::Result<Option<ResignSigner>> {
         if !config.enabled {
             return Ok(None);
@@ -464,6 +474,13 @@ impl RuntimeComponents {
             .context("authn.resign signing key is not UTF-8 PKCS#8 PEM")?;
         resign::load_signing_key(private_key_pem)
             .context("configure resign JWT RSA signing key")
-            .map(|key| Some(ResignSigner::new(key, config.max_ttl)))
+            .map(|key| {
+                Some(ResignSigner::new(
+                    key,
+                    config.max_ttl,
+                    gateway_audience.to_string(),
+                    applications,
+                ))
+            })
     }
 }

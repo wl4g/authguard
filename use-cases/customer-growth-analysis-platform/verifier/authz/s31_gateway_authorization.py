@@ -127,7 +127,6 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
                     f"AuthN canonical token did not contain {principal_id!r}"
                 )
         with self._forward_service(envoy_service, 8082) as gateway_port:
-            authn_gateway_port = gateway_port
             self.step(
                 "prove Envoy jwt_authn rejects tampering before ext_authz",
                 lambda: self._verify_jwt_gate_precedes_ext_auth(
@@ -136,7 +135,8 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
                     direct_token,
                 ),
             )
-            for component, host in E2EOtherDefinitions.WORKLOAD_HOSTS.items():
+        for component, host in E2EOtherDefinitions.WORKLOAD_HOSTS.items():
+            with self._forward_service(envoy_service, 8082) as gateway_port:
                 self.step(
                     f"{component}: verify CRUD, list scope, and 3×6 user row matrix",
                     lambda component=component, host=host: self._verify_workload_contract(
@@ -156,18 +156,21 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
                         gateway_port, component, host, direct_token
                     ),
                 )
+        with self._forward_service(envoy_service, 8082) as gateway_port:
             self.step(
                 "verify create is denied by AuthZ for every Biz service",
                 lambda: self._verify_create_denied_by_authz(
                     gateway_port, direct_token, editor_token
                 ),
             )
+        with self._forward_service(envoy_service, 8082) as gateway_port:
             self.step(
                 "verify workload client_credentials and 1×6 row matrix",
                 lambda: self._verify_workload_client_credentials(
-                    gateway_port, authn_gateway_port, seeded_job_ids, row_access_oracle
+                    gateway_port, seeded_job_ids, row_access_oracle
                 ),
             )
+        with self._forward_service(envoy_service, 8082) as gateway_port:
             self.step(
                 "verify Authguard-origin re-signed JWT boundary",
                 lambda: self._verify_resign_token_boundary(gateway_port, direct_token),
@@ -611,7 +614,6 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
 
     def _verify_workload_client_credentials(
         self,
-        gateway_port: int,
         authn_gateway_port: int,
         seeded_job_ids: frozenset[int],
         row_access_oracle: dict[str, frozenset[int]],
@@ -645,39 +647,50 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
             "owner_user_id": "growth-job-runner",
         }
         for component, host in E2EOtherDefinitions.WORKLOAD_HOSTS.items():
-            status, body = self._http(
-                gateway_port,
-                host,
-                "/customer-growth/jobs",
-                headers={"Authorization": f"Bearer {workload_token}"},
-            )
-            self._expect_status(f"{component}: workload read action", status, 200)
-            self._expect_job_ids(
-                f"{component}: workload data scope",
-                body,
-                list(row_access_oracle["01a23497-772c-7dd0-a2a5-12f6db3daf22"]),
-            )
-            self._verify_row_access_matrix(
-                gateway_port,
-                host,
-                component,
-                seeded_job_ids,
-                row_access_oracle,
-                {"01a23497-772c-7dd0-a2a5-12f6db3daf22": workload_token},
-            )
-            status, _ = self._http(
-                gateway_port,
-                host,
-                "/customer-growth/jobs",
-                method="POST",
-                headers={"Authorization": f"Bearer {workload_token}"},
-                json_body=forbidden,
-            )
-            self._expect_status(
-                f"{component}: workload without create action is rejected by AuthZ",
-                status,
-                403,
-            )
+            with self._forward_service(self._envoy_proxy_service(), 8082) as gateway_port:
+                status, body = self._http(
+                    gateway_port,
+                    host,
+                    "/customer-growth/jobs",
+                    headers={"Authorization": f"Bearer {workload_token}"},
+                )
+                self._expect_status(f"{component}: workload read action", status, 200)
+                self._expect_job_ids(
+                    f"{component}: workload data scope",
+                    body,
+                    list(row_access_oracle["01a23497-772c-7dd0-a2a5-12f6db3daf22"]),
+                )
+                self._verify_row_access_matrix(
+                    gateway_port,
+                    host,
+                    component,
+                    seeded_job_ids,
+                    row_access_oracle,
+                    {"01a23497-772c-7dd0-a2a5-12f6db3daf22": workload_token},
+                )
+                status, _ = self._http(
+                    gateway_port,
+                    host,
+                    "/customer-growth/jobs",
+                    method="POST",
+                    headers={"Authorization": f"Bearer {workload_token}"},
+                    json_body=forbidden,
+                )
+                self._expect_status(
+                    f"{component}: workload without create action is rejected by AuthZ",
+                    status,
+                    403,
+                )
+            with self._forward_service(self._envoy_proxy_service(), 8082) as gateway_port:
+                status, body = self._http(
+                    gateway_port, host, "/customer-growth/jobs",
+                    headers={"Authorization": f"Bearer {workload_token}"},
+                )
+                self._expect_status(f"{component}: authorized read after denied write", status, 200)
+                self._expect_job_ids(
+                    f"{component}: denied write preserved workload scope", body,
+                    list(row_access_oracle["01a23497-772c-7dd0-a2a5-12f6db3daf22"]),
+                )
         self.details.append(
             "pre-authorized biz SA private_key_jwt entered the native OIDC token endpoint, then all five services enforced its read scope and AuthZ denied create"
         )
@@ -694,7 +707,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
             {"subjectToken": external_token, "kind": kind}, separators=(",", ":")
         ).encode()
         exchange = request.Request(
-            f"https://127.0.0.1:{authn_gateway_port}/auth/federation/oidc/e2e-authguard-keycloak/token-exchange",
+            f"https://127.0.0.1:{authn_gateway_port}/auth/federation/oidc/oidc/token-exchange",
             data=payload,
             method="POST",
             headers={
@@ -782,49 +795,63 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
     def _verify_resign_token_boundary(
         self, gateway_port: int, direct_token: str
     ) -> None:
-        """Prove the Authguard-origin boundary on the rust workload.
+        """Exercise real business SDKs using valid signatures and independent receivers.
 
-        Authguard re-signs every allowed request with authguardOrigin: true;
-        the rust-sqlx service mounts the paired public key and rejects any
-        Authorization header without that signature. A valid user JWT through
-        Envoy is re-signed on ALLOW, so the request succeeds and the workload
-        logs the verification; the same JWT sent directly to the workload
-        (bypassing Envoy) fails the proof boundary with HTTP 401.
+        Positive gateway calls use the actual AuthN/Envoy/AuthZ path. Direct
+        receiver faults are signed with the published E2E fixture keys so an
+        invalid audience cannot be rejected merely for having a bad signature.
         """
-        host = E2EOtherDefinitions.WORKLOAD_HOSTS["rust-sqlx"]
-        status, _ = self._http(
-            gateway_port,
-            host,
-            "/customer-growth/jobs",
-            headers={"Authorization": f"Bearer {direct_token}"},
+        import hashlib
+        import hmac
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding
+
+        key = serialization.load_pem_private_key(
+            (E2EOtherDefinitions.AUTHGUARD_JWT_KEYS_DIR / "resign-jwt-key.pem").read_bytes(), None
         )
-        self._expect_status(
-            "rust workload accepts the Authguard resign JWT through Envoy", status, 200
-        )
-        with self._forward_service(
-            self.workload_service("rust-sqlx"), 8080
-        ) as workload_port:
-            status, body = self._http(
-                workload_port,
-                host,
-                "/customer-growth/jobs",
-                headers={"Authorization": f"Bearer {direct_token}"},
-            )
-            self._expect_status(
-                "direct client call without a resign JWT is rejected", status, 401
-            )
-            if "resign JWT" not in body:
-                raise RuntimeError(
-                    f"direct-call rejection does not identify the resign proof boundary: {body!r}"
-                )
-        logs = self.infrastructure.service_logs(
-            self.workload_service("rust-sqlx"), tail=200
-        )
-        if "verified Authguard resign JWT" not in logs:
-            raise RuntimeError("rust workload never verified an Authguard resign JWT")
-        self.details.append(
-            "rust workload verified the re-signed Authguard-origin JWT through Envoy and rejected a direct client call carrying the unmodified AuthN token"
-        )
+        principal = self._jwt_claims(direct_token)["principal_id"]
+        now = int(time.time())
+
+        def encode(value):
+            return base64.urlsafe_b64encode(json.dumps(value, separators=(",", ":")).encode()).rstrip(b"=").decode()
+
+        def signed_token(audience, **overrides):
+            claims = {"iss": "authguard-authz", "sub": principal, "principal_id": principal,
+                      "principal_kind": "USER", "aud": audience, "authguardOrigin": True,
+                      "iat": now, "exp": now + 30, **overrides}
+            value = encode({"alg": "RS256", "typ": "JWT"}) + "." + encode(claims)
+            signature = key.sign(value.encode(), padding.PKCS1v15(), hashes.SHA256())
+            return value + "." + base64.urlsafe_b64encode(signature).rstrip(b"=").decode()
+
+        context = encode({"version": 3, "principal_id": principal, "action": "customer-growth.job.read",
+                          "resource_urn": "urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/*",
+                          "allow_resource_urns": ["urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/*"],
+                          "deny_resource_urns": [], "policy_revision": 1,
+                          "issued_at_epoch_seconds": now, "expires_at_epoch_seconds": now + 30})
+        signing_input = "agctx1." + context
+        signature = hmac.new(b"e2e-authguard-access-context-hmac-key", signing_input.encode(), hashlib.sha256).digest()
+        signed_context = signing_input + "." + base64.urlsafe_b64encode(signature).rstrip(b"=").decode()
+        for component, host in E2EOtherDefinitions.WORKLOAD_HOSTS.items():
+            status, _ = self._http(gateway_port, host, "/customer-growth/jobs",
+                                   headers={"Authorization": "Bearer " + direct_token})
+            self._expect_status(component + ": actual gateway-issued receiver token", status, 200)
+            audience = E2EOtherDefinitions.WORKLOAD_APPLICATION_IDS[component]
+            valid = signed_token(audience)
+            cases = [("matching_receiver", valid, 200),
+                     ("wrong_receiver", signed_token("https://another-backend.example.com"), 401),
+                     ("missing_receiver", signed_token(None), 401),
+                     ("canonical_login_token", direct_token, 401),
+                     ("tampered_signature", self._tamper_jwt_signature(valid), 401),
+                     ("expired", signed_token(audience, exp=1), 401),
+                     ("missing_origin", signed_token(audience, authguardOrigin=False), 401),
+                     ("different_scope_principal", signed_token(audience, principal_id="another-user", sub="another-user"), 401)]
+            with self._forward_service(self.workload_service(component), 8080) as workload_port:
+                for label, token, expected in cases:
+                    status, _ = self._http(workload_port, host, "/customer-growth/jobs",
+                                           headers={"Authorization": "Bearer " + token,
+                                                    "x-authguard-context": signed_context})
+                    self._expect_status(component + ": " + label, status, expected)
+        self.details.append("All five real business SDKs accepted their own receiver and rejected wrong/missing audiences, canonical tokens, bad signatures, expired/originless tokens and cross-Principal scopes; positive gateway calls use actual runtime-issued tokens.")
 
     @staticmethod
     def _tamper_jwt_signature(token: str) -> str:

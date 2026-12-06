@@ -35,6 +35,7 @@ chrono.workspace = true
 gamlastan.workspace = true
 hex = { workspace = true, optional = true }
 ldap3.workspace = true
+lettre.workspace = true
 openidconnect.workspace = true
 rand.workspace = true
 reqwest.workspace = true

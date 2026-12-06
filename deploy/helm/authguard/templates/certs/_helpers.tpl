@@ -87,7 +87,8 @@ group: cert-manager.io
 {{- $gateway := .Values.envoy_gateway.ext_authz.gateway -}}
 {{- if $gateway.create -}}
   {{- $names := concat .Values.envoy_gateway.ext_authz.authnRoute.hostnames .Values.envoy_gateway.ext_authz.authguardRoute.hostnames .Values.authguard.web.route.dashboard.hostnames -}}
-  {{- range $application := .Values.authguard.authn.applications -}}{{- $names = concat $names $application.hosts -}}{{- end -}}
+  {{- $runtime := include "authguard.runtimeConfig" . | fromYaml -}}
+  {{- range $application := $runtime.applications -}}{{- $names = concat $names $application.hosts -}}{{- end -}}
   {{- $gatewayCertificate := dict "dnsNames" (uniq (default (list "localhost") $names)) -}}
   {{- if .Values.certmanager.pki.acme.enabled -}}
     {{- $_ := set $gatewayCertificate "issuerRef" (dict "name" (printf "%s-acme" (include "authguard.fullname" .)) "kind" "Issuer" "group" "cert-manager.io") -}}

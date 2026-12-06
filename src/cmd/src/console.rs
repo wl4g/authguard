@@ -165,7 +165,6 @@ impl ConsoleOptions {
         let mut http = reqwest::Client::builder();
         let chain = authguard_common::utils::key_material::material_bytes(
             &config.server.tls.certificate_base64,
-            &config.server.tls.certificate_file,
         )?
         .context("console TLS trust certificate is required")?;
         for certificate in reqwest::Certificate::from_pem_bundle(&chain)? {

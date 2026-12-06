@@ -12,8 +12,9 @@ mod principal_postgres;
 mod principal_sqlite;
 
 pub use authn::{
-    AuthnPostgresRepository, AuthnSqliteRepository, CredentialRepository,
-    CredentialRepositoryError, IdentityBindingRepository, IdentityRepositoryError, TotpCredential,
+    AccountActivation, AuthnPostgresRepository, AuthnSqliteRepository, CredentialRepository,
+    CredentialRepositoryError, IdentityBindingRepository, IdentityRepositoryError, TotpActivation,
+    TotpCredential,
 };
 pub use authz::{
     AuthzPostgresRepository, AuthzSqliteRepository, PolicyRepository, PrincipalIdentityConflict,

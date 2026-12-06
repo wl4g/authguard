@@ -121,6 +121,15 @@ impl AuthnServer {
             Arc::new(PrincipalProvider::new(authn.canonical.account_linking.clone(), identities));
         let oidc = Arc::new(OidcIssuer::from_config(authn)?);
         let required = !authn.provider_configs().is_empty()
+            || (authn.standalone.password.enabled
+                && (authn.standalone.password.registration.public.enabled
+                    || authn.standalone.password.registration.invitation.enabled
+                    || authn
+                        .canonical
+                        .account_linking
+                        .allow_link
+                        .values()
+                        .any(|providers| providers.contains("standalone"))))
             || authn.standalone.password.totp.enabled
             || authn.standalone.oidc.enabled
             || authn.standalone.wallet.enabled

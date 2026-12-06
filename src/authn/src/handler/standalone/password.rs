@@ -2,20 +2,17 @@
 
 use crate::handler::standalone::oidc::OidcIssuer;
 use crate::provider::principal::PrincipalProvider;
+pub(crate) mod registration;
 pub(crate) mod totp;
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use authguard_common::cache::ICache;
-use authguard_common::model::{
-    AuthenticationResult, CredentialKind, ExternalIdentity, IamCredential, PrincipalKind,
-};
+use authguard_common::model::PrincipalKind;
 use authguard_common::storage::CredentialRepository;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::Json;
-use chrono::Utc;
 use serde::Deserialize;
 
 use crate::handler::{ApiError, LoginResponse};
@@ -31,16 +28,11 @@ pub(crate) struct PasswordStandaloneHandler {
     pub(super) oidc: Arc<OidcIssuer>,
     pub(super) principals: Arc<PrincipalProvider>,
     password: Option<PasswordVerifier>,
+    client_address: authguard_common::route::client_address::ClientAddressResolver,
     pub(crate) totp: Option<Arc<crate::provider::password::totp::TotpService>>,
     pub(super) challenge_ttl: std::time::Duration,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct RegistrationRequest {
-    login: String,
-    password: String,
-    display_name: String,
+    pub(super) registration:
+        Option<Arc<crate::provider::password::registration::RegistrationProvider>>,
 }
 
 #[derive(Deserialize)]
@@ -62,12 +54,35 @@ impl PasswordStandaloneHandler {
             return Ok(None);
         }
         let challenges = server.challenges.clone();
+        let link_mail = authn
+            .canonical
+            .account_linking
+            .allow_link
+            .values()
+            .any(|providers| providers.contains("standalone"));
+        let policy = &config.password.registration;
+        let registration = if config.password.enabled
+            && (policy.public.enabled || policy.invitation.enabled || link_mail)
+        {
+            Some(Arc::new(crate::provider::password::registration::RegistrationProvider::new(
+                policy,
+                challenges
+                    .clone()
+                    .ok_or_else(|| anyhow::anyhow!("registration requires a challenge cache"))?,
+                policy.public.enabled || link_mail,
+            )?))
+        } else {
+            None
+        };
         Ok(Some(Self {
             password: config
                 .password
                 .enabled
                 .then(|| PasswordVerifier::new(config.password.min_length))
                 .transpose()?,
+            client_address: authguard_common::route::client_address::ClientAddressResolver::new(
+                &application.server.request,
+            ),
             totp: server.totp.clone(),
             config,
             credentials: server.credentials.clone(),
@@ -75,6 +90,7 @@ impl PasswordStandaloneHandler {
             oidc: server.oidc.clone(),
             principals: server.principals.clone(),
             challenge_ttl: authn.standalone.password.totp.challenge_ttl,
+            registration,
         }))
     }
 
@@ -86,96 +102,13 @@ impl PasswordStandaloneHandler {
 }
 
 impl PasswordStandaloneHandler {
-    pub(crate) async fn register(
-        State(state): State<PasswordStandaloneHandler>,
-        headers: HeaderMap,
-        Json(request): Json<RegistrationRequest>,
-    ) -> Result<LoginResponse, ApiError> {
-        let login =
-            PasswordVerifier::normalize_login(&request.login).map_err(ApiError::authentication)?;
-        if !state
-            .password
-            .as_ref()
-            .ok_or_else(|| ApiError::not_found("standalone authentication is disabled"))?
-            .validate_new(&request.password)
-        {
-            return Err(ApiError::bad_request("password does not meet the configured policy"));
-        }
-        if request.display_name.trim().is_empty() || request.display_name.len() > 256 {
-            return Err(ApiError::bad_request("displayName is required"));
-        }
-        if state
-            .credentials
-            .find_by_key(&state.config.issuer, CredentialKind::Password, &login)
-            .await
-            .map_err(ApiError::credential)?
-            .is_some()
-        {
-            return Err(ApiError::conflict("credential identifier is already registered"));
-        }
-        let subject = authguard_common::utils::new_id();
-        let identity = ExternalIdentity {
-            provider: "standalone".to_string(),
-            issuer: state.config.issuer.clone(),
-            subject,
-            claims: BTreeMap::from([(
-                "display_name".to_string(),
-                serde_json::Value::String(request.display_name.trim().to_string()),
-            )]),
-        };
-        let password_hash = state
-            .password
-            .as_ref()
-            .ok_or_else(|| ApiError::not_found("standalone authentication is disabled"))?
-            .hash(request.password)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, "Argon2id password hashing failed");
-                ApiError::internal("password credential could not be created")
-            })?;
-        let authentication =
-            AuthenticationResult::new(identity.clone(), vec!["pwd".to_string()], None, Utc::now());
-        let identity_key =
-            identity.key().map_err(|_| ApiError::internal("standalone identity is invalid"))?;
-        let issued = if headers.contains_key(axum::http::header::AUTHORIZATION) {
-            let principal_id = state.oidc.authenticate_token(&headers).map_err(ApiError::token)?;
-            state.principals.link_identity(&principal_id, &authentication).await
-        } else {
-            state.principals.resolve_login(&authentication, PrincipalKind::User).await
-        }
-        .map_err(ApiError::authentication)?;
-        if let Err(error) = state
-            .credentials
-            .create_credential(&IamCredential {
-                id: authguard_common::utils::new_id(),
-                identity: identity_key.clone(),
-                kind: CredentialKind::Password,
-                credential_key: Some(login),
-                secret_data: Some(password_hash),
-                credential_data: None,
-            })
-            .await
-        {
-            if let Err(rollback) = state
-                .principals
-                .rollback_identity_binding(&issued.principal_id, &identity_key)
-                .await
-            {
-                tracing::error!(%rollback, "failed to roll back incomplete standalone registration");
-                return Err(ApiError::internal("standalone registration rollback failed"));
-            }
-            return Err(ApiError::credential(error));
-        }
-        LoginResponse::new(&authentication, issued, &state.oidc, String::new())
-    }
-
     pub(crate) async fn verify(
         State(state): State<PasswordStandaloneHandler>,
         headers: HeaderMap,
         Json(request): Json<LoginRequest>,
     ) -> Result<LoginResponse, ApiError> {
         let return_to = crate::router::appresolver::ApplicationResolver::new(
-            authguard_common::config::AppConfig::get().get_authn(),
+            &authguard_common::config::AppConfig::get(),
             &headers,
         )
         .validate_return_to(&request.return_to)?;
@@ -185,7 +118,7 @@ impl PasswordStandaloneHandler {
             .ok_or_else(|| ApiError::not_found("standalone authentication is disabled"))?
             .authenticate(
                 state.credentials.as_ref(),
-                &state.config.issuer,
+                state.config.issuer(),
                 &request.login,
                 request.password,
             )

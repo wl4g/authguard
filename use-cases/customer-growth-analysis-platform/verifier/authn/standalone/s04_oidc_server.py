@@ -26,6 +26,7 @@ from util.images import E2EImagesDefinitions
 from util.process import E2EProcessHelper
 from verifier.context import BaseVerifier, VerificationContext, VerificationResult
 from verifier.authn.standalone.oidc_topology import OidcTopology
+from verifier.authn.standalone.workload_identity import WorkloadIdentityProof
 
 
 class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
@@ -112,11 +113,48 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                             "Credential rotation, disabled Principal and restart persistence",
                             self.rotation,
                         ),
+                        (
+                            "Commented reference examples leave authentication features disabled",
+                            self.disabled_reference,
+                        ),
                     ]:
                         self.step(f"{self.backend}: {title}", operation)
             self.details.append(
-                "Real AuthN/AuthZ binaries, SQLite BLOB/PostgreSQL UUID storage, TLS, SPA and four SDKs passed; deployed Envoy/business CRUD remains covered by scenarios 00/20/26."
+                "Real AuthN/AuthZ binaries, SQLite BLOB/PostgreSQL UUID storage, TLS, SPA and four SDKs passed; deployed Envoy/business CRUD remains covered by scenarios 00/31."
             )
+
+    def disabled_reference(self):
+        config = yaml.safe_load(self.config_path.read_text())
+        reference = yaml.safe_load((self.root / "etc/authguard.yaml").read_text())
+        for section in ("standalone", "federation"):
+            config["authn"].pop(section, None)
+            if section in reference["authn"]:
+                config["authn"][section] = reference["authn"][section]
+        self.stop()
+        self.config_path.write_text(yaml.safe_dump(config))
+        self.spawn()
+        status, metadata, _ = self.http("/.well-known/authn.json")
+        assert status == 200
+        for section in ("standalone", "federation"):
+            for feature in metadata[section].values():
+                assert feature["enabled"] is False, (section, feature)
+        assert "AG_AUTH" not in json.dumps(metadata)
+        for path in (
+            "/auth/password/verify",
+            "/auth/totp/enroll/challenge",
+            "/auth/webauthn/register/challenge",
+            "/auth/wallet/challenge",
+            "/auth/oidc/token",
+            "/auth/federation/ldap/verify",
+        ):
+            assert self.http(path, json_body={})[0] == 404, path
+        for path in (
+            "/.well-known/openid-configuration",
+            "/auth/federation/oidc/oidc/connect",
+            "/auth/federation/saml2/saml2/connect",
+            "/auth/federation/oauth2/github/connect",
+        ):
+            assert self.http(path)[0] == 404, path
 
     def uuid_storage(self):
         headers = {"Authorization": "Bearer " + self.admin_token}
@@ -193,7 +231,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
         before = self.business_hits
         status, job, _ = self.http(
             "/customer-growth/jobs/daily",
-            headers={"Authorization": "Bearer " + self.workload_token},
+            headers={"Authorization": "Bearer " + self.workload_token, "Cookie": "authguard_token=" + self.workload_token + "; business_session=keep"},
             opener=self.new_opener(),
         )
         assert (
@@ -201,6 +239,14 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
             and job["jobId"] == "daily"
             and self.business_hits == before + 1
         )
+        forwarded = self.claims(self.forwarded_authorization.removeprefix("Bearer "), issuer="authguard-authz")
+        canonical = self.claims(self.workload_token)
+        assert self.forwarded_cookie == "business_session=keep"
+        assert forwarded["aud"] == "biz-app"
+        assert forwarded["authguardOrigin"] is True
+        assert forwarded["principal_id"] == canonical["principal_id"]
+        assert forwarded["exp"] <= canonical["exp"]
+        assert forwarded["exp"] <= int(time.time()) + 60
         assert (
             self.http(
                 "/customer-growth/jobs/other",
@@ -333,18 +379,9 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
         ]
         assert metadata["jwks_uri"] == self.origin + "/auth/oidc/jwks"
         assert self.http("/auth/oidc/jwks")[0] == 200
-        for overrides in (
-            {"aud": "https://evil.example"},
-            {"sub": "other"},
-            {"iss": "other"},
-            {"exp": 1},
-            {"jti": ""},
-            {"kid": "unknown"},
-            {"exp": int(time.time()) + 300},
-        ):
-            assert (
-                self.http("/auth/oidc/token", form=self.workload(**overrides))[0] == 401
-            )
+        for overrides in WorkloadIdentityProof.invalid_claims():
+            assert self.http("/auth/oidc/token", form=self.workload(**overrides))[0] == 401
+        assert self.http("/auth/oidc/token", form=self.workload(kid="unknown"))[0] == 401
         bad_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         assert self.http("/auth/oidc/token", form=self.workload(key=bad_key))[0] == 401
         assert (
@@ -409,13 +446,10 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
             )[0]
             == 403
         )
+        self.bootstrap_account("oidc-e2e", "OIDC E2E User")
         status, registration, ceremony_headers = self.http(
-            "/auth/password/register",
-            json_body={
-                "login": "oidc-e2e",
-                "password": self.password,
-                "displayName": "OIDC E2E User",
-            },
+            "/auth/password/verify",
+            json_body={"login": "oidc-e2e", "password": self.password},
         )
         assert (
             status == 200
@@ -643,17 +677,18 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
         if self.backend == "sqlite":
             with sqlite3.connect(self.database) as database:
                 database.execute(
-                    "INSERT INTO iam_principal_identity(id,principal_id,provider,issuer,subject) VALUES (?,?,'corporate-ldap','urn:authguard:e2e:ldap','1001')",
+                    "INSERT INTO iam_principal_identity(id,principal_id,provider,issuer,subject) VALUES (?,?,'ldap','authguard:authn:ldap',?)",
                     (
                         uuid.UUID("019c3a51-0000-7000-8000-000000000003").bytes,
                         uuid.UUID(principal).bytes,
+                        self.ldap_uuid,
                     ),
                 )
         else:
             self.pg_query(
-                f"INSERT INTO iam_principal_identity(id,principal_id,provider,issuer,subject) VALUES ('019c3a51-0000-7000-8000-000000000003','{principal}','corporate-ldap','urn:authguard:e2e:ldap','1001');"
+                f"INSERT INTO iam_principal_identity(id,principal_id,provider,issuer,subject) VALUES ('019c3a51-0000-7000-8000-000000000003','{principal}','ldap','authguard:authn:ldap','{self.ldap_uuid}');"
             )
-        directory = {"login": "ldap-retention-analyst", "password": "password123"}
+        directory = {"login": "ldap-retention-analyst", "password": self.ldap_user_password}
         assert (
             self.http(
                 "/auth/federation/ldap/verify",
@@ -670,18 +705,12 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
             and "accessToken" not in verified
         )
         other = self.new_opener()
-        assert (
-            self.http(
-                "/auth/password/register",
-                json_body={
-                    "login": "oidc-browser",
-                    "password": self.password,
-                    "displayName": "Browser E2E User",
-                },
-                opener=other,
-            )[0]
-            == 200
-        )
+        self.bootstrap_account("oidc-browser", "Browser E2E User")
+        assert self.http(
+            "/auth/password/verify",
+            json_body={"login": "oidc-browser", "password": self.password},
+            opener=other,
+        )[0] == 200
         assert (
             self.http(
                 "/auth/totp/enroll/challenge", json_body={}, opener=self.new_opener()
@@ -954,7 +983,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
 
     def federated_browser(self):
         status, connection, headers = self.http(
-            "/auth/federation/oidc/corporate/connect", opener=self.new_opener()
+            "/auth/federation/oidc/oidc/connect", opener=self.new_opener()
         )
         assert status == 200 and connection["authorizationUri"].startswith(
             self.idp_origin
@@ -971,13 +1000,13 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
         ][0]
         assert (
             self.http(
-                "/auth/federation/oidc/corporate/callback?"
+                "/auth/federation/oidc/oidc/callback?"
                 + parse.urlencode({"state": state, "code": "not-used"}),
                 opener=self.new_opener(),
             )[0]
             == 400
         )
-        callback = "/auth/federation/oidc/corporate/callback?" + parse.urlencode(
+        callback = "/auth/federation/oidc/oidc/callback?" + parse.urlencode(
             {"state": state, "code": "not-used"}
         )
         binding = headers.get("Set-Cookie", "").split(";", 1)[0]
@@ -1006,7 +1035,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                 page.goto(
                     self.origin + "/auth/login?return_to=%2Fauth%2Faccount%2Fsecurity"
                 )
-                page.get_by_test_id("login-provider-corporate").click()
+                page.get_by_test_id("login-provider-oidc").click()
                 page.locator("input[name=username]").fill("reader")
                 page.locator("input[name=password]").fill("corporate-test-password")
                 page.locator("#kc-login").click()
@@ -1052,10 +1081,10 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                 browser.close()
 
     def saml_browser(self):
-        endpoint = "/auth/federation/saml/corporate-saml"
+        endpoint = "/auth/federation/saml2/saml2"
         status, metadata, _ = self.http("/.well-known/authn.json")
-        assert status == 200 and metadata["federation"]["saml"]["enabled"]
-        assert metadata["federation"]["saml"]["providers"][0]["enabled"]
+        assert status == 200 and metadata["federation"]["saml2"]["enabled"]
+        assert metadata["federation"]["saml2"]["providers"][0]["enabled"]
         assert "methods" not in metadata and "oauth2" not in metadata
         status, document, _ = self.http(endpoint + "/metadata")
         assert (
@@ -1064,7 +1093,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
             and 'WantAssertionsSigned="true"' in document
         )
         assert self.http(endpoint + "/callback")[0] == 405
-        assert self.http("/auth/federation/saml/unknown/metadata")[0] == 404
+        assert self.http("/auth/federation/saml2/unknown/metadata")[0] == 404
         callbacks = []
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(
@@ -1095,7 +1124,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                             route.abort()
 
                         page.route(
-                            "**/auth/federation/saml/corporate-saml/callback",
+                            "**/auth/federation/saml2/saml2/callback",
                             stop_callback,
                         )
                     try:
@@ -1104,7 +1133,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                             + "/auth/login?return_to=/auth/account/security",
                             wait_until="domcontentloaded",
                         )
-                        page.get_by_test_id("login-provider-corporate-saml").click()
+                        page.get_by_test_id("login-provider-saml2").click()
                         page.locator("#username").fill("reader")
                         page.locator("#password").fill("corporate-test-password")
                         page.locator("#kc-login").click()

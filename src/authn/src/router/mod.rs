@@ -12,7 +12,7 @@ use axum::{middleware, Router};
 
 use self::federation::{
     ldap::LdapFederationRouter, oauth2::OAuth2LikeFederationRouter, oidc::OidcFederationRouter,
-    saml::SamlFederationRouter,
+    saml2::Saml2FederationRouter,
 };
 use self::meta::MetaRouter;
 #[cfg(feature = "web3")]
@@ -23,7 +23,7 @@ use self::standalone::{
 };
 use crate::handler::federation::{
     ldap::LdapFederationHandler, oauth2::OAuth2LikeFederationHandler, oidc::OidcFederationHandler,
-    saml::SamlFederationHandler,
+    saml2::Saml2FederationHandler,
 };
 #[cfg(feature = "web3")]
 use crate::handler::standalone::wallet::WalletStandaloneHandler;
@@ -46,7 +46,7 @@ impl AuthnRoutes {
         metrics: AuthnMetrics,
     ) -> anyhow::Result<Router> {
         let federated_oidc = OidcFederationHandler::open(metrics.clone(), server).await?;
-        let saml = SamlFederationHandler::open(metrics.clone(), server).await?;
+        let saml = Saml2FederationHandler::open(metrics.clone(), server).await?;
         let oauth = OAuth2LikeFederationHandler::open(metrics.clone(), server).await?;
         let standalone = PasswordStandaloneHandler::open(server)?;
         let webauthn = WebauthnStandaloneHandler::open(server)?;
@@ -66,7 +66,7 @@ impl AuthnRoutes {
             routes = routes.merge(OAuth2LikeFederationRouter::router(handler));
         }
         if let Some(handler) = saml {
-            routes = routes.merge(SamlFederationRouter::router(handler));
+            routes = routes.merge(Saml2FederationRouter::router(handler));
         }
         if let Some(handler) = federated_oidc {
             routes = routes.merge(OidcFederationRouter::router(handler));
@@ -83,7 +83,9 @@ impl AuthnRoutes {
         if let Some(handler) = wallet {
             routes = routes.merge(WalletStandaloneRouter::router(handler));
         }
-        Ok(routes.layer(middleware::from_fn(propagate_http_trace_context)))
+        Ok(routes
+            .layer(middleware::from_fn(appresolver::ApplicationResolver::normalize_authority))
+            .layer(middleware::from_fn(propagate_http_trace_context)))
     }
 
     pub(crate) fn management(server: &Arc<AuthnServer>, metrics: AuthnMetrics) -> Router {

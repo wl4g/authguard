@@ -1,4 +1,5 @@
 """AuthZ s30: federate Principals and apply administrator pre-authorization."""
+
 from __future__ import annotations
 from util.postgres import E2EPostgresChecker
 from util.constant import E2EOtherDefinitions
@@ -141,6 +142,7 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
             resolved["users"][user["username"]] = self._materialize_idempotently(
                 api_port, candidate, user["principal_id"]
             )
+            self._bind_oidc_identity(candidate["reference"], user["principal_id"])
         for group in keycloak["groups"]:
             group_name = group["username"]
             group_candidate = self._search_external_principal(
@@ -168,6 +170,22 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
         )
         return resolved
 
+    def _bind_oidc_identity(self, reference: dict, principal_id: str) -> None:
+        """Seed an explicit administrator-approved OIDC crosswalk for bearer tests."""
+        issuer = reference["issuer"].replace("'", "''")
+        subject = reference["external_id"].replace("'", "''")
+        self.postgresql_query(
+            "INSERT INTO iam_principal_identity(id,principal_id,provider,issuer,subject) "
+            f"VALUES(uuidv7(),'{principal_id}','oidc','{issuer}','{subject}') "
+            "ON CONFLICT(provider,issuer,subject) DO NOTHING;"
+        )
+        bound = E2EPostgresChecker.scalar(
+            self.postgresql_query,
+            "SELECT principal_id FROM iam_principal_identity "
+            f"WHERE provider='oidc' AND issuer='{issuer}' AND subject='{subject}';",
+        )
+        assert bound == principal_id
+
     def _verify_direct_ldap_principal_discovery(self, port: int) -> None:
         """Prove native LDAP discovery without making Keycloak an LDAP dependency."""
         scenario_data = self.principal_scenarios["ldap"]
@@ -178,11 +196,15 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
             provider_id=direct["provider_id"],
             identity=identity,
             expected_issuer=direct["issuer"],
-            expected_external_id=identity["immutable_external_id"],
         )
+        import uuid
+
+        source_id = ldap_candidate["reference"]["external_id"]
+        assert str(uuid.UUID(source_id)) == source_id
+        self.context.state["ldap_external_id"] = source_id
         self._materialize_idempotently(port, ldap_candidate, direct["principal_id"])
         self.details.append(
-            "Authguard direct LDAP (RFC 4511) discovery resolved a directory identity by stable POSIX uidNumber and materialized it idempotently; Keycloak remains an independent optional IdP integration"
+            "Authguard direct LDAP (RFC 4511) discovery resolved a directory identity by directory-assigned immutable entryUUID and materialized it idempotently; Keycloak remains an independent optional IdP integration"
         )
 
     def _verify_scim_push_provisioning(
@@ -194,11 +216,32 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
         group_payload = json.loads(json.dumps(scenario_data["group"]))
         self._verify_scim_lifecycle(port, payload=user_payload, expected_kind="USER")
         self._verify_scim_lifecycle(port, payload=group_payload, expected_kind="GROUP")
+        # Pull the real upstream SCIM resource, then explicitly crosswalk its
+        # immutable id to the already approved local Principal.
+        for kind, identity, canonical in (
+            (
+                "USER",
+                self.principal_scenarios["keycloak"]["users"][0],
+                canonical_principals["users"]["direct-reader"],
+            ),
+            (
+                "GROUP",
+                self.principal_scenarios["keycloak"]["groups"][0],
+                canonical_principals["groups"]["direct-readers"],
+            ),
+        ):
+            candidate = self._search_external_principal(
+                port,
+                provider_id="scim",
+                identity={"username": identity["username"], "expected_kind": kind},
+                expected_issuer=self.issuer + "/scim/v2",
+                expected_external_id=identity["external_id"],
+            )
+            self._materialize_idempotently(port, candidate, canonical["id"])
         canonical_user = canonical_principals["users"]["direct-reader"]
         converged_user = json.loads(json.dumps(user_payload))
         converged_user["resource"].update(
             {
-                "id": "01a23497-772c-78b5-88aa-e9a93fd070ba",
                 "externalId": self.principal_scenarios["keycloak"]["users"][0][
                     "external_id"
                 ],
@@ -206,12 +249,8 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
                 "displayName": "Direct Reader",
             }
         )
-        projected = self._scim_event(
-            port,
-            converged_user,
-            create=True,
-            existing_principal_id=canonical_user["id"],
-        )
+        converged_user["principal_id"] = canonical_user["id"]
+        projected = self._scim_event(port, converged_user)
         if projected["id"] != canonical_user["id"]:
             raise RuntimeError(
                 "SCIM User did not converge on the canonical OIDC Principal"
@@ -221,19 +260,14 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
         converged_group = json.loads(json.dumps(group_payload))
         converged_group["resource"].update(
             {
-                "id": "01a23497-772c-743a-953d-b08006ffe025",
                 "externalId": self.principal_scenarios["keycloak"]["groups"][0][
                     "external_id"
                 ],
                 "displayName": "Direct Readers",
             }
         )
-        projected = self._scim_event(
-            port,
-            converged_group,
-            create=True,
-            existing_principal_id=canonical_group["id"],
-        )
+        converged_group["principal_id"] = canonical_group["id"]
+        projected = self._scim_event(port, converged_group)
         if projected["id"] != canonical_group["id"]:
             raise RuntimeError(
                 "SCIM Group did not converge on the canonical OIDC Principal"
@@ -242,7 +276,7 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
         self.details.extend(
             [
                 "SCIM RFC 7643 User and Group resources were idempotent across upsert, disable, and reactivation lifecycle transitions",
-                "SCIM and OIDC materialization converged only through the exact (provider, issuer, externalId) identity key, never through email",
+                "Keycloak Admin and native SCIM retain distinct source scopes and explicitly map immutable source IDs to the same canonical Principal; later user login uses the configured opt-in verified attribute policy",
             ]
         )
 
@@ -406,7 +440,6 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
         payload: dict,
         *,
         create: bool = False,
-        existing_principal_id: str | None = None,
     ) -> dict:
         operation = payload["operation"]
         resource_kind = "Users" if operation == "upsert_user" else "Groups"
@@ -427,8 +460,6 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
             method = "PUT"
             expected_status = 200
         status, body = self._api_http(port, path, method=method, json_body=resource)
-        if status == 409 and create and (existing_principal_id is not None):
-            return self._get_principal(port, existing_principal_id)
         self._expect_status(f"SCIM {operation}", status, expected_status)
         projected = json.loads(body)
         if not isinstance(projected, dict) or not projected.get("id"):

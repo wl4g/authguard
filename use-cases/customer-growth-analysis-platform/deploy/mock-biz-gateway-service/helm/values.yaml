@@ -15,31 +15,11 @@ authguard:
   grpcTarget: ''
   grpcTLS: false
   apiToken: e2e-authguard-api-token
+  registrationTurnstileSecretKey: 1x0000000000000000000000000000000AA
   accessContext:
     secretName: ''
     key: hmac-key
     signingKey: e2e-authguard-access-context-hmac-key
-  authguard:
-    authn:
-      applications:
-        customer-growth:
-          hosts:
-          - localhost
-          - customer-growth.local
-          displayName: Customer Growth
-          logo: /auth/assets/themes/custom/customer-growth.svg
-          theme:
-            id: customer-growth
-            stylesheet: /auth/assets/themes/custom/customer-growth.css
-          returnUris:
-          - https://localhost/**
-          - https://customer-growth.local/**
-        customer-growth-default:
-          hosts:
-          - customer-growth-default.local
-          displayName: Customer Growth
-          returnUris:
-          - https://customer-growth-default.local/**
 authguard-middleware:
   enabled: false
   nameOverride: authguard-middleware

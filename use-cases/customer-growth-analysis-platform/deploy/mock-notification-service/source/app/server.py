@@ -17,7 +17,7 @@ RESOURCE = "urn:iam:prod:notification:global:example-corp:channel/customer-growt
 class NotificationServer(ThreadingHTTPServer):
     def __init__(self, address):
         super().__init__(address, NotificationHandler)
-        self.access_filter = AuthguardAuthzClient.from_env().for_access_filter()
+        self.access_filter = AuthguardAuthzClient.from_env().for_application("notification-service").for_access_filter()
         self.lock = threading.Lock()
         self.arrivals = 0
         self.deliveries = []

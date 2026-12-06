@@ -1,5 +1,6 @@
 """Web s30: real Chromium journeys through the shipped AuthGuard React UI."""
 from __future__ import annotations
+from verifier.authn.standalone.account import AuthenticatorAppTotpOracle
 from util.postgres import E2EPostgresChecker
 from util.constant import E2EOtherDefinitions
 import json
@@ -261,12 +262,34 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
         page.get_by_test_id("principal-local-display-name").fill(
             self.standalone_display_name
         )
-        page.get_by_test_id("principal-local-password").fill(self.standalone_password)
         page.get_by_test_id("principal-local-submit").click()
         expect(page.get_by_test_id("principal-list")).to_contain_text(
             self.standalone_display_name
         )
-        self._checkpoint("UI-08", "standalone Principal creation")
+        invitation_link = page.get_by_test_id("principal-invitation-link").input_value()
+        page.locator(".authguard-modal footer").get_by_role("button", name="Cancel", exact=True).click()
+        activation_context = page.context.browser.new_context(locale="en-US", viewport={"width": 1440, "height": 1000})
+        try:
+            activation = activation_context.new_page()
+            activation.goto(invitation_link, wait_until="domcontentloaded")
+            expect(activation.get_by_test_id("registration-email")).to_have_value(self.standalone_login)
+            assert "code=" not in activation.url and "#" not in activation.url
+            assert not activation.evaluate("Object.values(localStorage).some(value => value.includes('code='))")
+            activation.get_by_test_id("registration-display-name").fill(self.standalone_display_name)
+            activation.get_by_test_id("registration-password").fill(self.standalone_password)
+            activation.get_by_test_id("registration-submit").click()
+            expect(activation.get_by_test_id("registration-totp-qr")).to_be_visible()
+            self.totp_secret = activation.get_by_test_id("registration-totp-secret").inner_text()
+            self.totp_counter = AuthenticatorAppTotpOracle.counter() - 1
+            activation.get_by_test_id("registration-totp").fill(AuthenticatorAppTotpOracle.code(self.totp_secret, self.totp_counter))
+            activation.get_by_test_id("registration-submit").click()
+            expect(activation.get_by_test_id("registration-complete")).to_be_visible()
+            evidence = self.evidence_path("UI-08", "invited-user-email-and-mfa-activation", "png")
+            activation.screenshot(path=str(evidence), full_page=True)
+            self.record_evidence("UI-08", "Invited user completes mandatory MFA", "image/png", evidence)
+        finally:
+            activation_context.close()
+        self._checkpoint("UI-08-admin", "administrator invitation preserves own session")
         page.get_by_test_id("principal-federated-open").click()
         page.get_by_test_id("principal-federated-query").fill("ui-federated-reviewer")
         page.get_by_test_id("principal-federated-search").click()
@@ -283,7 +306,7 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
         )
         self._checkpoint("UI-10", "federated Principal materialization")
         self.details.append(
-            "Principal UI created only a standalone local account and explicitly materialized a searched federation identity"
+            "Administrator issued an invitation; the recipient chose a password and verified TOTP without replacing the administrator session. Federation materialization remained explicit."
         )
 
     def _policy_journey(self) -> None:
@@ -349,7 +372,7 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
         self._fill_standalone_credentials()
         page.get_by_test_id("login-password-submit").click()
         page.wait_for_url(re.compile(f"^{re.escape(UI_ORIGIN)}/?$"))
-        expect(page.get_by_test_id("authentication-amr")).to_have_text("pwd")
+        expect(page.get_by_test_id("authentication-amr")).to_have_text("pwd + otp")
         self._checkpoint("UI-14", "password authentication")
 
     def _webauthn_journey(self, cdp) -> None:
@@ -359,10 +382,11 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
         page.goto(f"{UI_ORIGIN}/auth/account/security", wait_until="domcontentloaded")
         page.get_by_test_id("security-login-id").fill(self.standalone_login)
         page.get_by_test_id("security-password").fill(self.standalone_password)
+        page.get_by_test_id("security-totp").fill(self._next_totp())
         page.get_by_test_id("account-register-webauthn").click()
         try:
             expect(page.get_by_test_id("account-security-result")).to_contain_text(
-                "pwd + webauthn", timeout=20000
+                "pwd + otp + webauthn", timeout=20000
             )
         except PlaywrightTimeoutError as error:
             banner = page.locator(".authguard-error-banner")
@@ -420,10 +444,10 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
             ".authguard-principal-table .authguard-table-row"
         ).filter(has_text=self.standalone_display_name)
         expect(standalone).to_have_count(1)
-        standalone.locator(".authguard-row-actions button").first.click()
+        standalone.get_by_title("Disabled", exact=True).click()
         expect(standalone.locator(".authguard-status")).to_have_text("Disabled")
         self._checkpoint("UI-19", "Principal disable")
-        standalone.locator(".authguard-row-actions button").first.click()
+        standalone.get_by_title("Active", exact=True).click()
         expect(standalone.locator(".authguard-status")).to_have_text("Active")
         self._checkpoint("UI-20", "Principal enable")
         for case_id, display_name in (
@@ -448,6 +472,11 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
         page.get_by_test_id("login-password-source").select_option("standalone")
         page.get_by_test_id("login-id").fill(self.standalone_login)
         page.get_by_test_id("login-password").fill(self.standalone_password)
+        page.get_by_test_id("login-totp").fill(self._next_totp())
+
+    def _next_totp(self):
+        self.totp_counter, code = AuthenticatorAppTotpOracle.next_code(self.totp_secret, self.totp_counter)
+        return code
 
     def _checkpoint(self, case_id: str, title: str) -> None:
         path = self.evidence_path(case_id, title, "png")

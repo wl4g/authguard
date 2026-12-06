@@ -213,7 +213,6 @@ class E2EDockerCleaner:
             "--remove-orphans",
             "--timeout",
             "15",
-            allowed_codes={0, 1},
         )
         if self.runtime_dir.exists():
             try:

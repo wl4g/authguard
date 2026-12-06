@@ -5,6 +5,7 @@ services:
       AUTHGUARD_GRPC_TARGET: authz:8081
       AUTHGUARD_GRPC_TLS: 'true'
       AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY: e2e-authguard-access-context-hmac-key
+      AUTHGUARD__SDK__AUTHZ__TOKEN_PUBLIC_KEY_BASE64: ${AUTHGUARD_E2E_TOKEN_PUBLIC_KEY_BASE64:?use runner.py}
       OTEL_TRACES_SAMPLER: always_on
       OTEL_TRACING_ENABLED: 'true'
       OTEL_EXPORTER_OTLP_CERTIFICATE: /etc/authguard/tls/ca.crt
@@ -14,7 +15,6 @@ services:
       AUTHGUARD_OTEL_GRPC_ENDPOINT: https://jaeger:4317
       OTEL_SERVICE_NAME: rust-sqlx
       DATABASE_URL: postgresql://e2e_authguard_customer_growth_rust_sqlx:e2e-authguard-customer-growth-rust-sqlx-password@postgresql:5432/e2e_authguard_customer_growth?sslmode=verify-full&sslrootcert=/etc/authguard/tls/ca.crt&options=-csearch_path%3De2e_authguard_customer_growth_rust_sqlx
-      RESIGN_TOKEN_PUBLIC_KEY_FILE: /etc/e2e/resign-jwt-public-key.pem
       AUTHGUARD__SDK__AUTHN__TOKEN_ENDPOINT: https://e2e-authguard-authn.customer-growth.local:8082/auth/oidc/token
       AUTHGUARD__SDK__AUTHN__CLIENT_ID: growth-job-service-rust
       AUTHGUARD__SDK__AUTHN__KEY_ID: rust-sqlx-key
@@ -30,7 +30,6 @@ services:
     - /tmp
     image: ${AUTHGUARD_E2E_RUST_SQLX_IMAGE:?use util/images.py}
     volumes:
-    - ../mock-biz-gateway-service/config/jwt-keys/resign-jwt-key.pub.pem:/etc/e2e/resign-jwt-public-key.pem:ro
     - ${AUTHGUARD_E2E_RUNTIME_DIR}/rust-sqlx-workload.pem:/etc/workload/private-key.pem:ro
     - ${AUTHGUARD_E2E_RUNTIME_DIR}/ca.pem:/etc/workload/ca.pem:ro
     - ${AUTHGUARD_E2E_RUNTIME_DIR}/tls/rust-sqlx:/etc/authguard/tls:ro

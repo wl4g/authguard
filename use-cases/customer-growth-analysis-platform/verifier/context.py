@@ -11,18 +11,15 @@ import hashlib
 import re
 import traceback
 from typing import Iterator, Callable, TypeVar
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from email.message import Message
 import ssl
+import httpx
 from urllib import parse, request, error
 from util.process import E2EProcessHelper
 from verifier.otel.otel_contract import E2ETrace, JaegerQueryClient
 
 CommandResult = E2EProcessHelper.CommandResult
-
-
-class NoRedirectHandler(request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 @dataclass(frozen=True)
@@ -78,6 +75,7 @@ class BaseVerifier:
         if self.requires_deployer:
             self._activate_deployer()
         self._https_ports: set[int] = set()
+        self._http_clients: dict[int, httpx.Client] = {}
         self._step_number = 0
         scenario_data = json.loads(
             E2EOtherDefinitions.SCENARIOS_PATH.read_text(encoding="utf-8")
@@ -117,9 +115,17 @@ class BaseVerifier:
             already_https = port in self._https_ports
             if gateway_tls:
                 self._https_ports.add(port)
+            owns_client = port not in self._http_clients
+            if owns_client:
+                self._http_clients[port] = httpx.Client(
+                    verify=self.tls_context() if gateway_tls else True,
+                    trust_env=False, timeout=15,
+                )
             try:
                 yield port
             finally:
+                if owns_client:
+                    self._http_clients.pop(port).close()
                 if gateway_tls and not already_https:
                     self._https_ports.discard(port)
 
@@ -153,7 +159,13 @@ class BaseVerifier:
                 self._active_exchanges,
             )
         except Exception:
-            print(f"    [{step}] FAIL ({time.monotonic() - started:.2f}s)", flush=True)
+            duration = time.monotonic() - started
+            self._write_step_evidence(
+                step, label, duration,
+                self.details[detail_offset:] + [traceback.format_exc()],
+                self._active_exchanges,
+            )
+            print(f"    [{step}] FAIL ({duration:.2f}s)", flush=True)
             raise
         finally:
             self._active_case_id = None
@@ -381,29 +393,30 @@ class BaseVerifier:
         if form_body is not None:
             body = parse.urlencode(form_body).encode()
             outgoing_headers["Content-Type"] = "application/x-www-form-urlencoded"
-        outgoing = request.Request(
+        outgoing = httpx.Request(
+            method,
             f"{'https' if port in self._https_ports else 'http'}://127.0.0.1:{port}{path}",
-            data=body,
-            method=method,
+            content=body,
             headers=outgoing_headers,
         )
         try:
-            handlers = [] if follow_redirects else [NoRedirectHandler()]
-            if port in self._https_ports:
-                handlers.append(request.HTTPSHandler(context=self.tls_context()))
-            opener = request.build_opener(request.ProxyHandler({}), *handlers)
-            with opener.open(outgoing, timeout=15) as response:
-                status, response_body, response_headers = (
-                    response.status,
-                    response.read().decode(),
-                    response.headers,
-                )
-        except error.HTTPError as failure:
-            status, response_body, response_headers = (
-                failure.code,
-                failure.read().decode(),
-                failure.headers,
-            )
+            client = self._http_clients.get(port)
+            with nullcontext(client) if client else httpx.Client(
+                verify=self.tls_context() if port in self._https_ports else True,
+                trust_env=False, timeout=15,
+            ) as client:
+                # Test authentication is always explicit; reuse connections, not cookies.
+                client.cookies.clear()
+                try:
+                    response = client.send(outgoing, follow_redirects=follow_redirects)
+                finally:
+                    client.cookies.clear()
+                status, response_body = response.status_code, response.content.decode()
+                response_headers = Message()
+                for name, value in response.headers.multi_items():
+                    response_headers[name] = value
+        except httpx.TransportError as failure:
+            raise error.URLError(str(failure)) from failure
         if self._active_case_id is not None:
             parsed = parse.urlsplit(path)
             self._active_exchanges.append(

@@ -39,6 +39,7 @@ Java's Maven artifact remains `com.wl4g:authguard-sdk-java`.
 `make test-go`, `make test-python`, `make test-java`, and `make test-sdk-rust` run
 SDK/product unit tests. Use-case verifiers only call deployed APIs and databases.
 
+
 ## Workload authentication
 
 `AuthguardAuthnClient.fromEnv()` (language equivalents below) creates the authentication
@@ -101,7 +102,7 @@ Python `tests/test_authn_client.py::test_authguard_authn_client_example`, and Ru
 `tests/authn/authn_client.rs::test_authguard_authn_client_example`. Normal unit runs skip
 these live-server examples. The unified runner's scenario 04 invokes them explicitly,
 checks single-flight/cache/invalidation against the real token endpoint, and verifies
-SQLite/PostgreSQL persistence through TLS Envoy. Scenario 23 runs all five growth service
+SQLite/PostgreSQL persistence through TLS Envoy. Scenario 24 runs all five growth service
 profiles through their own SDK client into the protected notification API. Workload access
 token `sub` is the canonical WORKLOAD Principal UUID; assertion `sub` is the registered
 `client_id`. API invocation policy and user URN/SQL row policy remain separate decisions.
@@ -111,6 +112,19 @@ token `sub` is the canonical WORKLOAD Principal UUID; assertion `sub` is the reg
 `AuthguardAuthzClient` configures trusted request-context resolution once and exposes
 framework adapters and action-bound SQL scopes. Every language keeps the implementation
 in `authz/{access,filter,model,util}` packages; business code uses the unified entry.
+
+
+A business binds the entry to its own fixed application ID before creating an
+inbound adapter: Java `AuthguardAuthzClient.fromEnv().forApplication("business-app")`,
+Python `AuthguardAuthzClient.from_env().for_application("business-app")`,
+Rust `AuthguardAuthzClient::from_env()?.for_application("business-app")?`, and
+Go `entry.ForApplication("business-app")`. The returned adapter verifies the
+internal JWT against that ID; deployment supplies only
+`AUTHGUARD__SDK__AUTHZ__TOKEN_PUBLIC_KEY_BASE64`. The shared AuthGuard runtime
+`applications` registry uses the same application ID, owns its trusted hosts and
+Hosted Login presentation, and is exposed by Helm as `authguard.applications`.
+Scope-only adapters without application selection remain usable for callers that
+already enforce the internal JWT boundary outside the SDK.
 
 | Language | Construct once | Framework adapter | Action-bound SQL scope |
 | --- | --- | --- | --- |

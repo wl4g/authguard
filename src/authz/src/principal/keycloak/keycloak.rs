@@ -52,7 +52,7 @@ impl KeycloakPrincipalDiscovery {
         let endpoints = KeycloakEndpoints::from_config(config)?;
         let client = build_client(config)?;
         Ok(Self {
-            provider_id: config.discovery_id.clone(),
+            provider_id: "keycloak".into(),
             issuer: endpoints.issuer,
             users_endpoint: endpoints.users,
             groups_endpoint: endpoints.groups,
@@ -73,14 +73,14 @@ impl KeycloakPrincipalDiscovery {
         let endpoints = KeycloakEndpoints::from_config(config)?;
         let client = build_client(config)?;
         let bearer_tokens = bearer_provider(
-            &config.discovery_id,
+            "keycloak",
             &config.auth,
             client.clone(),
             endpoints.token.as_str(),
             config.allow_insecure_http,
         )?;
         Ok(Self {
-            provider_id: config.discovery_id.clone(),
+            provider_id: "keycloak".into(),
             issuer: endpoints.issuer,
             users_endpoint: endpoints.users,
             groups_endpoint: endpoints.groups,
@@ -140,6 +140,10 @@ impl KeycloakPrincipalDiscovery {
         } else {
             display_name
         };
+        let mut attributes = user.attributes;
+        if let Some(verified) = user.email_verified {
+            attributes.insert("email_verified".into(), Value::Bool(verified));
+        }
         Ok(PrincipalProjection {
             reference: ExternalPrincipalRef {
                 provider_id: self.provider_id.clone(),
@@ -151,7 +155,7 @@ impl KeycloakPrincipalDiscovery {
             username: user.username,
             email: user.email,
             enabled: user.enabled.unwrap_or(false),
-            attributes: user.attributes,
+            attributes,
         })
     }
 
@@ -412,18 +416,13 @@ impl KeycloakEndpoints {
                 "invalid Keycloak base_url: {error}"
             ))
         })?;
-        let issuer = if config.issuer.is_empty() {
-            append_segments(&base, &["realms", config.realm.trim()])?
-                .to_string()
-                .trim_end_matches('/')
-                .to_string()
-        } else {
-            config.issuer.clone()
-        };
+        let issuer = append_segments(&base, &["realms", config.realm.trim()])?
+            .to_string()
+            .trim_end_matches('/')
+            .to_string();
         let users = append_segments(&base, &["admin", "realms", config.realm.trim(), "users"])?;
         let groups = append_segments(&base, &["admin", "realms", config.realm.trim(), "groups"])?;
-        let token_override =
-            config.auth.private_key_jwt.as_ref().map_or("", |jwt| jwt.token_endpoint.as_str());
+        let token_override = config.auth.private_key_jwt.token_endpoint.as_str();
         let token = if token_override.is_empty() {
             append_segments(
                 &base,
@@ -485,7 +484,7 @@ fn transport_error(
 fn validate_config(
     config: &KeycloakPrincipalDiscoveryProperties,
 ) -> Result<(), PrincipalDiscoveryError> {
-    if [config.discovery_id.as_str(), config.realm.as_str()]
+    if ["keycloak", config.realm.as_str()]
         .into_iter()
         .any(|value| value.trim().is_empty() || value.trim() != value)
     {
@@ -505,9 +504,6 @@ fn validate_config(
         )));
     }
     parse_endpoint("base_url", &config.base_url, config.allow_insecure_http)?;
-    if !config.issuer.is_empty() {
-        parse_endpoint("issuer", &config.issuer, config.allow_insecure_http)?;
-    }
     Ok(())
 }
 

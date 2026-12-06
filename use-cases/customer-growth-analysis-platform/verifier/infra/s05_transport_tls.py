@@ -150,6 +150,7 @@ class E2ES05TransportTlsVerifier(BaseVerifier):
             self.anvil_service,
             self.solana_service,
             "notification",
+            "mailpit",
             *[self.workload_service(name) for name in self.workload_images],
         }
         covered = {
@@ -421,7 +422,7 @@ class E2ES05TransportTlsVerifier(BaseVerifier):
         self.details.append(
             "Redis authenticates PING over TLS without revealing its password; plain RESP and invalid CA/SAN are rejected"
         )
-        with self._forward_service(self.ldap_service, 389) as port:
+        with self._forward_service(self.ldap_service, 636) as port:
             with tls_connection(
                 port, self.ldap_service, self.tls_context()
             ) as connection:
@@ -438,6 +439,7 @@ class E2ES05TransportTlsVerifier(BaseVerifier):
         )
 
     def middleware(self):
+        self.http_listener("mailpit", 8025, "/api/v1/messages", {401})
         self.http_listener(
             self.keycloak_service,
             8080,
@@ -663,7 +665,7 @@ class E2ES05TransportTlsVerifier(BaseVerifier):
                     "LoadBalancer",
                 } or specification.get("externalIPs")
                 if public:
-                    for port in specification["ports"]:
+                    for port in specification.get("ports", []):
                         assert not is_private(port), (name, port)
             for route in resources:
                 if route["kind"] not in {"HTTPRoute", "GRPCRoute"}:

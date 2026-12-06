@@ -48,7 +48,7 @@ impl WebauthnStandaloneHandler {
             return Ok(None);
         }
         Ok(Some(Self {
-            issuer: config.standalone.issuer.clone(),
+            issuer: config.standalone.issuer().to_string(),
             credentials: server.credentials.clone(),
             challenges: server
                 .challenges
@@ -211,7 +211,7 @@ impl WebauthnStandaloneHandler {
         Json(request): Json<RegistrationVerifyRequest>,
     ) -> Result<LoginResponse, ApiError> {
         let return_to = crate::router::appresolver::ApplicationResolver::new(
-            authguard_common::config::AppConfig::get().get_authn(),
+            &authguard_common::config::AppConfig::get(),
             &headers,
         )
         .validate_return_to(&request.return_to)?;
@@ -310,7 +310,7 @@ impl WebauthnStandaloneHandler {
         Json(request): Json<AuthenticationVerifyRequest>,
     ) -> Result<LoginResponse, ApiError> {
         let return_to = crate::router::appresolver::ApplicationResolver::new(
-            authguard_common::config::AppConfig::get().get_authn(),
+            &authguard_common::config::AppConfig::get(),
             &headers,
         )
         .validate_return_to(&request.return_to)?;

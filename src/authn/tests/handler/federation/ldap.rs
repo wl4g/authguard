@@ -29,7 +29,6 @@ impl Fixture {
         LdapAuthnProperties {
             enabled: true,
             url: "ldaps://directory.example".into(),
-            issuer: "urn:example:ldap".into(),
             base_dn: "dc=example,dc=com".into(),
             bind_dn: "cn=reader,dc=example,dc=com".into(),
             bind_password: "search-secret".into(),
@@ -55,7 +54,7 @@ impl Fixture {
             },
             ..AuthnProperties::default()
         };
-        authn.canonical.account_linking.authoritative_providers.insert(config.provider_id.clone());
+        authn.canonical.account_linking.authoritative_providers.insert("ldap".into());
         authn.canonical.token.private_key_base64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
             "/../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/jwt-keys/resign-jwt-key.pem")));
         let principals = Arc::new(PrincipalProvider::new(
@@ -102,7 +101,7 @@ fn rejects_insecure_or_ambiguous_configuration_without_exposing_passwords() {
     assert!(c.validate().is_err());
     c.start_tls = true;
     assert!(c.validate().is_ok());
-    c.bind_password_file = "/tmp/another-secret".into();
+    c.bind_password.clear();
     assert!(c.validate().is_err());
     assert!(!format!("{c:?}").contains("search-secret"));
 }
@@ -177,8 +176,8 @@ async fn real_directory_password_login_uses_jit_and_never_falls_back_to_local_cr
             .create_principal_and_bind(
                 &principal,
                 &ExternalIdentity {
-                    provider: config.provider_id.clone(),
-                    issuer: config.issuer.clone(),
+                    provider: "ldap".into(),
+                    issuer: config.issuer().to_string(),
                     subject: "1001".into(),
                     claims: BTreeMap::new(),
                 },

@@ -36,7 +36,9 @@ spec:
         runAsGroup: 65532
         fsGroup: 65532
         seccompProfile: { type: RuntimeDefault }
-      {{- include "authguard.waitForPostgresql" . | nindent 6 }}
+      initContainers:
+        {{- include "authguard.roleSecretProjection" $role | nindent 8 }}
+        {{- include "authguard.waitForPostgresql" . | nindent 8 }}
       containers:
         - name: authguard-authn
           image: "{{ .Values.authguard.authn.image.repository }}:{{ default .Chart.AppVersion .Values.authguard.authn.image.tag }}"
@@ -50,17 +52,7 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
           env:
-            - { name: SSL_CERT_FILE, value: /etc/authguard/tls/ca.crt }
-            {{- if .Values.authguard.authn.caCertificates }}
-            - { name: SSL_CERT_DIR, value: /etc/authguard/ca }
-            {{- end }}
             {{- include "authguard.roleSecretEnv" $role | nindent 12 }}
-            {{- include "authguard.middlewareSecretEnv" . | nindent 12 }}
-          {{- if eq $provider "kubernetes" }}
-          envFrom:
-            - secretRef:
-                name: {{ include "authguard.roleSecretName" $role }}
-          {{- end }}
           ports:
             - name: http
               containerPort: {{ include "authguard.serverPort" (dict "root" . "role" "authn" "bind" "api_http_bind") }}
@@ -82,9 +74,6 @@ spec:
             {{- toYaml .Values.authguard.authn.resources | nindent 12 }}
           volumeMounts:
             {{- include "authguard.roleSecretMount" $role | nindent 12 }}
-            - name: tls
-              mountPath: /etc/authguard/tls
-              readOnly: true
             - name: config
               mountPath: /etc/authguard
               readOnly: true
@@ -92,9 +81,6 @@ spec:
               mountPath: /tmp
       volumes:
         {{- include "authguard.roleSecretVolumes" $role | nindent 8 }}
-        - name: tls
-          secret:
-            secretName: {{ include "authguard.certs.secretName" (dict "root" . "component" "authn") }}
         - name: config
           configMap:
             name: {{ include "authguard.fullname" . }}-config

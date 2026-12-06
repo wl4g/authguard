@@ -6,8 +6,8 @@ use authguard_authn::model::{
     PrincipalStatus,
 };
 use authguard_authn::storage::{
-    AuthnPostgresRepository, AuthnSqliteRepository, CredentialRepository,
-    IdentityBindingRepository, IdentityRepositoryError,
+    AccountActivation, AuthnPostgresRepository, AuthnSqliteRepository, CredentialRepository,
+    IdentityBindingRepository, IdentityRepositoryError, TotpActivation,
 };
 use serde_json::json;
 
@@ -22,6 +22,7 @@ async fn sqlite_persists_canonical_principal_identity_bindings() {
     .expect("initialize SQLite AuthN repository");
     assert_identity_binding_contract(&repository).await;
     assert_standalone_credential_contract(&repository).await;
+    assert_activation_contract(&repository).await;
 }
 
 #[tokio::test]
@@ -37,6 +38,83 @@ async fn postgres_persists_canonical_principal_identity_bindings() {
     .expect("initialize PostgreSQL AuthN repository");
     assert_identity_binding_contract(&repository).await;
     assert_standalone_credential_contract(&repository).await;
+    assert_activation_contract(&repository).await;
+}
+
+fn activation(email: &str) -> AccountActivation {
+    AccountActivation {
+        principal_id: authguard_common::utils::new_id(),
+        display_name: "Activated Owner".into(),
+        create_principal: true,
+        identity: ExternalIdentity {
+            provider: "standalone".into(),
+            issuer: "authguard:standalone".into(),
+            subject: authguard_common::utils::new_id(),
+            claims: BTreeMap::from([
+                ("email".into(), json!(email)),
+                ("email_verified".into(), json!(true)),
+            ]),
+        }
+        .with_binding_profile(),
+        password_id: authguard_common::utils::new_id(),
+        email: email.into(),
+        password_hash: "test-password-hash".into(),
+        totp: Some(TotpActivation {
+            id: authguard_common::utils::new_id(),
+            encrypted_secret: "test-encrypted-seed".into(),
+            counter: 42,
+        }),
+        verified_totp_id: None,
+    }
+}
+
+async fn assert_activation_contract<R: CredentialRepository + IdentityBindingRepository>(
+    repository: &R,
+) {
+    let first = activation("activation-owner@example.test");
+    let owner = repository.activate_account(&first).await.unwrap();
+    assert_eq!(owner.id, first.principal_id);
+    assert_eq!(repository.totp_credentials(&owner.id).await.unwrap().len(), 1);
+    let duplicate = activation("activation-owner@example.test");
+    assert!(repository.activate_account(&duplicate).await.is_err());
+    assert!(repository.find_principal(&duplicate.principal_id).await.unwrap().is_none());
+    assert!(repository
+        .find_principal_by_identity(&duplicate.identity.key().unwrap())
+        .await
+        .unwrap()
+        .is_none());
+
+    let mut existing = activation("activation-existing@example.test");
+    let principal = IamPrincipalInfo {
+        id: existing.principal_id.clone(),
+        kind: PrincipalKind::User,
+        status: PrincipalStatus::Active,
+        display_name: "Preauthorized Owner".into(),
+        authorization_state: BTreeMap::new(),
+    };
+    let identity = ExternalIdentity {
+        provider: "ldap".into(),
+        issuer: "directory".into(),
+        subject: authguard_common::utils::new_id(),
+        claims: BTreeMap::new(),
+    };
+    repository.create_principal_and_bind(&principal, &identity).await.unwrap();
+    let factor_id = authguard_common::utils::new_id();
+    repository
+        .set_totp_credential(&principal.id, &factor_id, "existing-encrypted-seed", 12)
+        .await
+        .unwrap();
+    existing.create_principal = false;
+    assert!(repository.activate_account(&existing).await.is_err());
+    existing.totp = None;
+    assert!(repository.activate_account(&existing).await.is_err());
+    existing.verified_totp_id = Some(factor_id.clone());
+    assert_eq!(repository.activate_account(&existing).await.unwrap().id, principal.id);
+    let factors = repository.totp_credentials(&principal.id).await.unwrap();
+    assert_eq!(factors.len(), 1);
+    assert_eq!(factors[0].id, factor_id);
+    assert_eq!(factors[0].secret_data, "existing-encrypted-seed");
+    assert!(repository.activate_account(&existing).await.is_err());
 }
 
 async fn assert_standalone_credential_contract<R>(repository: &R)

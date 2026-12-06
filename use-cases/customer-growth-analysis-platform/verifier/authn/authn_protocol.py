@@ -244,9 +244,9 @@ class AuthnProtocolVerifier(BaseVerifier):
                     None,
                 ),
                 "social_binding_count": (
-                    "(SELECT count(*) FROM authguard.iam_principal_identity WHERE (provider='github' AND issuer='https://github.com' AND subject='987654') OR (provider='google' AND issuer='https://accounts.google.com' AND subject='google-editor-001') OR (provider='wechat' AND issuer='https://open.weixin.qq.com' AND subject='wechat-union-001') OR (provider='qq' AND issuer='https://graph.qq.com' AND subject='qq-open-001'))",
-                    4,
-                    4,
+                    "(SELECT count(*) FROM authguard.iam_principal_identity WHERE provider IN ('oauth2:github','oauth2:google','oauth2:wechat','oauth2:wecom','oauth2:qq','oauth2:entraid'))",
+                    6,
+                    6,
                 ),
                 "active_password_count": (
                     "(SELECT count(*) FROM authguard.iam_credential WHERE kind='password' AND revoked_at IS NULL)",
@@ -287,16 +287,17 @@ class AuthnProtocolVerifier(BaseVerifier):
             ).split(",")
         )
         required = {
-            "github",
-            "google",
-            "wechat",
-            "wecom",
-            "qq",
+            "oauth2:github",
+            "oauth2:google",
+            "oauth2:wechat",
+            "oauth2:wecom",
+            "oauth2:qq",
+            "oauth2:entraid",
             "standalone",
             "wallet",
-            "e2e-authguard-keycloak",
-            "e2e-authguard-saml",
-            "e2e-authguard-direct-ldap",
+            "oidc",
+            "saml2",
+            "ldap",
         }
         assert required.issubset(providers), required - providers
         self.details.append(
@@ -305,7 +306,12 @@ class AuthnProtocolVerifier(BaseVerifier):
 
     def prebind_identity(self, provider: str, external: dict) -> str:
         """Seed a trusted fixture binding before proving the external identity."""
-        issuer, subject = map(self._sql, (external["issuer"], external["subject"]))
+        if provider in {flow["provider_id"] for flow in self.authn_scenarios["provider_flows"]}:
+            provider = "oauth2:" + provider
+        issuer = external["issuer"]
+        if provider == "oauth2:entraid":
+            issuer = self.infrastructure.service_url(self.mock_idp_service, 8080, "https") + "/entraid/11111111-2222-3333-4444-555555555555"
+        issuer, subject = map(self._sql, (issuer, external["subject"]))
         source = self._sql(provider)
         existing = self.postgres_scalar(
             f"SELECT principal_id FROM iam_principal_identity WHERE provider='{source}' AND issuer='{issuer}' AND subject='{subject}';"

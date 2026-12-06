@@ -53,7 +53,7 @@ async fn start_server() -> (String, TestState, JoinHandle<()>) {
                             "username": format!("user-{id}"),
                             "email": format!("{id}@example.com"),
                             "enabled": true,
-                            "kind": "USER",
+                            "kind": kind,
                         }))
                         .into_response();
                     }
@@ -113,9 +113,7 @@ async fn start_server() -> (String, TestState, JoinHandle<()>) {
 fn config(url: &str) -> CustomPrincipalDiscoveryProperties {
     use crate::config::{CustomRequestBindingProperties, CustomResponseMappingProperties};
     CustomPrincipalDiscoveryProperties {
-        discovery_id: "dsp-directory".to_string(),
         endpoint: url.to_string(),
-        issuer: "https://dsp.example.com".to_string(),
         auth: crate::config::DiscoveryAuthProperties {
             api_key: "dsp-token".into(),
             ..Default::default()
@@ -210,7 +208,7 @@ async fn search_maps_kind_aware_entries_and_streams_user_group_cursors() {
     assert_eq!(page.principals.len(), 20);
     let user = &page.principals[0];
     assert_eq!(user.reference.external_id, "dsp-0");
-    assert_eq!(user.reference.issuer, "https://dsp.example.com");
+    assert_eq!(user.reference.issuer, address.trim_end_matches('/'));
     assert_eq!(user.kind, PrincipalKind::User);
     assert_eq!(user.display_name, "DSP 0");
     assert_eq!(user.username.as_deref(), Some("dsp0"));
@@ -233,8 +231,8 @@ async fn resolve_maps_exact_entry_and_reports_unknown_external_ids() {
     let discovery = CustomPrincipalDiscovery::new(&config(&address)).unwrap();
     let principal = discovery
         .resolve_principal(&ExternalPrincipalRef {
-            provider_id: "dsp-directory".to_string(),
-            issuer: "https://dsp.example.com".to_string(),
+            provider_id: "custom".to_string(),
+            issuer: address.trim_end_matches('/').to_string(),
             external_id: "dsp-7".to_string(),
         })
         .await
@@ -245,8 +243,8 @@ async fn resolve_maps_exact_entry_and_reports_unknown_external_ids() {
 
     let missing = discovery
         .resolve_principal(&ExternalPrincipalRef {
-            provider_id: "dsp-directory".to_string(),
-            issuer: "https://dsp.example.com".to_string(),
+            provider_id: "custom".to_string(),
+            issuer: address.trim_end_matches('/').to_string(),
             external_id: "01a2347d-6773-791e-b45a-82a641391a27".to_string(),
         })
         .await
@@ -260,13 +258,28 @@ async fn resolve_requires_configured_jwt_bearer_auth() {
     let discovery = CustomPrincipalDiscovery::new(&config(&address)).unwrap();
     assert!(discovery
         .resolve_principal(&ExternalPrincipalRef {
-            provider_id: "dsp-directory".to_string(),
-            issuer: "https://dsp.example.com".to_string(),
+            provider_id: "custom".to_string(),
+            issuer: address.trim_end_matches('/').to_string(),
             external_id: "dsp-0".to_string(),
         })
         .await
         .is_ok());
     assert_eq!(state.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn custom_all_kinds_keep_separate_cursors_and_resolve_the_workload_collection() {
+    let (address, _state, _server) = start_server().await;
+    let discovery = CustomPrincipalDiscovery::new(&config(&address)).unwrap();
+    let page = discovery.discover(query("alice", &[])).await.unwrap();
+    assert_eq!(page.principals.len(), 30);
+    assert_eq!(page.next_cursors.len(), 3);
+    let workload =
+        page.principals.iter().find(|principal| principal.kind == PrincipalKind::Workload).unwrap();
+    assert!(workload.reference.external_id.starts_with("workload:"));
+    let resolved = discovery.resolve_principal(&workload.reference).await.unwrap().unwrap();
+    assert_eq!(resolved.kind, PrincipalKind::Workload);
+    assert_eq!(resolved.reference, workload.reference);
 }
 
 #[test]

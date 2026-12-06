@@ -122,6 +122,25 @@ impl IAuthorizationCache for RedisAuthorizationCache {
 
 #[async_trait]
 impl ICache for RedisAuthorizationCache {
+    async fn get(&self, key: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        let mut connection = self.connection.clone();
+        Ok(connection.get(self.cache_key(key)).await?)
+    }
+
+    async fn increment(&self, key: &str, ttl: Duration) -> anyhow::Result<u64> {
+        let mut connection = self.connection.clone();
+        Ok(redis::cmd("EVAL")
+            .arg(
+                "local count = redis.call('INCR', KEYS[1]); \
+             if count == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]); end; return count",
+            )
+            .arg(1)
+            .arg(self.cache_key(key))
+            .arg(duration_millis(ttl).max(1))
+            .query_async(&mut connection)
+            .await?)
+    }
+
     async fn put_if_absent(&self, key: &str, value: &[u8], ttl: Duration) -> anyhow::Result<bool> {
         let mut connection = self.connection.clone();
         let response = redis::cmd("SET")

@@ -29,7 +29,6 @@ async fn uses_user_api_instead_of_treating_oauth_as_oidc() {
     let adapter = OAuth2LikeGithubProvider::new(
         OAuthProviderProperties {
             tls: None,
-            issuer: "https://github.com".to_string(),
             client_id: String::new(),
             client_secret: String::new(),
             callback_url: String::new(),

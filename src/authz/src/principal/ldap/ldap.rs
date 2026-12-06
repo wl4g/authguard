@@ -69,8 +69,7 @@ impl LdapPrincipalDiscovery {
     fn validate_config(
         config: &LdapPrincipalDiscoveryProperties,
     ) -> Result<(), PrincipalDiscoveryError> {
-        Self::validate_canonical("discovery_id", &config.discovery_id)?;
-        Self::validate_canonical("issuer", &config.issuer)?;
+        Self::validate_canonical("issuer", config.issuer())?;
         Self::validate_dn("base_dn", &config.base_dn, false)?;
         Self::validate_dn("auth.bind_dn", &config.auth.bind_dn, false)?;
         if config.auth.bind_password.is_empty() {
@@ -109,7 +108,7 @@ impl LdapPrincipalDiscovery {
             }
             _ => return Err(Self::configuration_error("url scheme must be ldap or ldaps")),
         }
-        Url::parse(&config.issuer)
+        Url::parse(config.issuer())
             .map_err(|_| Self::configuration_error("issuer must be an absolute URI"))?;
         Self::validate_mapping("user", &config.user)?;
         Self::validate_mapping("group", &config.group)?;
@@ -195,17 +194,16 @@ impl LdapPrincipalDiscovery {
         PrincipalDiscoveryError::InvalidConfiguration(format!("LDAP {}", message.into()))
     }
 
-    fn cursor_key(&self, stream: &str) -> String {
-        PrincipalSearchQuery::cursor_key(&self.config.discovery_id, stream)
+    fn cursor_key(stream: &str) -> String {
+        PrincipalSearchQuery::cursor_key("ldap", stream)
     }
 
     fn decode_cursor(
-        &self,
         query: &PrincipalSearchQuery,
         stream: &str,
     ) -> Result<Vec<u8>, PrincipalDiscoveryError> {
-        let key = self.cursor_key(stream);
-        let cursor = query.cursor_for(&key).or_else(|| query.cursor_for(&self.config.discovery_id));
+        let key = Self::cursor_key(stream);
+        let cursor = query.cursor_for(&key).or_else(|| query.cursor_for("ldap"));
         cursor.map_or_else(
             || Ok(Vec::new()),
             |value| {
@@ -268,8 +266,8 @@ impl LdapPrincipalDiscovery {
         mapping: &LdapObjectMappingProperties,
         kind: PrincipalKind,
     ) -> Result<PrincipalProjection, PrincipalDiscoveryError> {
-        let external_id = self.required_value(&entry, &mapping.id_attribute, "id")?;
-        let name = self.required_value(&entry, &mapping.name_attribute, "name")?;
+        let external_id = Self::required_value(&entry, &mapping.id_attribute, "id")?;
+        let name = Self::required_value(&entry, &mapping.name_attribute, "name")?;
         let display_name = mapping
             .display_name_attribute
             .as_deref()
@@ -278,7 +276,7 @@ impl LdapPrincipalDiscovery {
             .unwrap_or(&name)
             .to_string();
         let enabled = mapping.enabled_attribute.as_deref().map_or(Ok(true), |attribute| {
-            entry.first(attribute).map_or(Ok(true), |value| self.parse_enabled(value))
+            entry.first(attribute).map_or(Ok(true), Self::parse_enabled)
         })?;
         let email = mapping
             .email_attribute
@@ -295,8 +293,8 @@ impl LdapPrincipalDiscovery {
             .collect();
         Ok(PrincipalProjection {
             reference: ExternalPrincipalRef {
-                provider_id: self.config.discovery_id.clone(),
-                issuer: self.config.issuer.clone(),
+                provider_id: "ldap".into(),
+                issuer: self.config.issuer().to_string(),
                 external_id: if kind == PrincipalKind::Group {
                     format!("group:{external_id}")
                 } else {
@@ -313,7 +311,6 @@ impl LdapPrincipalDiscovery {
     }
 
     fn required_value(
-        &self,
         entry: &LdapEntry,
         attribute: &str,
         purpose: &str,
@@ -323,21 +320,21 @@ impl LdapPrincipalDiscovery {
             .filter(|value| !value.is_empty() && value.trim() == *value)
             .map(ToOwned::to_owned)
             .ok_or_else(|| {
-                self.invalid_response(format!("entry has no canonical {purpose} attribute"))
+                Self::invalid_response(format!("entry has no canonical {purpose} attribute"))
             })
     }
 
-    fn parse_enabled(&self, value: &str) -> Result<bool, PrincipalDiscoveryError> {
+    fn parse_enabled(value: &str) -> Result<bool, PrincipalDiscoveryError> {
         match value.to_ascii_lowercase().as_str() {
             "true" | "1" | "yes" | "enabled" | "active" => Ok(true),
             "false" | "0" | "no" | "disabled" | "inactive" => Ok(false),
-            _ => Err(self.invalid_response("enabled attribute has an unsupported value")),
+            _ => Err(Self::invalid_response("enabled attribute has an unsupported value")),
         }
     }
 
-    fn invalid_response(&self, message: impl Into<String>) -> PrincipalDiscoveryError {
+    fn invalid_response(message: impl Into<String>) -> PrincipalDiscoveryError {
         PrincipalDiscoveryError::InvalidResponse {
-            provider_id: self.config.discovery_id.clone(),
+            provider_id: "ldap".into(),
             message: format!("LDAP {}", message.into()),
         }
     }
@@ -353,7 +350,7 @@ impl LdapPrincipalDiscovery {
             filter: Self::search_filter(mapping, &query.text),
             attributes: Self::requested_attributes(mapping),
             page_size: query.per_provider_limit.min(self.config.max_page_size),
-            cookie: self.decode_cursor(query, stream)?,
+            cookie: Self::decode_cursor(query, stream)?,
         };
         let page = self.client.search(request).await?;
         let principals = page
@@ -364,7 +361,7 @@ impl LdapPrincipalDiscovery {
         let next_cursors = if page.next_cookie.is_empty() {
             BTreeMap::new()
         } else {
-            BTreeMap::from([(self.cursor_key(stream), URL_SAFE_NO_PAD.encode(page.next_cookie))])
+            BTreeMap::from([(Self::cursor_key(stream), URL_SAFE_NO_PAD.encode(page.next_cookie))])
         };
         Ok(PrincipalSearchPage { principals, next_cursors })
     }
@@ -391,7 +388,7 @@ impl LdapPrincipalDiscovery {
                 let entry = page.entries.into_iter().next().expect("one entry");
                 self.map_entry(entry, mapping, kind).map(Some)
             }
-            _ => Err(self.invalid_response("identity attribute is not unique")),
+            _ => Err(Self::invalid_response("identity attribute is not unique")),
         }
     }
 }
@@ -404,8 +401,8 @@ impl IPrincipalDiscovery<PrincipalSearchQuery> for LdapPrincipalDiscovery {
         "FED_LDAP"
     }
 
-    fn provider_id(&self) -> &str {
-        &self.config.discovery_id
+    fn provider_id(&self) -> &'static str {
+        "ldap"
     }
 
     async fn discover(
@@ -435,10 +432,10 @@ impl IPrincipalDiscovery<PrincipalSearchQuery> for LdapPrincipalDiscovery {
         &self,
         reference: &ExternalPrincipalRef,
     ) -> Result<Option<PrincipalProjection>, PrincipalDiscoveryError> {
-        if reference.provider_id != self.config.discovery_id {
+        if reference.provider_id != "ldap" {
             return Err(PrincipalDiscoveryError::UnknownProvider(reference.provider_id.clone()));
         }
-        if reference.issuer != self.config.issuer {
+        if reference.issuer != self.config.issuer() {
             return Err(PrincipalDiscoveryError::InvalidQuery(
                 "principal issuer does not match LDAP provider issuer".to_string(),
             ));
@@ -467,7 +464,7 @@ impl DefaultLdapSearchClient {
             settings = settings.set_config(tls);
         }
         Ok(Self {
-            provider_id: config.discovery_id.clone(),
+            provider_id: "ldap".into(),
             url: config.url.clone(),
             bind_dn: config.auth.bind_dn.clone(),
             bind_password: config.auth.bind_password.clone(),

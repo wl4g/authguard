@@ -12,10 +12,7 @@ use crate::principal::{
 };
 use crate::storage::PrincipalRepository;
 
-/// Minimal search provider for the materialize dispatch regression test:
-/// the protocol label and the configured `discovery_id` are different
-/// strings, mirroring a production deployment such as the example
-/// `discovery_id: corporate-ldap` under protocol `FED_LDAP`.
+/// Search source types remain distinct from their protocol implementation labels.
 struct StubProvider;
 
 #[async_trait]
@@ -27,7 +24,7 @@ impl IPrincipalDiscovery<PrincipalSearchQuery> for StubProvider {
     }
 
     fn provider_id(&self) -> &'static str {
-        "corporate-ldap"
+        "ldap"
     }
 
     async fn discover(
@@ -99,7 +96,7 @@ impl PrincipalRepository for StubRepository {
 }
 
 #[test]
-fn principal_projection_identity_key_is_cloneable() {
+fn principal_projection_identity_key_keeps_source_namespace() {
     let reference = ExternalPrincipalRef {
         provider_id: "FED_KEYCLOAK".to_string(),
         issuer: "https://id.example.com/realms/customer-growth".to_string(),
@@ -114,21 +111,20 @@ fn principal_projection_identity_key_is_cloneable() {
         enabled: true,
         attributes: BTreeMap::new(),
     };
-    assert_eq!(projection.clone().identity_key(), projection.identity_key());
+    let mut other = projection.clone();
+    other.reference.provider_id = "scim".into();
+    assert_ne!(other.identity_key(), projection.identity_key());
 }
 
-/// `materialize` must dispatch on the configured `discovery_id` echoed by
-/// search results, not on the protocol label. Search results from a
-/// production deployment with `discovery_id: corporate-ldap` carry that
-/// id, and materializing them with the protocol string previously failed
-/// with `UnknownProvider`.
+/// Materialization dispatches on the discovery source handle returned by
+/// search; the source remains independent of the login protocol.
 #[tokio::test]
 async fn materialize_dispatches_on_discovery_id_not_protocol() {
     let repository = Arc::new(StubRepository::default());
     let federated = vec![Arc::new(StubProvider) as Arc<dyn IPrincipalSearchDiscovery>];
     let handler = PrincipalHandler::new(repository.clone(), federated, None);
     let reference = ExternalPrincipalRef {
-        provider_id: "corporate-ldap".to_string(),
+        provider_id: "ldap".to_string(),
         issuer: "https://ldap.example.com".to_string(),
         external_id: "jdoe".to_string(),
     };
@@ -161,10 +157,31 @@ async fn search_filter_dispatches_on_discovery_id_not_protocol() {
     let federated = vec![Arc::new(StubProvider) as Arc<dyn IPrincipalSearchDiscovery>];
     let handler = PrincipalHandler::new(repository, federated, None);
     let mut query = PrincipalSearchQuery::new("jdoe");
-    query.provider_ids.insert("corporate-ldap".to_string());
+    query.provider_ids.insert("ldap".to_string());
     handler.search(query).await.expect("search by configured discovery id");
 
     let mut protocol_query = PrincipalSearchQuery::new("jdoe");
     protocol_query.provider_ids.insert("FED_LDAP".to_string());
     assert!(handler.search(protocol_query).await.is_err());
+}
+
+#[test]
+fn discovery_deduplication_preserves_distinct_source_types() {
+    let principal = |source: &str| PrincipalProjection {
+        reference: ExternalPrincipalRef {
+            provider_id: source.into(),
+            issuer: "https://directory.example.com".into(),
+            external_id: "immutable-001".into(),
+        },
+        kind: PrincipalKind::User,
+        display_name: "Example User".into(),
+        username: None,
+        email: None,
+        enabled: true,
+        attributes: BTreeMap::new(),
+    };
+    let mut records = vec![principal("keycloak"), principal("scim"), principal("keycloak")];
+    PrincipalHandler::deduplicate_principals(&mut records);
+    assert_eq!(records.len(), 2);
+    assert_ne!(records[0].reference.provider_id, records[1].reference.provider_id);
 }

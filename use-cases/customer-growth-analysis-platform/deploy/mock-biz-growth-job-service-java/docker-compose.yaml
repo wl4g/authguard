@@ -5,6 +5,7 @@ services:
       AUTHGUARD_GRPC_TARGET: authz:8081
       AUTHGUARD_GRPC_TLS: 'true'
       AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY: e2e-authguard-access-context-hmac-key
+      AUTHGUARD__SDK__AUTHZ__TOKEN_PUBLIC_KEY_BASE64: ${AUTHGUARD_E2E_TOKEN_PUBLIC_KEY_BASE64:?use runner.py}
       OTEL_TRACES_SAMPLER: always_on
       OTEL_TRACING_ENABLED: 'true'
       OTEL_EXPORTER_OTLP_CERTIFICATE: /etc/authguard/tls/ca.crt
@@ -56,6 +57,7 @@ services:
       AUTHGUARD_GRPC_TARGET: authz:8081
       AUTHGUARD_GRPC_TLS: 'true'
       AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY: e2e-authguard-access-context-hmac-key
+      AUTHGUARD__SDK__AUTHZ__TOKEN_PUBLIC_KEY_BASE64: ${AUTHGUARD_E2E_TOKEN_PUBLIC_KEY_BASE64:?use runner.py}
       OTEL_TRACES_SAMPLER: always_on
       OTEL_TRACING_ENABLED: 'true'
       OTEL_EXPORTER_OTLP_CERTIFICATE: /etc/authguard/tls/ca.crt

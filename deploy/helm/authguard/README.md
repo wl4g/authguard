@@ -114,7 +114,7 @@ canonical JWT validation followed by `ext_authz`; AuthZ receives only Principal,
 resource, action, and context. Configure providers, wallet RPC mappings, and
 external storage by overriding that one runtime configuration block.
 
-For Hosted Login, set `authguard.authn.applications` with each
+For Hosted Login, set `authguard.applications` with each
 trusted business host, display name, optional `/auth/assets/...` logo/theme,
 and HTTPS `return_uris`. The chart overlays that map onto the runtime
 configuration, including when `authguard.authguard-config` is replaced. Keep
@@ -127,7 +127,7 @@ ConfigMap with `.Files.Glob`:
 ```yaml
 # business/Chart.yaml
 dependencies:
-  - name: authguard
+  - name: authguard-charts
     alias: authguard-middleware
     version: 0.1.0
     repository: oci://ghcr.io/wl4g
@@ -145,16 +145,15 @@ authguard:
   theme:
     files: files/authguard-theme/*
   authguard:
-    authn:
-      applications:
-        example-app:
-          hosts: [app.example.com]
-          display_name: Example App
-          logo: /auth/assets/themes/custom/example-app.svg
-          theme:
-            id: example-app
-            stylesheet: /auth/assets/themes/custom/example-app.css
-          return_uris: [https://app.example.com/**]
+    applications:
+      example-app:
+        hosts: [app.example.com]
+        display_name: Example App
+        logo: /auth/assets/themes/custom/example-app.svg
+        theme:
+          id: example-app
+          stylesheet: /auth/assets/themes/custom/example-app.css
+        return_uris: [https://app.example.com/**]
 ```
 
 ```yaml
@@ -246,6 +245,11 @@ AuthN configuration is ordered `canonical`, `resign`, `standalone`, `federation`
 ordered `principal_discovery`, `identity`, `scope_delivery`. Federation and discovery protocol
 entries are single configurations except `authn.federation.oauth2.providers`. Protocol field
 names and attribute values such as SCIM `displayName` retain their wire spelling.
+`etc/authguard.yaml` is the fully expanded reference, including disabled features and
+example values. Keep its component definitions populated; use `enabled: false` instead
+of replacing configuration blocks with `null` or `{}`. Only active credentials resolve.
+Deployment loading combines typed defaults with the supplied YAML and environment;
+it never imports demonstration clients or providers from the reference file.
 
 ## TLS identities and trust
 
@@ -292,22 +296,19 @@ continue using the shared private issuer. DNS01 preserves the redirect-only HTTP
 DNS credential references belong to the owning service's `dns` map, and ACME solvers can
 reference them with Helm `tpl`, for example `.Values.authguard.authn.dns.cloudflare`.
 
-Role-specific extra trust is configured under `authguard.authn.caCertificates` or
-`authguard.authz.caCertificates`:
+Each role consumes one env file at `/run/secret/authguard/authn.env` or
+`/run/secret/authguard/authz.env`. Kubernetes Secrets contain one `env` payload;
+AWS/GCP/Vault provide the same payload. The application has no `envFrom` or
+individual credential/PEM mounts. A restricted init container preserves the role
+payload literally and appends cert-manager-issued identities as Base64 values.
+The public trust anchor is derived under `/tmp`; CA private keys never enter Pods.
 
-```yaml
-authguard:
-  authn:
-    caCertificates:
-      partner.pem: {secretName: partner-trust, key: ca.crt}
-  authz:
-    caCertificates: {}
-```
-
-Only those CA files are projected under `/etc/authguard/ca` and added to outbound trust.
-Kubernetes role Secret keys are also mounted under `/etc/authguard/secrets`, so the
-`*_file` alternatives can read actual PEM keys/certificates. Primary `*_base64` values
-have priority; env-file credential providers are distinct from PEM file loading.
+Runtime cryptographic properties support only `*_base64: ${AG_...}`. Upstream trust
+uses `tls.enabled` and e.g. `${AG_AUTHZ_SCIM_TLS_CA}`. Discovery `auth.type` selects
+`api_key` or `private_key_jwt`; inactive credentials are not loaded. Each singleton
+LDAP/OIDC/SAML authentication or discovery source uses its protocol identity without
+a configurable provider/discovery ID. DNS and service-account settings stay with
+their owning role.
 
 cert-manager renews Secrets and rotates leaf keys. Roll file-loading services to activate
 renewed identities; coordinate CA rollover with overlapping trust. Scenario 05 verifies
@@ -316,3 +317,27 @@ real issuance, routing, trust rejection and recovery, and scenario 06 covers ren
 The official cert-manager dependency has one integration-only schema patch: its root
 values schema permits `pki` for the parent Chart. Controller templates, CRDs, version and
 Chart metadata remain upstream; keep this allowance when refreshing the vendored archive.
+
+Registration policy lives in `authn.standalone.password.registration` inside the
+`authguard.authguard-config` runtime YAML.
+Public and invitation modes both default to enabled, while the parent password feature
+remains opt-in. Public registration requires Cloudflare Turnstile and a TLS SMTP sender;
+configure their credentials in the AuthN env bundle using
+`AG_AUTHN_REGISTRATION_TURNSTILE_SECRET_KEY`, `AG_AUTHN_REGISTRATION_SMTP_USERNAME`,
+`AG_AUTHN_REGISTRATION_SMTP_PASSWORD` and optional `AG_AUTHN_REGISTRATION_SMTP_TLS_CA`.
+Use `smtp.security: starttls` (mandatory upgrade) or `implicit`; plaintext is unsupported.
+Invitation-only deployments can disable SMTP when email-based credential linking is unused.
+Shared Redis carries one-use activation grants across AuthZ and AuthN. The administrator
+API creates a link tied to an explicit Principal, not a password; the recipient sets their
+password and proves TOTP before an AS session is established. Configure
+`server.request.trusted_proxies` accepts CIDRs or DNS names. A managed Gateway adds its
+DNS-discovered Envoy peers automatically; external proxy sources can be added explicitly.
+The resolver walks standard `X-Forwarded-For` from the trusted boundary towards the client;
+untrusted forwarding headers are ignored. Keep direct backend
+network access restricted. `authguard.authn.extraEnvVars` supports standard enterprise
+HTTPS proxy environment variables; exclude internal service names from `NO_PROXY`.
+
+Managed peer discovery uses a headless Service with no ports or management endpoint.
+DNS membership is refreshed to follow Envoy Pod replacement; no Kubernetes API credentials
+or client certificates are required in AuthN. Configure any trusted HTTP load-balancer
+hops explicitly; the managed edge defaults to using the actual downstream peer.

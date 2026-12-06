@@ -48,26 +48,70 @@ impl PrincipalProvider {
             "account-linking resolution started"
         );
         let key = identity.key()?;
-        let (principal, outcome) =
-            if let Some(principal) = self.repository.find_principal_by_identity(&key).await? {
-                (principal, "existing_binding")
-            } else if self.policy.strategy == LinkingStrategy::FirstLogin
-                || self.policy.authoritative_providers.contains(&identity.provider)
-            {
-                let principal = PrincipalProvider::new_principal(identity, kind);
-                (self.repository.create_principal_and_bind(&principal, identity).await?, "created")
-            } else {
-                tracing::warn!(
-                    event = "authguard.authn.account_linking.rejected",
-                    provider = %identity.provider,
-                    reason = "authoritative_login_required",
-                    duration_seconds = started.elapsed().as_secs_f64(),
-                    "unbound secondary identity rejected"
-                );
-                return Err(AuthenticationError::AuthoritativeLoginRequired {
-                    provider: identity.provider.clone(),
-                });
-            };
+        let authoritative = self.policy.authoritative_providers.contains(&identity.provider);
+        let binding_identity =
+            if authoritative { identity.clone().with_binding_profile() } else { identity.clone() };
+        let (principal, outcome) = if let Some(principal) =
+            self.repository.find_principal_by_identity(&key).await?
+        {
+            (principal, "existing_binding")
+        } else if self.policy.strategy == LinkingStrategy::FirstLogin
+            && authoritative
+            && kind == PrincipalKind::User
+            && identity.provider != "standalone"
+        {
+            let attribute = &self.policy.auto_binding_attribute;
+            let value = identity.binding_value(attribute).ok_or(
+                AuthenticationError::InvalidCredentials(
+                    "binding attribute is missing or unverified",
+                ),
+            )?;
+            let candidates =
+                self.repository.find_principals_by_attribute(attribute, &value).await?;
+            match candidates.as_slice() {
+                [] => {
+                    let principal = Self::new_principal(identity, kind);
+                    (
+                        self.repository
+                            .create_principal_and_bind(&principal, &binding_identity)
+                            .await?,
+                        "created",
+                    )
+                }
+                [principal] => {
+                    let context = Self::context(principal.clone(), authentication)?;
+                    if context.kind != kind {
+                        return Err(AuthenticationError::PrincipalKindMismatch);
+                    }
+                    (
+                        self.repository.bind_identity(&principal.id, &binding_identity).await?,
+                        "attribute_binding",
+                    )
+                }
+                _ => {
+                    return Err(AuthenticationError::InvalidCredentials(
+                        "identity binding is ambiguous",
+                    ))
+                }
+            }
+        } else if authoritative {
+            let principal = PrincipalProvider::new_principal(identity, kind);
+            (
+                self.repository.create_principal_and_bind(&principal, &binding_identity).await?,
+                "created",
+            )
+        } else {
+            tracing::warn!(
+                event = "authguard.authn.account_linking.rejected",
+                provider = %identity.provider,
+                reason = "authoritative_login_required",
+                duration_seconds = started.elapsed().as_secs_f64(),
+                "unbound secondary identity rejected"
+            );
+            return Err(AuthenticationError::AuthoritativeLoginRequired {
+                provider: identity.provider.clone(),
+            });
+        };
         let context = Self::context(principal, authentication)?;
         if context.kind != kind {
             return Err(AuthenticationError::PrincipalKindMismatch);
@@ -115,6 +159,38 @@ impl PrincipalProvider {
         Ok(context)
     }
 
+    pub(crate) async fn ensure_link_allowed(
+        &self,
+        authenticated_principal_id: &str,
+        provider: &str,
+    ) -> Result<(), AuthenticationError> {
+        let started = std::time::Instant::now();
+        let mut permitted = false;
+        for (authoritative, secondary) in &self.policy.allow_link {
+            if secondary.contains(provider)
+                && self
+                    .repository
+                    .principal_has_provider(authenticated_principal_id, authoritative)
+                    .await?
+            {
+                permitted = true;
+                break;
+            }
+        }
+        if !permitted {
+            tracing::warn!(
+                event = "authguard.authn.account_link.rejected",
+                provider = provider,
+                principal_id = authenticated_principal_id,
+                reason = "link_not_allowed",
+                duration_seconds = started.elapsed().as_secs_f64(),
+                "explicit account link rejected"
+            );
+            return Err(AuthenticationError::LinkNotAllowed { provider: provider.to_owned() });
+        }
+        Ok(())
+    }
+
     /// Explicitly binds a newly authenticated external identity to the
     /// already authenticated canonical Principal.
     ///
@@ -135,31 +211,7 @@ impl PrincipalProvider {
             "explicit account link started"
         );
         let _ = identity.key()?;
-        let mut permitted = false;
-        for (authoritative, secondary) in &self.policy.allow_link {
-            if secondary.contains(&identity.provider)
-                && self
-                    .repository
-                    .principal_has_provider(authenticated_principal_id, authoritative)
-                    .await?
-            {
-                permitted = true;
-                break;
-            }
-        }
-        if !permitted {
-            tracing::warn!(
-                event = "authguard.authn.account_link.rejected",
-                provider = %identity.provider,
-                principal_id = authenticated_principal_id,
-                reason = "link_not_allowed",
-                duration_seconds = started.elapsed().as_secs_f64(),
-                "explicit account link rejected"
-            );
-            return Err(AuthenticationError::LinkNotAllowed {
-                provider: identity.provider.clone(),
-            });
-        }
+        self.ensure_link_allowed(authenticated_principal_id, &identity.provider).await?;
         let principal = self.repository.bind_identity(authenticated_principal_id, identity).await?;
         let context = Self::context(principal, authentication)?;
         tracing::info!(
@@ -170,17 +222,6 @@ impl PrincipalProvider {
             "external identity linked"
         );
         Ok(context)
-    }
-
-    /// Removes a binding created for a registration whose credential write
-    /// failed, deleting the Principal only when it has no remaining identities.
-    pub(crate) async fn rollback_identity_binding(
-        &self,
-        principal_id: &str,
-        identity: &crate::model::ExternalIdentityKey,
-    ) -> Result<(), AuthenticationError> {
-        self.repository.rollback_identity_binding(principal_id, identity).await?;
-        Ok(())
     }
 
     fn context(
@@ -300,6 +341,19 @@ impl PrincipalProvider {
         else {
             return Ok(());
         };
+        if Self::verify_totp_for(service, credentials, &principal, code).await?.is_some() {
+            authentication.amr.push("otp".into());
+            authentication.acr = Some("urn:authguard:acr:mfa".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn verify_totp_for(
+        service: Option<&crate::provider::password::totp::TotpService>,
+        credentials: &dyn authguard_common::storage::CredentialRepository,
+        principal: &IamPrincipalInfo,
+        code: Option<&str>,
+    ) -> Result<Option<String>, AuthenticationError> {
         if principal.kind != PrincipalKind::User || principal.status != PrincipalStatus::Active {
             return Err(AuthenticationError::InvalidCredentials("invalid credentials"));
         }
@@ -308,7 +362,7 @@ impl PrincipalProvider {
             .await
             .map_err(AuthenticationError::Credential)?;
         if factors.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let code = code.ok_or(AuthenticationError::InvalidCredentials("TOTP is required"))?;
         if !(6..=8).contains(&code.len()) || !code.bytes().all(|value| value.is_ascii_digit()) {
@@ -331,9 +385,7 @@ impl PrincipalProvider {
                 .await
                 .map_err(AuthenticationError::Credential)?
             {
-                authentication.amr.push("otp".to_string());
-                authentication.acr = Some("urn:authguard:acr:mfa".to_string());
-                return Ok(());
+                return Ok(Some(factor.id));
             }
         }
         Err(AuthenticationError::InvalidCredentials("invalid credentials"))

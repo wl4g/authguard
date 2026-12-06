@@ -126,7 +126,7 @@ sync_kubernetes_secret() {
   require_command kubectl
   kubectl create namespace "$AUTHGUARD_NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
   kubectl -n "$AUTHGUARD_NAMESPACE" create secret generic "$AUTHGUARD_SECRET_NAME" \
-    --from-env-file="$AUTHGUARD_SECRET_FILE" \
+    --from-file="env=$AUTHGUARD_SECRET_FILE" \
     --dry-run=client -o yaml | kubectl apply -f -
   log "Kubernetes Secret mirror is ready: ${AUTHGUARD_NAMESPACE}/${AUTHGUARD_SECRET_NAME}"
 }

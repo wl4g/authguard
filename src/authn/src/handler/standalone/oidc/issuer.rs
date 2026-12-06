@@ -125,7 +125,7 @@ impl OidcIssuer {
             || config.standalone.wallet.enabled;
         if key.is_empty() && authn_enabled {
             anyhow::bail!(
-                "authn.canonical.token private_key_base64 or private_key_file is required when AuthN is enabled"
+                "authn.canonical.token private_key_base64 is required when AuthN is enabled"
             );
         }
         let signing_key = (!key.is_empty()).then(|| load_signing_key(&key)).transpose()?;

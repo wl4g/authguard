@@ -29,7 +29,7 @@ impl PrincipalDiscoveryComponent {
     ///
     /// # Errors
     ///
-    /// Returns a configuration or credential-file error.
+    /// Returns a configuration or credential error.
     pub fn new(repository: Arc<dyn crate::storage::PrincipalRepository>) -> anyhow::Result<Self> {
         let app_config = crate::config::AppConfig::get();
         let config = &app_config.get_authz().principal_discovery;
@@ -40,13 +40,7 @@ impl PrincipalDiscoveryComponent {
             Self::add_search_provider(&mut federated, provider)?;
         }
         if config.ldap.enabled {
-            let mut resolved = config.ldap.clone();
-            resolved.auth.bind_password = Self::credential(
-                &resolved.auth.bind_password,
-                &resolved.auth.bind_password_file,
-                "LDAP bind password",
-            )?;
-            let provider = LdapPrincipalDiscovery::new(&resolved)
+            let provider = LdapPrincipalDiscovery::new(&config.ldap)
                 .context("configure LDAP Principal discovery")?;
             Self::add_search_provider(&mut federated, provider)?;
         }
@@ -61,12 +55,7 @@ impl PrincipalDiscoveryComponent {
         let scim = config
             .scim
             .enabled
-            .then(|| {
-                ScimPrincipalDiscovery::new(
-                    config.scim.discovery_id.clone(),
-                    config.scim.issuer.clone(),
-                )
-            })
+            .then(|| ScimPrincipalDiscovery::new("scim", config.scim.issuer()))
             .transpose()
             .context("configure SCIM Principal discovery")?;
         let federated_provider_count = federated.len();
@@ -104,20 +93,5 @@ impl PrincipalDiscoveryComponent {
         }
         providers.push(Arc::new(provider));
         Ok(())
-    }
-
-    /// Resolves one file-or-inline credential value.
-    pub(crate) fn credential(value: &str, file: &str, name: &str) -> anyhow::Result<String> {
-        if !value.is_empty() {
-            return Ok(value.to_string());
-        }
-        let value = std::fs::read_to_string(file)
-            .with_context(|| format!("read {name} file"))?
-            .trim_end_matches(['\r', '\n'])
-            .to_string();
-        if value.is_empty() {
-            return Err(anyhow::anyhow!("{name} file is empty"));
-        }
-        Ok(value)
     }
 }

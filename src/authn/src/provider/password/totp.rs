@@ -17,7 +17,6 @@ impl TotpService {
     pub(crate) fn from_config(config: TotpAuthnProperties) -> anyhow::Result<Self> {
         let bytes = authguard_common::utils::key_material::material_bytes(
             &config.credential_encryption_key_base64,
-            &config.credential_encryption_key_file,
         )?
         .ok_or_else(|| anyhow::anyhow!("TOTP credential encryption key is required"))?;
         let encoded = STANDARD.encode(bytes);
@@ -28,7 +27,7 @@ impl TotpService {
         let key =
             STANDARD.decode(encryption_key).or_else(|_| URL_SAFE_NO_PAD.decode(encryption_key))?;
         if key.len() != 32 {
-            anyhow::bail!("authn.standalone.password.totp.credential_encryption_key_base64 or credential_encryption_key_file must encode 32 bytes");
+            anyhow::bail!("authn.standalone.password.totp.credential_encryption_key_base64 must encode 32 bytes");
         }
         Ok(Self {
             config,
@@ -37,10 +36,14 @@ impl TotpService {
         })
     }
 
-    pub(crate) fn generate(&self, account_name: &str) -> anyhow::Result<(String, String)> {
+    pub(crate) fn generate(
+        &self,
+        account_name: &str,
+        issuer: &str,
+    ) -> anyhow::Result<(String, String)> {
         let secret = Secret::generate();
         let base32 = secret.to_base32();
-        let totp = self.build(secret, account_name)?;
+        let totp = self.build(secret, account_name, Some(issuer))?;
         Ok((base32, totp.to_url()?))
     }
 
@@ -51,7 +54,7 @@ impl TotpService {
         code: &str,
     ) -> anyhow::Result<Option<u64>> {
         let secret = Secret::try_from_base32(secret_base32)?;
-        Ok(self.build(secret, account_name)?.check_current(code))
+        Ok(self.build(secret, account_name, None)?.check_current(code))
     }
 
     pub(crate) fn encrypt(&self, plaintext: &str, credential_id: &str) -> anyhow::Result<String> {
@@ -87,14 +90,19 @@ impl TotpService {
         String::from_utf8(plaintext).map_err(Into::into)
     }
 
-    fn build(&self, secret: Secret, account_name: &str) -> anyhow::Result<Totp> {
+    fn build(
+        &self,
+        secret: Secret,
+        account_name: &str,
+        issuer: Option<&str>,
+    ) -> anyhow::Result<Totp> {
         Ok(Builder::new()
             .with_algorithm(Algorithm::SHA1)
             .with_digits(self.config.digits)
             .with_skew(self.config.skew)
             .with_step_duration(self.config.step_seconds)
             .with_secret(secret)
-            .with_issuer(Some(self.config.issuer.as_str()))
+            .with_issuer(issuer)
             .with_account_name(account_name)
             .build()?)
     }

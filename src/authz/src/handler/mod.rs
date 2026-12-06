@@ -1,4 +1,5 @@
 pub mod authorization;
+pub mod invitation;
 pub mod policy;
 mod principal;
 mod scim;

@@ -123,13 +123,11 @@ spec:
                 secretKeyRef:
                   name: {{ include "customer-growth-e2e.accessContextSecretName" $root }}
                   key: {{ $authguard.accessContext.key }}
-            {{- if eq $component "rust-sqlx" }}
-            # The rust workload mounts the deterministic resign-JWT public key
-            # and enforces the Authguard-origin proof boundary; the other
-            # workloads only consume the trusted access context.
-            - name: RESIGN_TOKEN_PUBLIC_KEY_FILE
-              value: /etc/e2e/resign-jwt-public-key.pem
-            {{- end }}
+            - name: AUTHGUARD__SDK__AUTHZ__TOKEN_PUBLIC_KEY_BASE64
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "customer-growth-e2e.keycloakName" $root }}-resign-public-key
+                  key: resign-jwt-public-key-base64
           ports:
             - { name: http, containerPort: 8080 }
           startupProbe:
@@ -148,12 +146,6 @@ spec:
             - { name: workload-identity, mountPath: /etc/workload, readOnly: true }
             {{- end }}
             - { name: tmp, mountPath: /tmp }
-            {{- if eq $component "rust-sqlx" }}
-            - name: resign-public-key
-              mountPath: /etc/e2e/resign-jwt-public-key.pem
-              subPath: resign-jwt-public-key.pem
-              readOnly: true
-            {{- end }}
       volumes:
         - name: tls
           secret: { secretName: {{ $name }}-tls }
@@ -163,11 +155,6 @@ spec:
         {{- end }}
         - name: tmp
           emptyDir: {}
-        {{- if eq $component "rust-sqlx" }}
-        - name: resign-public-key
-          configMap:
-            name: {{ include "customer-growth-e2e.keycloakName" $root }}-resign-public-key
-        {{- end }}
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute

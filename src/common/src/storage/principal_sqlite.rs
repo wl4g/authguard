@@ -46,6 +46,18 @@ impl Deref for AuthnSqliteRepository {
 
 #[async_trait]
 impl IdentityBindingRepository for AuthnSqliteRepository {
+    async fn find_principals_by_attribute(
+        &self,
+        attribute: &str,
+        value: &str,
+    ) -> Result<Vec<IamPrincipalInfo>, IdentityRepositoryError> {
+        sqlite_select!(all &self.pool, IamPrincipalInfo,
+            "SELECT DISTINCT p.id, p.kind, p.display_name, p.status, JSON(p.authorization_state) AS authorization_state \
+             FROM iam_principal p JOIN iam_principal_identity i ON i.principal_id = p.id \
+             WHERE p.kind = 'USER' AND json_extract(i.claims, ?) = ? LIMIT 2",
+            format!("$.authguard_binding_attributes.{attribute}"), value,
+        ).map_err(map_identity_error)
+    }
     async fn find_principal(
         &self,
         id: &str,
@@ -164,35 +176,6 @@ impl IdentityBindingRepository for AuthnSqliteRepository {
         .await
         .map_err(map_identity_error)?;
         Ok(exists != 0)
-    }
-
-    async fn rollback_identity_binding(
-        &self,
-        principal_id: &str,
-        identity: &ExternalIdentityKey,
-    ) -> Result<(), IdentityRepositoryError> {
-        let mut transaction = self.pool.begin().await.map_err(map_identity_error)?;
-        sqlx::query(
-            "DELETE FROM iam_principal_identity \
-             WHERE principal_id = ? AND provider = ? AND issuer = ? AND subject = ?",
-        )
-        .bind(parse_id(principal_id)?)
-        .bind(&identity.provider)
-        .bind(&identity.issuer)
-        .bind(&identity.subject)
-        .execute(&mut *transaction)
-        .await
-        .map_err(map_identity_error)?;
-        sqlx::query(
-            "DELETE FROM iam_principal WHERE id = ? \
-             AND NOT EXISTS (SELECT 1 FROM iam_principal_identity WHERE principal_id = ?)",
-        )
-        .bind(parse_id(principal_id)?)
-        .bind(parse_id(principal_id)?)
-        .execute(&mut *transaction)
-        .await
-        .map_err(map_identity_error)?;
-        transaction.commit().await.map_err(map_identity_error)
     }
 }
 

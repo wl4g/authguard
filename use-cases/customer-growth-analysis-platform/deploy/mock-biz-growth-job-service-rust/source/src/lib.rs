@@ -8,3 +8,4 @@ pub mod notification;
 pub mod repository;
 pub mod server;
 pub mod service;
+pub mod telemetry;

@@ -1,6 +1,9 @@
 support:
   enabled: true
 ldap:
+  baseDn: DC=Prod,DC=MyCoporate,DC=Com
+  bindDn: CN=Authguard-Svc-Readonly,OU=Service-Account,DC=Prod,DC=MyCoporate,DC=Com
+  adminDn: CN=Admin,DC=Prod,DC=MyCoporate,DC=Com
   enabled: true
   image: ''
   pullPolicy: IfNotPresent
@@ -12,4 +15,10 @@ ldap:
       cpu: 250m
       memory: 128Mi
   bindPassword: e2e-authguard-ldap-bind-password
-  config: ''
+  adminPassword: e2e-authguard-ldap-admin-password
+  userPassword: ldap-retention-password
+  bindPasswordHash: ""
+  userPasswordHash: ""
+  tree: ""
+  entries: ""
+  security: ""

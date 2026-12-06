@@ -46,6 +46,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("initialize Authguard authorization client: %v", err)
 	}
+	authzClient, err = authzClient.ForApplication("growth-job-service-golang")
+	if err != nil {
+		log.Fatalf("initialize business token receiver: %v", err)
+	}
 	defer authzClient.Close()
 	jobRepository := repository.NewCustomerGrowthJobRepository(database)
 	jobService := service.NewCustomerGrowthJobService(jobRepository, authzClient)

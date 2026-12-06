@@ -1,4 +1,5 @@
 pub mod authorization;
+mod invitation;
 pub mod policy;
 pub mod principal;
 pub mod scim;
@@ -23,6 +24,7 @@ pub struct ApiRoutes {
     policy: PolicyHandler,
     principals: PrincipalHandler,
     authenticator: ApiAuthenticator,
+    invitations: Option<crate::handler::invitation::InvitationHandler>,
 }
 
 #[derive(Clone)]
@@ -105,18 +107,36 @@ impl ApiRoutes {
         principals: PrincipalHandler,
         api_token: Option<String>,
     ) -> Self {
-        Self { policy, principals, authenticator: ApiAuthenticator::new(api_token) }
+        Self {
+            policy,
+            principals,
+            authenticator: ApiAuthenticator::new(api_token),
+            invitations: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_registration(
+        mut self,
+        config: &authguard_common::config::AppConfigProperties,
+    ) -> Self {
+        self.invitations =
+            crate::handler::invitation::InvitationHandler::new(self.principals.clone(), config);
+        self
     }
 
     pub fn router(self) -> Router {
-        PolicyRoutes::new(self.policy)
+        let mut routes = PolicyRoutes::new(self.policy)
             .router()
             .merge(PrincipalRoutes::new(self.principals.clone()).router())
-            .merge(ScimRoutes::new(self.principals).router())
-            .route_layer(middleware::from_fn_with_state(
-                self.authenticator,
-                ApiAuthenticator::authenticate,
-            ))
+            .merge(ScimRoutes::new(self.principals).router());
+        if let Some(handler) = self.invitations {
+            routes = routes.merge(invitation::InvitationRoutes::router(handler));
+        }
+        routes.route_layer(middleware::from_fn_with_state(
+            self.authenticator,
+            ApiAuthenticator::authenticate,
+        ))
     }
 }
 

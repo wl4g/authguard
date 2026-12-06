@@ -71,17 +71,24 @@ app.kubernetes.io/component: web
 {{- range $name := $wireVariables -}}
 {{- $renderedConfig = replace (printf "__AUTHGUARD_WIRE_%s__" (upper $name)) (printf "{{%s}}" $name) $renderedConfig -}}
 {{- end -}}
-{{- $applications := .Values.authguard.authn.applications | default dict -}}
-{{- if $applications -}}
+{{- $applications := .Values.authguard.applications | default dict -}}
+{{- $managedGateway := and .Values.authguard.authn.enabled .Values.envoy_gateway.ext_authz.gateway.create -}}
+{{- if or $applications $managedGateway -}}
 {{- $parsedConfig := fromYaml $renderedConfig -}}
 {{- if not (kindIs "map" $parsedConfig) -}}
 {{- fail "authguard.authguard-config must render valid YAML" -}}
 {{- end -}}
-{{- $authnConfig := index $parsedConfig "authn" | default dict -}}
-{{- $canonical := index $authnConfig "canonical" | default dict -}}
-{{- $_ := set $canonical "applications" $applications -}}
-{{- $_ := set $authnConfig "canonical" $canonical -}}
-{{- $_ := set $parsedConfig "authn" $authnConfig -}}
+{{- if $applications -}}{{- $_ := set $parsedConfig "applications" $applications -}}{{- end -}}
+{{- if $managedGateway -}}
+{{- $server := get $parsedConfig "server" | default dict -}}
+{{- $request := get $server "request" | default dict -}}
+{{- $peers := get $request "trusted_proxies" | default list -}}
+{{- $peerHost := include "authguard.gatewayPeersHost" . -}}
+{{- if not (has $peerHost $peers) -}}{{- $peers = append $peers $peerHost -}}{{- end -}}
+{{- $_ := set $request "trusted_proxies" $peers -}}
+{{- $_ := set $server "request" $request -}}
+{{- $_ := set $parsedConfig "server" $server -}}
+{{- end -}}
 {{- $renderedConfig = toYaml $parsedConfig -}}
 {{- end -}}
 {{- $renderedConfig -}}
@@ -116,27 +123,26 @@ app.kubernetes.io/component: web
      connection timeout; external databases retain their own availability contract. */}}
 {{- define "authguard.waitForPostgresql" -}}
 {{- if .Values.postgresql.enabled }}
-initContainers:
-  - name: wait-postgresql
-    image: {{ include "common.images.image" (dict "imageRoot" .Values.postgresql.image "global" .Values.global) | quote }}
-    imagePullPolicy: {{ .Values.postgresql.image.pullPolicy }}
-    command:
-      - /bin/sh
-      - -ec
-      - |
-        until pg_isready --host {{ include "authguard.postgresqlFullname" . | quote }} \
-          --port {{ .Values.postgresql.primary.service.ports.postgresql | quote }} \
-          --username {{ default "postgres" .Values.postgresql.auth.username | quote }} \
-          --dbname {{ default "postgres" .Values.postgresql.auth.database | quote }} --timeout=1; do
-          sleep 1
-        done
-    securityContext:
-      allowPrivilegeEscalation: false
-      readOnlyRootFilesystem: true
-      capabilities: { drop: ["ALL"] }
-    resources:
-      requests: { cpu: 10m, memory: 16Mi }
-      limits: { cpu: 100m, memory: 64Mi }
+- name: wait-postgresql
+  image: {{ include "common.images.image" (dict "imageRoot" .Values.postgresql.image "global" .Values.global) | quote }}
+  imagePullPolicy: {{ .Values.postgresql.image.pullPolicy }}
+  command:
+    - /bin/sh
+    - -ec
+    - |
+      until pg_isready --host {{ include "authguard.postgresqlFullname" . | quote }} \
+        --port {{ .Values.postgresql.primary.service.ports.postgresql | quote }} \
+        --username {{ default "postgres" .Values.postgresql.auth.username | quote }} \
+        --dbname {{ default "postgres" .Values.postgresql.auth.database | quote }} --timeout=5; do
+        sleep 1
+      done
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities: { drop: ["ALL"] }
+  resources:
+    requests: { cpu: 10m, memory: 16Mi }
+    limits: { cpu: 500m, memory: 64Mi }
 {{- end }}
 {{- end -}}
 
@@ -158,4 +164,13 @@ initContainers:
 {{- with index $component .bind -}}
 {{- last (splitList ":" .) | int -}}
 {{- end -}}
+{{- end -}}
+
+{{/* DNS-only peer discovery does not expose a management or data-plane port. */}}
+{{- define "authguard.gatewayPeersName" -}}
+{{- printf "%s-gateway-peers" (include "authguard.fullname" . | trunc 49 | trimSuffix "-") -}}
+{{- end -}}
+
+{{- define "authguard.gatewayPeersHost" -}}
+{{- printf "%s.%s.svc" (include "authguard.gatewayPeersName" .) .Release.Namespace -}}
 {{- end -}}

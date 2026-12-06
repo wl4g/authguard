@@ -5,14 +5,20 @@ import { useChainId, useSignMessage } from 'wagmi'
 import { useState } from 'react'
 import { authn, type AuthnMetadata, type CeremonyResponse } from '../core/api'
 import { useI18n } from '../shared/i18n'
-import { walletConfigured } from './Web3Provider'
+import { Web3Provider, walletConfigured } from './Web3Provider'
 
 type Challenge = { challengeId: string; accountId: string; message: string; expiresAt: string; signatureEncoding: string; verificationMethods: string[] }
 
 type InjectedWallet = { request: (request: { method: string; params?: unknown[] }) => Promise<unknown> }
 const ERC6492_MAGIC_SUFFIX = '6492'.repeat(16)
 
-export function WalletLogin({ metadata, returnTo, onAuthenticated }: { metadata: AuthnMetadata; returnTo: string; onAuthenticated: (result: CeremonyResponse) => void }) {
+type WalletLoginProps = { metadata: AuthnMetadata; returnTo: string; onAuthenticated: (result: CeremonyResponse) => void }
+
+export function WalletLogin(props: WalletLoginProps) {
+  return <Web3Provider><WalletForm {...props}/></Web3Provider>
+}
+
+function WalletForm({ metadata, returnTo, onAuthenticated }: WalletLoginProps) {
   const { t } = useI18n()
   const { open } = useAppKit()
   const { address, isConnected, allAccounts, embeddedWalletInfo } = useAppKitAccount()

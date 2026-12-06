@@ -45,7 +45,9 @@ spec:
         runAsGroup: 65532
         fsGroup: 65532
         seccompProfile: { type: RuntimeDefault }
-      {{- include "authguard.waitForPostgresql" . | nindent 6 }}
+      initContainers:
+        {{- include "authguard.roleSecretProjection" $role | nindent 8 }}
+        {{- include "authguard.waitForPostgresql" . | nindent 8 }}
       {{- with .Values.authguard.authz.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -60,19 +62,7 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
           env:
-            - { name: SSL_CERT_FILE, value: /etc/authguard/tls/ca.crt }
-            {{- if .Values.authguard.authz.caCertificates }}
-            - { name: SSL_CERT_DIR, value: /etc/authguard/ca }
-            {{- end }}
-            - name: AUTHGUARD__SERVER__DEPLOYMENT__REPLICA_COUNT
-              value: {{ .Values.authguard.authz.replicaCount | quote }}
             {{- include "authguard.roleSecretEnv" $role | nindent 12 }}
-            {{- include "authguard.middlewareSecretEnv" . | nindent 12 }}
-          {{- if eq $provider "kubernetes" }}
-          envFrom:
-            - secretRef:
-                name: {{ include "authguard.roleSecretName" $role }}
-          {{- end }}
           ports:
             - { name: authz-grpc, containerPort: {{ include "authguard.serverPort" (dict "root" . "role" "authz" "bind" "ext_auth_grpc_bind") }}, protocol: TCP }
             - { name: scope-grpc, containerPort: {{ include "authguard.serverPort" (dict "root" . "role" "authz" "bind" "scope_grpc_bind") }}, protocol: TCP }
@@ -111,9 +101,6 @@ spec:
             {{- toYaml .Values.authguard.authz.resources | nindent 12 }}
           volumeMounts:
             {{- include "authguard.roleSecretMount" $role | nindent 12 }}
-            - name: tls
-              mountPath: /etc/authguard/tls
-              readOnly: true
             - name: config
               mountPath: /etc/authguard
               readOnly: true
@@ -121,9 +108,6 @@ spec:
               mountPath: /tmp
       volumes:
         {{- include "authguard.roleSecretVolumes" $role | nindent 8 }}
-        - name: tls
-          secret:
-            secretName: {{ include "authguard.certs.secretName" (dict "root" . "component" "authz") }}
         - name: config
           configMap:
             name: {{ include "authguard.fullname" . }}-config
