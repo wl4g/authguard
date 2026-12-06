@@ -13,6 +13,10 @@ ${EDITOR:-vi} deploy/docker/.env
 Replace every active placeholder. OAuth/OIDC and wallet-chain settings belong in
 [`config/authguard.yaml`](config/authguard.yaml).
 
+Prepare the separate AuthN/AuthZ env bundles referenced by
+`AUTHGUARD_AUTHN_ENV_FILE` and `AUTHGUARD_AUTHZ_ENV_FILE`. Mount them read-only with
+ownership that lets the image's non-root user read them; keep private bundles at `0600`.
+
 ## 2. Start
 
 ```bash

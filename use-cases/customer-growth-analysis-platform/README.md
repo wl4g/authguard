@@ -328,6 +328,9 @@ Chart; the structure verifier checks that its packaged copy is current. The Kube
 uses the native Envoy service from the production Compose stack.
 The E2E signing test data are test-only, not production secrets.
 
+The runner keeps role env bundles at `0600` and runs AuthN/AuthZ with their host
+owner UID/GID so the production non-root image can read the mounted files.
+
 Run the equivalent Docker Compose path when Kubernetes is unavailable:
 
 ```bash

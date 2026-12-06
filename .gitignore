@@ -18,6 +18,8 @@ dist/
 *.log
 
 .env*
+deploy/docker/authn.env
+deploy/docker/authz.env
 
 *.db
 *.db-shm

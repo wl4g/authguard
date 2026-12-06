@@ -107,6 +107,15 @@ class E2EDockerDeployer(E2EProcessHelper.Deployment):
                             return
             except (error.URLError, OSError, RuntimeError) as failure:
                 last_error = str(failure)
+                states = self._compose(
+                    "ps", "--all", "--format", "{{.State}}", service,
+                    allowed_codes={0, 1},
+                ).output.splitlines()
+                if any(state.strip() in {"exited", "dead"} for state in states):
+                    raise RuntimeError(
+                        f"Docker service {service} exited before readiness:\n"
+                        + self.service_logs(service, tail=40)
+                    ) from failure
                 time.sleep(1)
         raise RuntimeError(
             f"timed out waiting for Docker HTTP service {service}{path}: {last_error}"

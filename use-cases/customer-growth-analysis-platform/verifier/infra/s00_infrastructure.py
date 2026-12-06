@@ -1127,6 +1127,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             self.environment.update(
                 {
                     "AUTHGUARD_E2E_RUNTIME_DIR": str(self.runtime_dir),
+                    "AUTHGUARD_E2E_PROCESS_USER": f"{os.getuid()}:{os.getgid()}",
                     "AUTHGUARD_E2E_OUTBOUND_PROXY": self.outbound_proxy(),
                     "AUTHGUARD_E2E_TOKEN_PUBLIC_KEY_BASE64": base64.b64encode(
                         (E2EOtherDefinitions.AUTHGUARD_JWT_KEYS_DIR / "resign-jwt-key.pub.pem").read_bytes()

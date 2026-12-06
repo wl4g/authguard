@@ -1,6 +1,7 @@
 services:
   authz:
     image: ${AUTHGUARD_E2E_AUTHGUARD_IMAGE:?use util/images.py}
+    user: ${AUTHGUARD_E2E_PROCESS_USER:-65532:65532}
     volumes:
     - ${AUTHGUARD_E2E_RUNTIME_DIR}/authguard.yaml:/etc/authguard/authguard.yaml:ro
     tmpfs: &id001
@@ -43,6 +44,7 @@ services:
         condition: service_started
   authn:
     image: ${AUTHGUARD_E2E_AUTHGUARD_IMAGE:?use util/images.py}
+    user: ${AUTHGUARD_E2E_PROCESS_USER:-65532:65532}
     volumes:
     - ${AUTHGUARD_E2E_RUNTIME_DIR}/authguard.yaml:/etc/authguard/authguard.yaml:ro
     tmpfs: *id001
