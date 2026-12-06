@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import ssl
+import os
 import logging
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,7 +17,7 @@ RESOURCE = "urn:iam:prod:notification:global:example-corp:channel/customer-growt
 class NotificationServer(ThreadingHTTPServer):
     def __init__(self, address):
         super().__init__(address, NotificationHandler)
-        self.access_filter = AuthguardAuthzClient.from_env().for_access_filter()
+        self.access_filter = AuthguardAuthzClient.from_env().for_application("notification-service").for_access_filter()
         self.lock = threading.Lock()
         self.arrivals = 0
         self.deliveries = []
@@ -96,7 +98,13 @@ class NotificationHandler(BaseHTTPRequestHandler):
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    NotificationServer(("0.0.0.0", 8080)).serve_forever()
+    server = NotificationServer(("0.0.0.0", 8080))
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(
+        os.environ["TLS_CERTIFICATE_FILE"], os.environ["TLS_PRIVATE_KEY_FILE"]
+    )
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    server.serve_forever()
 
 
 if __name__ == "__main__":

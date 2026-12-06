@@ -1,3 +1,4 @@
+mod entraid;
 mod github;
 mod google;
 #[allow(clippy::module_inception)]
@@ -6,6 +7,7 @@ mod qq;
 mod wechat;
 mod wecom;
 
+pub use entraid::OAuth2LikeEntraIdProvider;
 pub use github::OAuth2LikeGithubProvider;
 pub use google::OAuth2LikeGoogleProvider;
 pub use oauth2::OAuth2LikeProvider;
@@ -123,7 +125,15 @@ impl ReqwestProviderTransport {
     ///
     /// Returns an error when the HTTP client cannot be constructed.
     pub fn new(timeout: std::time::Duration) -> Result<Self, ProviderError> {
-        let client = reqwest::Client::builder()
+        Self::with_tls(timeout, None)
+    }
+
+    pub(crate) fn with_tls(
+        timeout: std::time::Duration,
+        tls: Option<&authguard_common::config::ClientTlsProperties>,
+    ) -> Result<Self, ProviderError> {
+        let client = authguard_common::utils::tls::client_trust(reqwest::Client::builder(), tls)
+            .map_err(|_| ProviderError::InvalidConfiguration("invalid provider TLS trust"))?
             .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())
             .build()

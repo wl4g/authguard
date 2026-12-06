@@ -95,7 +95,7 @@
   <text x="48" y="790" font-size="17" fill="#bdd0bf" font-weight="400" text-anchor="start">Discover -&gt; save -&gt; grant</text>
   <text x="48" y="814" font-size="17" fill="#bdd0bf" font-weight="400" text-anchor="start">(management API)</text>
   <text x="1158" y="461" font-size="21" fill="#b8c4ed" font-weight="650" text-anchor="start">Business MicroServices</text>
-  <text x="1158" y="490" font-size="17" fill="#bdd0bf" font-weight="400" text-anchor="start">HTTP APIs (R / CUD)</text>
+  <text x="1158" y="490" font-size="17" fill="#bdd0bf" font-weight="400" text-anchor="start">HTTPS APIs (R / CUD)</text>
   <text x="1178" y="581" font-size="21" fill="#b6d8aa" font-weight="650" text-anchor="start">Authguard SDK</text>
   <text x="1178" y="610" font-size="13" fill="#bdd0bf" font-weight="400" text-anchor="start">R: URNs -&gt; Query SQL WHERE</text>
   <text x="1178" y="634" font-size="13" fill="#bdd0bf" font-weight="400" text-anchor="start">CUD: URNs -&gt; Update SQL WHERE</text>

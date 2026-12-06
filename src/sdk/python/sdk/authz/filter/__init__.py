@@ -6,6 +6,7 @@ import time
 from typing import Any
 
 import grpc
+from .gateway_token import GatewayTokenVerifier
 
 from sdk.authz.access import (
     AccessHeaders,
@@ -55,7 +56,8 @@ class AccessFilterScope:
 
 
 class AccessFilter:
-    def __init__(self, *resolvers: IAccessContextResolver) -> None:
+    def __init__(self, *resolvers: IAccessContextResolver, gateway: GatewayTokenVerifier | None = None) -> None:
+        self._gateway = gateway
         self._resolvers: tuple[IAccessContextResolver, ...] = tuple(resolvers) or (
             HeaderAccessContextResolver(),
         )
@@ -64,6 +66,7 @@ class AccessFilter:
         clear_current()
         direct_context_present = bool(request.header(ACCESS_CONTEXT_HEADER))
         scope_token_present = bool(request.header(SCOPE_TOKEN_HEADER))
+        principal = self._gateway.verify(request.header("authorization")) if self._gateway and (direct_context_present or scope_token_present) else None
         request_id = safe_log_string(request.header(REQUEST_ID_HEADER))
         _log_debug(
             "authguard.access_filter.started",
@@ -92,6 +95,8 @@ class AccessFilter:
                 )
                 raise
             if request_access is not None:
+                if principal is not None and principal != request_access.principal_id:
+                    raise PermissionError("gateway token and scope principal differ")
                 token = set_current_access(request_access)
                 _log_debug(
                     "authguard.access_filter.authenticated",
@@ -127,9 +132,9 @@ class AccessFilter:
 
 
 class AccessMiddleware:
-    def __init__(self, app: WsgiApp, *resolvers: IAccessContextResolver) -> None:
+    def __init__(self, app: WsgiApp, *resolvers: IAccessContextResolver, gateway: GatewayTokenVerifier | None = None) -> None:
         self._app = app
-        self._access_filter = AccessFilter(*resolvers)
+        self._access_filter = AccessFilter(*resolvers, gateway=gateway)
 
     def __call__(self, environ: dict[str, Any], start_response: StartResponse) -> Iterable[bytes]:
         started = time.perf_counter()

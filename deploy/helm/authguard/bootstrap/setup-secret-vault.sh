@@ -6,11 +6,11 @@ set -Eeuo pipefail
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/setup-secret-common.sh"
 
 VAULT_KV_MOUNT="${VAULT_KV_MOUNT:-kv}"
-VAULT_SECRET_PATH="${VAULT_SECRET_PATH:-authguard-secrets}"
-VAULT_POLICY_NAME="${VAULT_POLICY_NAME:-authguard-secrets-read}"
-VAULT_ROLE_NAME="${VAULT_ROLE_NAME:-authguard}"
+VAULT_SECRET_PATH="${VAULT_SECRET_PATH:-}"
+VAULT_POLICY_NAME="${VAULT_POLICY_NAME:-}"
+VAULT_ROLE_NAME="${VAULT_ROLE_NAME:-}"
 VAULT_AUTH_MOUNT="${VAULT_AUTH_MOUNT:-kubernetes}"
-VAULT_VALUES_FILE="${PWD}/authguard-vault-values.yaml"
+VAULT_VALUES_FILE=""
 ENABLE_KV_MOUNT=true
 
 usage() {
@@ -24,9 +24,9 @@ configured; set VAULT_NAMESPACE too when using Vault Enterprise namespaces.
 
 Vault options:
   --kv-mount PATH          KV v2 mount (default: $VAULT_KV_MOUNT or kv).
-  --secret-path PATH       KV secret path (default: authguard-secrets).
-  --policy NAME            Vault policy name (default: authguard-secrets-read).
-  --role NAME              Kubernetes auth role (default: authguard).
+  --secret-path PATH       KV secret path (default: authguard-<component>).
+  --policy NAME            Vault policy name (default: authguard-<component>-read).
+  --role NAME              Kubernetes auth role (default: authguard-<component>).
   --auth-mount PATH        Kubernetes auth mount (default: kubernetes).
   --values-file PATH       Generated non-secret Helm values file.
   --existing-kv-mount      Fail if the KV v2 mount does not already exist.
@@ -56,6 +56,10 @@ while (($#)); do
 done
 
 validate_secret_file
+VAULT_SECRET_PATH="${VAULT_SECRET_PATH:-authguard-${AUTHGUARD_COMPONENT}}"
+VAULT_POLICY_NAME="${VAULT_POLICY_NAME:-authguard-${AUTHGUARD_COMPONENT}-read}"
+VAULT_ROLE_NAME="${VAULT_ROLE_NAME:-authguard-${AUTHGUARD_COMPONENT}}"
+VAULT_VALUES_FILE="${VAULT_VALUES_FILE:-${PWD}/authguard-vault-${AUTHGUARD_COMPONENT}-values.yaml}"
 if [[ "$DRY_RUN" == true ]]; then
   log "would create/update Vault KV v2 ${VAULT_KV_MOUNT}/${VAULT_SECRET_PATH} and role ${VAULT_ROLE_NAME}"
 else
@@ -81,8 +85,6 @@ fi
 sync_kubernetes_secret
 write_values_file "$VAULT_VALUES_FILE" "secrets:
   provider: vault
-  kubernetes:
-    existingSecret: ${AUTHGUARD_SECRET_NAME}
   vault:
-    vaultRole: ${VAULT_ROLE_NAME}
-    secretPath: ${VAULT_KV_MOUNT}/data/${VAULT_SECRET_PATH}"
+    ${AUTHGUARD_COMPONENT}Role: ${VAULT_ROLE_NAME}
+    ${AUTHGUARD_COMPONENT}SecretName: ${VAULT_KV_MOUNT}/data/${VAULT_SECRET_PATH}"

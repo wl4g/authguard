@@ -44,11 +44,11 @@ impl WebauthnStandaloneHandler {
     pub(crate) fn open(server: &AuthnServer) -> anyhow::Result<Option<Self>> {
         let application = AppConfig::get();
         let config = application.get_authn();
-        if !config.standalone.enabled || !config.standalone.webauthn.enabled {
+        if !config.standalone.webauthn.enabled {
             return Ok(None);
         }
         Ok(Some(Self {
-            issuer: config.standalone.issuer.clone(),
+            issuer: config.standalone.issuer().to_string(),
             credentials: server.credentials.clone(),
             challenges: server
                 .challenges
@@ -59,7 +59,7 @@ impl WebauthnStandaloneHandler {
             password: PasswordVerifier::new(config.standalone.password.min_length)?,
             totp: server.totp.clone(),
             provider: WebauthnProvider::new(&config.standalone.webauthn)?,
-            challenge_ttl: config.challenge_ttl,
+            challenge_ttl: config.standalone.webauthn.challenge_ttl,
         }))
     }
 }
@@ -211,7 +211,7 @@ impl WebauthnStandaloneHandler {
         Json(request): Json<RegistrationVerifyRequest>,
     ) -> Result<LoginResponse, ApiError> {
         let return_to = crate::router::appresolver::ApplicationResolver::new(
-            authguard_common::config::AppConfig::get().get_authn(),
+            &authguard_common::config::AppConfig::get(),
             &headers,
         )
         .validate_return_to(&request.return_to)?;
@@ -310,7 +310,7 @@ impl WebauthnStandaloneHandler {
         Json(request): Json<AuthenticationVerifyRequest>,
     ) -> Result<LoginResponse, ApiError> {
         let return_to = crate::router::appresolver::ApplicationResolver::new(
-            authguard_common::config::AppConfig::get().get_authn(),
+            &authguard_common::config::AppConfig::get(),
             &headers,
         )
         .validate_return_to(&request.return_to)?;

@@ -1,0 +1,6 @@
+apiVersion: v2
+name: mailpit
+description: TLS SMTP and protected message inspection for registration verification
+type: application
+version: 0.1.0
+appVersion: 1.34.1

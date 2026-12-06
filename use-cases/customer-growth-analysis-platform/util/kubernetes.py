@@ -532,7 +532,9 @@ class E2EKubernetesDeployer(E2EProcessHelper.Deployment):
         process: subprocess.Popen | None = None
         forwarded_port = 0
         failures: list[str] = []
+        diagnostics = tempfile.TemporaryFile(mode="w+t")
         for attempt in range(1, 4):
+            diagnostics.seek(0); diagnostics.truncate()
             forwarded_port = self.free_port()
             process = subprocess.Popen(
                 (
@@ -547,7 +549,7 @@ class E2EKubernetesDeployer(E2EProcessHelper.Deployment):
                 cwd=self.project_root,
                 env={**os.environ, **self.environment},
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
+                stderr=diagnostics,
                 text=True,
             )
             try:
@@ -555,17 +557,26 @@ class E2EKubernetesDeployer(E2EProcessHelper.Deployment):
                 break
             except RuntimeError as error:
                 process.terminate()
-                stderr = process.communicate(timeout=5)[1].strip()
+                process.wait(timeout=5)
+                diagnostics.seek(0)
+                stderr = diagnostics.read().strip()
                 failures.append(f"attempt {attempt}: {error}; {stderr or 'no stderr'}")
                 process = None
                 time.sleep(0.2)
         if process is None:
+            diagnostics.close()
             raise RuntimeError(
                 f"kubectl port-forward {resource}:{remote_port} failed after 3 attempts: "
                 + " | ".join(failures)
             )
         try:
             yield forwarded_port
+        except Exception as failure:
+            diagnostics.flush(); diagnostics.seek(0)
+            output = diagnostics.read().strip()
+            if output:
+                raise RuntimeError(f"{resource}:{remote_port}: {failure}; port-forward: {output[-4000:]}") from failure
+            raise
         finally:
             process.terminate()
             try:
@@ -573,6 +584,7 @@ class E2EKubernetesDeployer(E2EProcessHelper.Deployment):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=5)
+            diagnostics.close()
 
     def _local_image_loader(self) -> E2EKubernetesDeployer._LocalImageLoader:
         if self._image_loader is None:

@@ -3,19 +3,27 @@ package com.wl4g.authguard.sdk.authn;
 import com.wl4g.authguard.sdk.authn.workloadidentity.WorkloadIdentityClient;
 import com.wl4g.authguard.sdk.authn.workloadidentity.WorkloadIdentityClient.WorkloadIdentityBuilder;
 
-/** Stateless factories; reuse each returned feature client for its token cache. */
+/** Authentication entry point; feature clients own their token caches. */
 public final class AuthguardAuthnClient {
-  private AuthguardAuthnClient() {}
+  private final WorkloadIdentityClient workloadIdentity;
 
-  public static WorkloadIdentityClient fromEnv() {
-    return WorkloadIdentityClient.fromEnv();
+  public AuthguardAuthnClient(WorkloadIdentityBuilder options) {
+    this(options.build());
   }
 
-  public static WorkloadIdentityClient forWorkloadIdentity() {
-    return fromEnv();
+  private AuthguardAuthnClient(WorkloadIdentityClient workloadIdentity) {
+    this.workloadIdentity = workloadIdentity;
   }
 
-  public static WorkloadIdentityClient forWorkloadIdentity(WorkloadIdentityBuilder options) {
+  public static AuthguardAuthnClient fromEnv() {
+    return new AuthguardAuthnClient(WorkloadIdentityClient.fromEnv());
+  }
+
+  public WorkloadIdentityClient forWorkloadIdentity() {
+    return workloadIdentity;
+  }
+
+  public WorkloadIdentityClient forWorkloadIdentity(WorkloadIdentityBuilder options) {
     return options.build();
   }
 }

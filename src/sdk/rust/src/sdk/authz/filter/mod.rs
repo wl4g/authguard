@@ -1,3 +1,4 @@
+pub(crate) mod gateway_token;
 use std::sync::Arc;
 
 use crate::sdk::authz::{
@@ -8,7 +9,8 @@ use crate::sdk::authz::{
 
 #[derive(Clone)]
 pub struct AccessFilter {
-    resolvers: Vec<Arc<dyn IAccessContextResolver>>,
+    pub(crate) resolvers: Vec<Arc<dyn IAccessContextResolver>>,
+    pub(crate) gateway: Option<gateway_token::GatewayTokenVerifier>,
 }
 
 impl std::fmt::Debug for AccessFilter {
@@ -16,7 +18,8 @@ impl std::fmt::Debug for AccessFilter {
         formatter
             .debug_struct("AccessFilter")
             .field("resolver_count", &self.resolvers.len())
-            .finish()
+            .field("gateway_verification", &self.gateway.is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -32,7 +35,7 @@ impl AccessFilter {
 
     #[must_use]
     pub fn new(resolvers: Vec<Arc<dyn IAccessContextResolver>>) -> Self {
-        Self { resolvers }
+        Self { resolvers, gateway: None }
     }
 
     /// Resolves request access through the configured framework-neutral resolver chain.
@@ -46,6 +49,14 @@ impl AccessFilter {
     ) -> Result<AccessScope, AccessError> {
         let direct = request.header(ACCESS_CONTEXT_HEADER).filter(|value| !value.is_empty());
         let token = request.header(SCOPE_TOKEN_HEADER).filter(|value| !value.is_empty());
+        let verified_principal = if direct.is_some() || token.is_some() {
+            self.gateway
+                .as_ref()
+                .map(|gateway| gateway.verify(request.header("authorization")))
+                .transpose()?
+        } else {
+            None
+        };
         let request_id = request.header(REQUEST_ID_HEADER).unwrap_or("none");
         tracing::debug!(
             event = "authguard.access_filter.started",
@@ -67,6 +78,14 @@ impl AccessFilter {
         for resolver in &self.resolvers {
             match resolver.resolve(request).await {
                 Ok(Some(request_access)) => {
+                    if verified_principal
+                        .as_ref()
+                        .is_some_and(|principal| principal != &request_access.principal_id)
+                    {
+                        return Err(AccessError::InvalidContext(
+                            "gateway token and scope principal differ".into(),
+                        ));
+                    }
                     tracing::debug!(
                         event = "authguard.access_filter.authenticated",
                         request_id,
@@ -138,7 +157,7 @@ impl AccessScope {
 
 #[derive(Debug, Clone)]
 pub struct HttpHeaderAccessFilter {
-    access_filter: AccessFilter,
+    pub(crate) access_filter: AccessFilter,
 }
 
 impl HttpHeaderAccessFilter {

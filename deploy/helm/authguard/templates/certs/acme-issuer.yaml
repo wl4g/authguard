@@ -1,0 +1,24 @@
+{{- if .Values.certmanager.pki.acme.enabled }}
+{{- $acme := .Values.certmanager.pki.acme -}}
+{{- if not $acme.solvers -}}{{- fail "certmanager.pki.acme.solvers must configure DNS01" -}}{{- end -}}
+{{- range $solver := $acme.solvers -}}
+{{- if not $solver.dns01 -}}{{- fail "ACME must use DNS01; HTTP listeners only redirect to HTTPS" -}}{{- end -}}
+{{- end }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ include "authguard.fullname" . }}-acme
+  labels:
+    {{- include "authguard.labels" . | nindent 4 }}
+  annotations:
+    meta.helm.sh/release-name: {{ .Release.Name | quote }}
+    meta.helm.sh/release-namespace: {{ .Release.Namespace | quote }}
+spec:
+  acme:
+    email: {{ required "certmanager.pki.acme.email is required" $acme.email | quote }}
+    server: {{ $acme.server | quote }}
+    privateKeySecretRef:
+      name: {{ include "authguard.fullname" . }}-acme-account
+    solvers:
+      {{- tpl (toYaml $acme.solvers) . | nindent 6 }}
+{{- end }}

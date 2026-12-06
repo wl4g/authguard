@@ -58,18 +58,21 @@ impl WalletStandaloneHandler {
     pub(crate) fn open(server: &AuthnServer) -> anyhow::Result<Option<Self>> {
         let application = authguard_common::config::AppConfig::get();
         let authn = application.get_authn();
-        if !authn.wallet.enabled {
+        if !authn.standalone.wallet.enabled {
             return Ok(None);
         }
         Ok(Some(Self {
-            provider: WalletProvider::new(authn.wallet.clone(), authn.challenge_ttl)?,
+            provider: WalletProvider::new(
+                authn.standalone.wallet.clone(),
+                authn.canonical.challenge_ttl,
+            )?,
             challenges: server
                 .challenges
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("wallet AuthN requires the challenge cache"))?,
             oidc: server.oidc.clone(),
             principals: server.principals.clone(),
-            challenge_ttl: authn.challenge_ttl,
+            challenge_ttl: authn.canonical.challenge_ttl,
         }))
     }
 
@@ -132,7 +135,7 @@ impl WalletStandaloneHandler {
         Json(request): Json<WalletVerifyRequest>,
     ) -> Result<LoginResponse, ApiError> {
         let return_to = crate::router::appresolver::ApplicationResolver::new(
-            authguard_common::config::AppConfig::get().get_authn(),
+            &authguard_common::config::AppConfig::get(),
             &headers,
         )
         .validate_return_to(&request.return_to)?;

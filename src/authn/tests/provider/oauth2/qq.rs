@@ -37,7 +37,7 @@ async fn uses_qq_get_exchange_and_query_token_for_openid() {
     let identity = Arc::new(Mutex::new(None));
     let adapter = OAuth2LikeQqProvider::new(
         OAuthProviderProperties {
-            issuer: "https://graph.qq.com".to_string(),
+            tls: None,
             client_id: String::new(),
             client_secret: String::new(),
             callback_url: String::new(),

@@ -15,11 +15,12 @@ import java.time.Duration;
 import java.util.Map;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.X509TrustManager;
 import org.springframework.stereotype.Component;
 
 @Component
 public class NotificationClient {
-  private final WorkloadIdentityClient authnClient = AuthguardAuthnClient.forWorkloadIdentity();
+  private final WorkloadIdentityClient authnClient = AuthguardAuthnClient.fromEnv().forWorkloadIdentity();
   private final ObjectMapper mapper = new ObjectMapper();
   private final HttpClient http;
   private final URI endpoint = URI.create(System.getenv("NOTIFICATION_URL"));
@@ -27,8 +28,16 @@ public class NotificationClient {
   public NotificationClient() throws Exception {
     var store = KeyStore.getInstance(KeyStore.getDefaultType());
     store.load(null);
+    var defaults = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+    defaults.init((KeyStore) null);
+    int index = 0;
+    for (var manager : defaults.getTrustManagers()) {
+      if (manager instanceof X509TrustManager x509) {
+        for (var certificate : x509.getAcceptedIssuers()) store.setCertificateEntry("system-" + index++, certificate);
+      }
+    }
     try (var input = Files.newInputStream(Path.of(System.getenv("AUTHGUARD__SDK__AUTHN__TLS_CA_FILE")))) {
-      store.setCertificateEntry("gateway", CertificateFactory.getInstance("X.509").generateCertificate(input));
+      for (var certificate : CertificateFactory.getInstance("X.509").generateCertificates(input)) store.setCertificateEntry("gateway-" + index++, certificate);
     }
     var managers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
     managers.init(store);

@@ -18,11 +18,17 @@ use super::*;
 
 struct TestState {
     calls: Arc<std::sync::atomic::AtomicUsize>,
+    bodies: Arc<std::sync::Mutex<Vec<Value>>>,
 }
 
 async fn start_server() -> (String, TestState, JoinHandle<()>) {
-    let state = TestState { calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)) };
+    let state = TestState {
+        calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        bodies: Arc::default(),
+    };
     let calls = state.calls.clone();
+    let post_calls = state.calls.clone();
+    let bodies = state.bodies.clone();
     let app = Router::new().route(
         "/api/dsp/{kind}/search",
         get(
@@ -47,7 +53,7 @@ async fn start_server() -> (String, TestState, JoinHandle<()>) {
                             "username": format!("user-{id}"),
                             "email": format!("{id}@example.com"),
                             "enabled": true,
-                            "kind": "USER",
+                            "kind": kind,
                         }))
                         .into_response();
                     }
@@ -68,6 +74,34 @@ async fn start_server() -> (String, TestState, JoinHandle<()>) {
                     Json(json!({ "items": items })).into_response()
                 }
             },
+        )
+        .post(
+            move |Query(params): Query<std::collections::HashMap<String, String>>,
+                  Path(kind): Path<String>,
+                  headers: axum::http::HeaderMap,
+                  Json(body): Json<Value>| {
+                let calls = post_calls.clone();
+                let bodies = bodies.clone();
+                async move {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if headers.get(AUTHORIZATION)
+                        != Some(&axum::http::HeaderValue::from_static("Bearer dsp-token"))
+                    {
+                        return (AxumStatusCode::UNAUTHORIZED, Json(json!({}))).into_response();
+                    }
+                    let resolving = params.contains_key("id");
+                    let id = params.get(if resolving { "id" } else { "search" }).unwrap();
+                    assert_eq!(body["query"], *id);
+                    assert_eq!(body["kind"], kind);
+                    assert_eq!(body["offset"], 0);
+                    assert_eq!(body["limit"], if resolving { 1 } else { 2 });
+                    assert!(body.get("admin").is_none());
+                    bodies.lock().unwrap().push(body);
+                    let entry = json!({"id":id,"display_name":"Quoted identity","kind":kind,"enabled":true});
+                    Json(if resolving { entry } else { json!({"items":[entry]}) })
+                        .into_response()
+                }
+            },
         ),
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -79,11 +113,12 @@ async fn start_server() -> (String, TestState, JoinHandle<()>) {
 fn config(url: &str) -> CustomPrincipalDiscoveryProperties {
     use crate::config::{CustomRequestBindingProperties, CustomResponseMappingProperties};
     CustomPrincipalDiscoveryProperties {
-        discovery_id: "dsp-directory".to_string(),
-        url: url.to_string(),
-        issuer: "https://dsp.example.com".to_string(),
-        jwt_token: "dsp-token".to_string(),
-        request: CustomRequestBindingProperties {
+        endpoint: url.to_string(),
+        auth: crate::config::DiscoveryAuthProperties {
+            api_key: "dsp-token".into(),
+            ..Default::default()
+        },
+        request_params: CustomRequestBindingProperties {
             path: "api/dsp/{{kind}}/search".to_string(),
             text_param: "search".to_string(),
             offset_param: "offset".to_string(),
@@ -91,7 +126,7 @@ fn config(url: &str) -> CustomPrincipalDiscoveryProperties {
             external_id_param: "id".to_string(),
             body_template: None,
         },
-        response: CustomResponseMappingProperties {
+        response_extractor: CustomResponseMappingProperties {
             array_path: "/items".to_string(),
             id_attr: "id".to_string(),
             display_name_attr: "display_name".to_string(),
@@ -173,7 +208,7 @@ async fn search_maps_kind_aware_entries_and_streams_user_group_cursors() {
     assert_eq!(page.principals.len(), 20);
     let user = &page.principals[0];
     assert_eq!(user.reference.external_id, "dsp-0");
-    assert_eq!(user.reference.issuer, "https://dsp.example.com");
+    assert_eq!(user.reference.issuer, address.trim_end_matches('/'));
     assert_eq!(user.kind, PrincipalKind::User);
     assert_eq!(user.display_name, "DSP 0");
     assert_eq!(user.username.as_deref(), Some("dsp0"));
@@ -196,8 +231,8 @@ async fn resolve_maps_exact_entry_and_reports_unknown_external_ids() {
     let discovery = CustomPrincipalDiscovery::new(&config(&address)).unwrap();
     let principal = discovery
         .resolve_principal(&ExternalPrincipalRef {
-            provider_id: "dsp-directory".to_string(),
-            issuer: "https://dsp.example.com".to_string(),
+            provider_id: "custom".to_string(),
+            issuer: address.trim_end_matches('/').to_string(),
             external_id: "dsp-7".to_string(),
         })
         .await
@@ -208,8 +243,8 @@ async fn resolve_maps_exact_entry_and_reports_unknown_external_ids() {
 
     let missing = discovery
         .resolve_principal(&ExternalPrincipalRef {
-            provider_id: "dsp-directory".to_string(),
-            issuer: "https://dsp.example.com".to_string(),
+            provider_id: "custom".to_string(),
+            issuer: address.trim_end_matches('/').to_string(),
             external_id: "01a2347d-6773-791e-b45a-82a641391a27".to_string(),
         })
         .await
@@ -223,13 +258,28 @@ async fn resolve_requires_configured_jwt_bearer_auth() {
     let discovery = CustomPrincipalDiscovery::new(&config(&address)).unwrap();
     assert!(discovery
         .resolve_principal(&ExternalPrincipalRef {
-            provider_id: "dsp-directory".to_string(),
-            issuer: "https://dsp.example.com".to_string(),
+            provider_id: "custom".to_string(),
+            issuer: address.trim_end_matches('/').to_string(),
             external_id: "dsp-0".to_string(),
         })
         .await
         .is_ok());
     assert_eq!(state.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn custom_all_kinds_keep_separate_cursors_and_resolve_the_workload_collection() {
+    let (address, _state, _server) = start_server().await;
+    let discovery = CustomPrincipalDiscovery::new(&config(&address)).unwrap();
+    let page = discovery.discover(query("alice", &[])).await.unwrap();
+    assert_eq!(page.principals.len(), 30);
+    assert_eq!(page.next_cursors.len(), 3);
+    let workload =
+        page.principals.iter().find(|principal| principal.kind == PrincipalKind::Workload).unwrap();
+    assert!(workload.reference.external_id.starts_with("workload:"));
+    let resolved = discovery.resolve_principal(&workload.reference).await.unwrap().unwrap();
+    assert_eq!(resolved.kind, PrincipalKind::Workload);
+    assert_eq!(resolved.reference, workload.reference);
 }
 
 #[test]
@@ -238,30 +288,77 @@ fn configuration_rejects_unsafe_or_incomplete_bindings() {
     assert!(CustomPrincipalDiscovery::new(&base).is_ok());
 
     let mut absolute_path = base.clone();
-    absolute_path.request.path = "/api/dsp/search".to_string();
+    absolute_path.request_params.path = "/api/dsp/search".to_string();
     assert!(matches!(
         CustomPrincipalDiscovery::new(&absolute_path),
         Err(PrincipalDiscoveryError::InvalidConfiguration(_))
     ));
 
     let mut bad_template = base.clone();
-    bad_template.request.body_template = Some("not json".to_string());
+    bad_template.request_params.body_template = Some("not json".to_string());
     assert!(matches!(
         CustomPrincipalDiscovery::new(&bad_template),
         Err(PrincipalDiscoveryError::InvalidConfiguration(_))
     ));
 
     let mut bad_array = base.clone();
-    bad_array.response.array_path = "items".to_string();
+    bad_array.response_extractor.array_path = "items".to_string();
     assert!(matches!(
         CustomPrincipalDiscovery::new(&bad_array),
         Err(PrincipalDiscoveryError::InvalidConfiguration(_))
     ));
 
     let mut empty_token = base;
-    empty_token.jwt_token = " ".to_string();
+    empty_token.auth.api_key = " ".to_string();
     assert!(matches!(
         CustomPrincipalDiscovery::new(&empty_token),
         Err(PrincipalDiscoveryError::InvalidConfiguration(_))
     ));
+}
+
+#[test]
+fn json_body_binds_search_text_without_template_injection() {
+    let mut settings = config("https://directory.example.org/");
+    settings.request_params.body_template =
+        Some(r#"{"query":"{{search}}","offset":{{offset}},"kind":"{{kind}}"}"#.into());
+    let provider = CustomPrincipalDiscovery::new(&settings).unwrap();
+    let text = "alice\",\"admin\":true,\"other\":\"";
+    let rendered = provider
+        .search_request(&PrincipalSearchQuery::new(text), PrincipalKind::User, 0, 2)
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_str(rendered.body.as_deref().unwrap()).unwrap();
+    assert_eq!(value["query"], text);
+    assert!(value.get("admin").is_none());
+}
+
+#[tokio::test]
+async fn post_search_then_resolution_binds_one_escaped_identity() {
+    let (address, state, server) = start_server().await;
+    let mut settings = config(&address);
+    settings.request_params.body_template = Some(
+        r#"{"query":"{{search}}","external_id":"{{external_id}}","offset":{{offset}},"limit":{{limit}},"kind":"{{kind}}","vendor":"{{vendor}}"}"#
+            .into(),
+    );
+    let provider = CustomPrincipalDiscovery::new(&settings).unwrap();
+    let text = "alice\",\"admin\":true,\"other\":\"\\team";
+    for kind in [PrincipalKind::User, PrincipalKind::Group] {
+        let mut search = query(text, &[kind]);
+        search.per_provider_limit = 2;
+        let page = provider.discover(search).await.unwrap();
+        assert_eq!(page.principals.len(), 1);
+        let candidate = &page.principals[0];
+        assert_eq!(candidate.kind, kind);
+        let resolved = provider.resolve_principal(&candidate.reference).await.unwrap().unwrap();
+        assert_eq!(resolved.reference, candidate.reference);
+        assert_eq!(resolved.kind, kind);
+    }
+    let bodies = state.bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 4);
+    for pair in bodies.as_chunks::<2>().0 {
+        assert_eq!(pair[0]["external_id"], "{{external_id}}");
+        assert_eq!(pair[1]["external_id"], text);
+        assert_eq!(pair[0]["vendor"], "{{vendor}}");
+        assert_eq!(pair[1]["vendor"], "{{vendor}}");
+    }
+    server.abort();
 }

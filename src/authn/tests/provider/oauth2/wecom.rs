@@ -33,7 +33,7 @@ impl ProviderTransport for StubTransport {
 
 fn config() -> OAuthProviderProperties {
     OAuthProviderProperties {
-        issuer: "https://work.weixin.qq.com/corp-a".into(),
+        tls: None,
         authorization: AuthorizationEndpointProperties {
             endpoint: "https://open.weixin.qq.com/connect/oauth2/authorize".into(),
             scopes: vec!["snsapi_base".into()],
@@ -87,8 +87,8 @@ async fn application_token_then_code_bound_identity_use_wecom_parameters() {
     assert_eq!(url.fragment(), Some("wechat_redirect"));
     assert!(!query.contains_key("client_id"));
     let identity = provider.authenticate(callback()).await.unwrap();
-    assert_eq!(identity.provider, "wecom");
-    assert_eq!(identity.issuer, "https://work.weixin.qq.com/corp-a");
+    assert_eq!(identity.provider, "oauth2:wecom");
+    assert_eq!(identity.issuer, "authguard:authn:oauth2:wecom");
     assert_eq!(identity.subject, "employee-1");
     let exchanges = transport.exchanges.lock().unwrap();
     assert_eq!(exchanges.len(), 1);

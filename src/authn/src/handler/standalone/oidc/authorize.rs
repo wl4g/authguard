@@ -179,7 +179,7 @@ impl OidcStandaloneHandler {
             "authguard-oidc-interaction:v1",
             &key,
             &authorization,
-            server.oidc.config.challenge_ttl,
+            server.oidc.config.canonical.challenge_ttl,
         )
         .await
         .map_err(|_| OidcError::unavailable())?;
@@ -195,7 +195,7 @@ impl OidcStandaloneHandler {
             crate::handler::LoginResponse::cookie(
                 &cookie_name,
                 &binding,
-                server.oidc.config.challenge_ttl.as_secs(),
+                server.oidc.config.canonical.challenge_ttl.as_secs(),
             )
             .map_err(|_| OidcError::unavailable())?,
         );
@@ -259,7 +259,7 @@ impl OidcStandaloneHandler {
             "authguard-oidc-code:v1",
             &key,
             &AuthorizationCode { authorization, session },
-            self.oidc.config.oidc.code_ttl,
+            self.oidc.config.standalone.oidc.code_ttl,
         )
         .await
         .map_err(|_| OidcError::unavailable())?;

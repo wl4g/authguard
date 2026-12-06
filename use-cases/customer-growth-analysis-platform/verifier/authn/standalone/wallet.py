@@ -198,6 +198,29 @@ class BitcoinWallet:
 
 
 class WalletProtocolVerifier(AuthnProtocolVerifier):
+    def _bind_wallet(self, port, account_id, signer, expected_amr):
+        """A wallet becomes a login method only after authenticated account linking."""
+        primary = self.context.state["standalone"]
+        existing = self.postgres_scalar(
+            "SELECT COALESCE(MAX(principal_id::text),'') FROM iam_principal_identity "
+            f"WHERE provider='wallet' AND issuer='caip-122' AND subject='{self._sql(account_id)}';"
+        )
+        if existing:
+            assert existing == primary.principal_id
+            return
+        challenge = self._challenge(port, account_id)
+        status, payload = self._verify(port, challenge, signer(challenge["message"]))
+        self.expect_error(status, payload, 403, "account_linking_rejected")
+        challenge = self._challenge(port, account_id)
+        status, payload = self._verify(
+            port, challenge, signer(challenge["message"]),
+            link=True, bearer=primary.access_token,
+        )
+        self.canonical_login(
+            status, payload, expected_amr=expected_amr,
+            expected_acr=WALLET_ACR, expected_principal_id=primary.principal_id,
+        )
+
     def _challenge(self, port: int, account_id: str) -> dict[str, Any]:
         status, challenge = self.post(
             port, "/auth/wallet/challenge", {"accountId": account_id}
@@ -225,6 +248,7 @@ class WalletProtocolVerifier(AuthnProtocolVerifier):
         *,
         expected_principal: str | None = None,
     ) -> AuthenticatedLogin:
+        self._bind_wallet(port, account_id, signer, expected_amr)
         challenge = self._challenge(port, account_id)
         status, payload = self._verify(port, challenge, signer(challenge["message"]))
         authenticated = self.canonical_login(
@@ -266,18 +290,17 @@ class WalletProtocolVerifier(AuthnProtocolVerifier):
             raise RuntimeError(f"invalid local Solana genesis hash: {genesis_hash!r}")
         return genesis_hash[:32]
 
-    @staticmethod
-    def _json_rpc(port: int, method: str, params: list[Any] | None = None) -> Any:
+    def _json_rpc(self, port: int, method: str, params: list[Any] | None = None) -> Any:
         payload = json.dumps(
             {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or []}
         ).encode()
         outgoing = request.Request(
-            f"http://127.0.0.1:{port}",
+            f"https://127.0.0.1:{port}",
             data=payload,
             method="POST",
             headers={"Content-Type": "application/json"},
         )
-        with request.urlopen(outgoing, timeout=15) as response:
+        with request.urlopen(outgoing, timeout=15, context=self.tls_context()) as response:
             body = json.loads(response.read())
         if not isinstance(body, dict) or "error" in body or "result" not in body:
             raise RuntimeError(f"JSON-RPC {method} failed: {body}")

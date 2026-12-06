@@ -3,8 +3,8 @@ services:
     image: ${AUTHGUARD_E2E_ANVIL_IMAGE:?use util/images.py}
     entrypoint: [anvil]
     command:
-    - --host=0.0.0.0
-    - --port=8545
+    - --host=127.0.0.1
+    - --port=18545
     - --accounts=10
     - --balance=10000
     - --chain-id=31337
@@ -15,3 +15,14 @@ services:
     tmpfs:
     - /tmp
     platform: ${AUTHGUARD_E2E_PLATFORM:-linux/amd64}
+  anvil-tls:
+    image: ${AUTHGUARD_E2E_ENVOY_IMAGE:?use util/images.py}
+    platform: ${AUTHGUARD_E2E_PLATFORM:-linux/amd64}
+    network_mode: service:anvil
+    command: [-c, /etc/tls-proxy/config/envoy.yaml, --log-level, warning, --concurrency, '1']
+    volumes:
+    - ${AUTHGUARD_E2E_RUNTIME_DIR}/anvil-tls-proxy.yaml:/etc/tls-proxy/config/envoy.yaml:ro
+    - ${AUTHGUARD_E2E_RUNTIME_DIR}/tls/anvil:/etc/tls-proxy/tls:ro
+    depends_on:
+      anvil:
+        condition: service_started

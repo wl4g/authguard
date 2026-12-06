@@ -2,6 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass, field
 import json
+import ssl
 import secrets
 import time
 from typing import Protocol
@@ -132,6 +133,7 @@ class JaegerQueryClient:
 
     base_url: str
     timeout_seconds: int = 90
+    context: ssl.SSLContext | None = None
 
     def wait_for_trace(self, trace: E2ETrace, verifier: JaegerVerifier) -> dict:
         deadline = time.monotonic() + self.timeout_seconds
@@ -184,7 +186,9 @@ class JaegerQueryClient:
             raise RuntimeError(f"Jaeger has no recent traces for {missing}")
 
     def _get(self, path: str) -> dict:
-        with request.urlopen(f"{self.base_url}{path}", timeout=15) as response:
+        with request.urlopen(
+            f"{self.base_url}{path}", timeout=15, context=self.context
+        ) as response:
             return json.loads(response.read())
 
 
@@ -322,7 +326,7 @@ class OidcJaegerTraceVerifier:
     """Proves client -> Envoy -> AuthN OIDC normalization -> canonical Principal."""
 
     principal_id: str
-    provider: str = "e2e-authguard-keycloak"
+    provider: str = "oidc"
     envoy_service: str = "envoygateway"
     authn_service: str = "authguard-authn"
     verifier_service: str = "e2e-authguard-verifier"

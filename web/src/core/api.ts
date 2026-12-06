@@ -24,9 +24,18 @@ export type ApplicationBrand = {
   theme?: { id: string; stylesheet: string } | null
 }
 
-export type FederationProviderMetadata = { enabled: boolean; id: string; issuer: string; authorizationEndpoint: string }
+export type FederationProviderMetadata = { enabled: boolean; id: string; authorizationEndpoint: string }
 type FederationMetadata<T> = { enabled: boolean; providers: T[] }
 type TotpMetadata = { enabled: boolean }
+export type RegistrationMetadata = {
+  public: { enabled: boolean; siteKey: string; widgetScript: string; action: string }
+  invitation: { enabled: boolean }
+  challengeTtlSeconds: number
+  activationInfoEndpoint: string
+  activationChallengeEndpoint: string
+  activationVerifyEndpoint: string
+  linkEndpoint: string
+}
 export type OidcMetadata = {
   enabled: boolean; issuer: string; clientId: string; redirectUri: string; authorizationEndpoint: string; tokenEndpoint: string; jwksUri: string; scope: string
 }
@@ -34,14 +43,14 @@ export type AuthnMetadata = {
   version: string
   bizApp: ApplicationBrand | null
   federation: {
-    ldap: FederationMetadata<{ enabled: boolean; id: string; issuer: string; loginEndpoint: string; totp: TotpMetadata }>
+    ldap: FederationMetadata<{ enabled: boolean; id: string; loginEndpoint: string; totp: TotpMetadata }>
     oauth2: FederationMetadata<FederationProviderMetadata>
     oidc: FederationMetadata<FederationProviderMetadata>
-    saml: FederationMetadata<FederationProviderMetadata>
+    saml2: FederationMetadata<FederationProviderMetadata>
   }
   standalone: {
     oidc: OidcMetadata
-    password: { enabled: boolean; loginEndpoint: string; registrationEndpoint: string; totp: TotpMetadata }
+    password: { enabled: boolean; loginEndpoint: string; registrationEndpoint: string; registration: RegistrationMetadata; totp: TotpMetadata }
     webauthn: { enabled: boolean; registrationChallengeEndpoint: string; registrationVerifyEndpoint: string; authenticationChallengeEndpoint: string; authenticationVerifyEndpoint: string }
     wallet: { enabled: boolean; chains: string[]; contractVerificationChains: string[]; challengeEndpoint: string; verifyEndpoint: string; linkEndpoint: string }
   }

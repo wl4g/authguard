@@ -8,6 +8,7 @@ import re
 import shutil
 import socket
 import time
+import ssl
 from pathlib import Path
 from typing import Iterator
 from urllib import error, request
@@ -94,13 +95,27 @@ class E2EDockerDeployer(E2EProcessHelper.Deployment):
         while time.monotonic() < deadline:
             try:
                 with self._forward_service(service, remote_port) as port:
+                    secure = self.tls_service(service, remote_port)
                     with request.urlopen(
-                        f"http://127.0.0.1:{port}{path}", timeout=3
+                        f"{'https' if secure else 'http'}://127.0.0.1:{port}{path}",
+                        timeout=3,
+                        context=ssl.create_default_context(cafile=str(self.tls_ca_file))
+                        if secure
+                        else None,
                     ) as response:
                         if response.status < 500:
                             return
             except (error.URLError, OSError, RuntimeError) as failure:
                 last_error = str(failure)
+                states = self._compose(
+                    "ps", "--all", "--format", "{{.State}}", service,
+                    allowed_codes={0, 1},
+                ).output.splitlines()
+                if any(state.strip() in {"exited", "dead"} for state in states):
+                    raise RuntimeError(
+                        f"Docker service {service} exited before readiness:\n"
+                        + self.service_logs(service, tail=40)
+                    ) from failure
                 time.sleep(1)
         raise RuntimeError(
             f"timed out waiting for Docker HTTP service {service}{path}: {last_error}"
@@ -140,6 +155,8 @@ class E2EDockerDeployer(E2EProcessHelper.Deployment):
             cwd=self.compose_file.parent,
             allowed_codes=allowed_codes,
         )
+        if arguments[0] in {"up", "down", "restart"}:
+            self._published_ports.clear()
         output = re.sub("\\x1b\\[[0-9;]*m", "", result.output)
         output = "\n".join(
             (
@@ -205,7 +222,6 @@ class E2EDockerCleaner:
             "--remove-orphans",
             "--timeout",
             "15",
-            allowed_codes={0, 1},
         )
         if self.runtime_dir.exists():
             try:

@@ -1,16 +1,18 @@
 import { Fingerprint, Github, KeyRound, MessageCircle, ScanFace, Shield, Sparkles } from 'lucide-react'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { useLocation } from 'react-router-dom'
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react'
+import { Link, useLocation } from 'react-router-dom'
 import { authn, metadata as loadMetadata, type AuthnMetadata, type FederationProviderMetadata, type CeremonyResponse } from '../core/api'
 import { useI18n } from '../shared/i18n'
 import { useApplicationTheme } from '../shared/ApplicationTheme'
 import { Preferences } from '../shared/Preferences'
 import { requestOptions, serializeAssertion } from './webauthn'
-import { WalletLogin } from './WalletLogin'
 import { beginAuthorization } from './oidc'
+
+const WalletLogin = lazy(() => import('./WalletLogin').then(module => ({ default: module.WalletLogin })))
 
 const providerMark: Record<string, React.ReactNode> = {
   github: <Github/>, google: <span className="authguard-provider-letter">G</span>,
+  entraid: <span className="authguard-provider-letter">M</span>,
   wechat: <MessageCircle/>, wecom: <MessageCircle/>, qq: <span className="authguard-provider-letter">QQ</span>,
 }
 
@@ -86,7 +88,7 @@ export function LoginPage() {
     }
   }
 
-  const federatedProviders = meta ? [meta.federation.oauth2, meta.federation.oidc, meta.federation.saml]
+  const federatedProviders = meta ? [meta.federation.oauth2, meta.federation.oidc, meta.federation.saml2]
     .filter(protocol => protocol.enabled).flatMap(protocol => protocol.providers.filter(provider => provider.enabled)) : []
 
   // Application branding belongs only to the hosted relying-party surface.
@@ -123,9 +125,10 @@ export function LoginPage() {
         </form>}
         {!meta.standalone.password.enabled && !ldapProvider && meta.standalone.webauthn.enabled && <label>{t('loginId')}<input data-testid="login-id" autoComplete="username" value={login} onChange={event => setLogin(event.target.value)} required /></label>}
         {meta?.standalone.webauthn.enabled && <button data-testid="login-webauthn" className="authguard-auth-method" disabled={busy !== '' || !login} onClick={passkeyLogin}><ScanFace size={19}/><span>{t('passkey')}</span><i>FIDO2</i></button>}
-        {meta.standalone.wallet.enabled && <WalletLogin metadata={meta} returnTo={returnTo} onAuthenticated={authenticated}/>}
-        {!!federatedProviders.length && <><div className="authguard-divider"><span>{t('orFederated')}</span></div><div className="authguard-provider-grid">{federatedProviders.map(provider => <button data-testid={`login-provider-${provider.id.toLowerCase()}`} key={provider.id} disabled={busy !== ''} onClick={() => void federationLogin(provider)}>{providerMark[provider.id.toLowerCase()] || <Shield/>}<span>{provider.id}</span></button>)}</div></>}
+        {meta.standalone.wallet.enabled && <Suspense fallback={null}><WalletLogin metadata={meta} returnTo={returnTo} onAuthenticated={authenticated}/></Suspense>}
+        {!!federatedProviders.length && <><div className="authguard-divider"><span>{t('orFederated')}</span></div><div className="authguard-provider-grid">{federatedProviders.map(provider => <button data-testid={`login-provider-${provider.id.toLowerCase()}`} key={provider.id} disabled={busy !== ''} onClick={() => void federationLogin(provider)}>{providerMark[provider.id.toLowerCase()] || <Shield/>}<span>{provider.id === 'entraid' ? 'Microsoft Entra ID' : provider.id}</span></button>)}</div></>}
         </>}
+        {meta?.standalone.password.registration.public.enabled && <Link className="authguard-back-link" data-testid="registration-open" to="/auth/register">{t('registrationOpen')}</Link>}
         {error && <div className="authguard-error-banner">{error}</div>}
         <div className="authguard-proof-line"><span/><small>{hosted ? t('authguard_secured_by') : t('authguard_auth_boundary')}</small></div>
       </div>

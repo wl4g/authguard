@@ -142,11 +142,13 @@ class OAuth2LoginVerifier(AuthnProtocolVerifier):
         )
         authorize_span.finish()
         provider_url = parse.urlsplit(authorize_location)
+        assert provider_url.scheme == "https", "managed OAuth provider must use TLS"
         callback_location = redirect_location(
-            f"http://127.0.0.1:{mock_idp_port}{provider_url.path}"
+            f"https://127.0.0.1:{mock_idp_port}{provider_url.path}"
             + (f"?{provider_url.query}" if provider_url.query else "")
         )
         callback_url = parse.urlsplit(callback_location)
+        assert callback_url.scheme == "https", "AuthN callback must remain HTTPS"
         callback_span = trace.start_client(
             "envoy.authn.callback",
             **{
@@ -329,12 +331,15 @@ class OAuth2LoginVerifier(AuthnProtocolVerifier):
         self._expect_status("inspect provider wire-contract evidence", status, 200)
         calls = json.loads(history)
         assert calls and all(call["provider"] == self.provider_id for call in calls)
-        if self.provider_id in ("github", "google"):
+        if self.provider_id in ("github", "google", "entraid"):
             assert any(
                 call["method"] == "POST" and "code" in call["formKeys"]
                 for call in calls
             )
             assert any(call["bearer"] for call in calls)
+            if self.provider_id == "entraid":
+                assert any("code_verifier" in call["formKeys"] for call in calls)
+                assert any({"code_challenge", "code_challenge_method"}.issubset(call["queryKeys"]) for call in calls)
         elif self.provider_id == "wecom":
             assert any(
                 call["path"].endswith("/gettoken")

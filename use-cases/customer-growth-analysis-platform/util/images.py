@@ -8,11 +8,14 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, fields
+from functools import cache
+from urllib import error, request
 from pathlib import Path
 
 
 class E2EImagesDefinitions:
     DEFAULT_PLATFORM = "linux/amd64"
+    CERT_MANAGER_VERSION = "v1.21.3"
     WORKLOADS = (
         "go-sqlx",
         "rust-sqlx",
@@ -22,6 +25,7 @@ class E2EImagesDefinitions:
     )
     LOCAL_IMAGES = {
         "notification": "registry.cn-shenzhen.aliyuncs.com/wl4g/e2e-authguard-customer-growth-notification:e2e-local",
+        "solana-network-init": "registry.cn-shenzhen.aliyuncs.com/wl4g/e2e-authguard-customer-growth-solana-network-init:e2e-local",
         "authguard": "registry.cn-shenzhen.aliyuncs.com/wl4g/authguard:e2e-local",
         "web": "registry.cn-shenzhen.aliyuncs.com/wl4g/authguard-web:e2e-local",
         "mock-idp": "registry.cn-shenzhen.aliyuncs.com/wl4g/e2e-authguard-customer-growth-mock-idp:e2e-local",
@@ -33,12 +37,17 @@ class E2EImagesDefinitions:
     }
     MATRIX = {
         "aliyun": {
+            "mailpit": "registry.cn-shenzhen.aliyuncs.com/wl4g/axllent_mailpit:v1.34.1",
+            "cert_manager_controller": f"registry.cn-shenzhen.aliyuncs.com/wl4g/quay.io_jetstack_cert-manager-controller:{CERT_MANAGER_VERSION}",
+            "cert_manager_webhook": f"registry.cn-shenzhen.aliyuncs.com/wl4g/quay.io_jetstack_cert-manager-webhook:{CERT_MANAGER_VERSION}",
+            "cert_manager_cainjector": f"registry.cn-shenzhen.aliyuncs.com/wl4g/quay.io_jetstack_cert-manager-cainjector:{CERT_MANAGER_VERSION}",
+            "cert_manager_startupapicheck": f"registry.cn-shenzhen.aliyuncs.com/wl4g/quay.io_jetstack_cert-manager-startupapicheck:{CERT_MANAGER_VERSION}",
             "envoy": "registry.cn-shenzhen.aliyuncs.com/wl4g/envoyproxy_envoy:distroless-v1.36.4",
             "envoy_gateway": "registry.cn-shenzhen.aliyuncs.com/wl4g/envoyproxy_gateway:v1.9.0",
             "redis": "registry.cn-shenzhen.aliyuncs.com/wl4g-k8s/bitnami_redis-cluster:7.0.14",
             "keycloak": "registry.cn-shenzhen.aliyuncs.com/wl4g/keycloak:26.7.0",
             "oidc_postgres": "registry.cn-shenzhen.aliyuncs.com/wl4g/postgres:18.3",
-            "ldap": "registry.cn-shenzhen.aliyuncs.com/wl4g/glauth:v2.5.0",
+            "ldap": "registry.cn-shenzhen.aliyuncs.com/wl4g/vegardit_openldap@sha256:ce884ad168a575eb9fe2b8a97786b31a3a4beaa978c77a680436b3494bb6aaed",
             "jaeger": "registry.cn-shenzhen.aliyuncs.com/wl4g/jaegertracing_all-in-one:1.76.0",
             "postgres": "registry.cn-shenzhen.aliyuncs.com/wl4g/bitnami_postgresql:18.6",
             "anvil": "registry.cn-shenzhen.aliyuncs.com/wl4g/foundry_anvil:1.7.1",
@@ -54,12 +63,17 @@ class E2EImagesDefinitions:
             "debian": "registry.cn-shenzhen.aliyuncs.com/wl4g/debian:trixie-slim",
         },
         "global": {
+            "mailpit": "docker.io/axllent/mailpit:v1.34.1",
+            "cert_manager_controller": f"quay.io/jetstack/cert-manager-controller:{CERT_MANAGER_VERSION}",
+            "cert_manager_webhook": f"quay.io/jetstack/cert-manager-webhook:{CERT_MANAGER_VERSION}",
+            "cert_manager_cainjector": f"quay.io/jetstack/cert-manager-cainjector:{CERT_MANAGER_VERSION}",
+            "cert_manager_startupapicheck": f"quay.io/jetstack/cert-manager-startupapicheck:{CERT_MANAGER_VERSION}",
             "envoy": "docker.io/envoyproxy/envoy:distroless-v1.36.4",
             "envoy_gateway": "docker.io/envoyproxy/gateway:v1.9.0",
             "redis": "docker.io/bitnamilegacy/redis-cluster:7.0.14",
             "keycloak": "quay.io/keycloak/keycloak:26.7.0",
             "oidc_postgres": "postgres:18.3",
-            "ldap": "docker.io/glauth/glauth:v2.5.0",
+            "ldap": "docker.io/vegardit/openldap@sha256:ce884ad168a575eb9fe2b8a97786b31a3a4beaa978c77a680436b3494bb6aaed",
             "jaeger": "docker.io/jaegertracing/all-in-one:1.76.0",
             # PostgreSQL 18.6, mirrored as the same patch version in Aliyun.
             "postgres": "docker.io/bitnami/postgresql@sha256:7d77a46bbf200709237318c27dec0eaeae2520e403dd18fdebde2be7a6b04993",
@@ -87,6 +101,7 @@ class E2EImagesDefinitions:
             )
     del _source, _images, _key, _image
     COMPONENT_ENV = {
+        "mailpit": "AUTHGUARD_E2E_MAILPIT_IMAGE",
         "notification": "AUTHGUARD_E2E_NOTIFICATION_IMAGE",
         "authguard": "AUTHGUARD_E2E_AUTHGUARD_IMAGE",
         "web": "AUTHGUARD_E2E_WEB_IMAGE",
@@ -101,6 +116,7 @@ class E2EImagesDefinitions:
         "postgres": "AUTHGUARD_E2E_POSTGRES_IMAGE",
         "anvil": "AUTHGUARD_E2E_ANVIL_IMAGE",
         "solana": "AUTHGUARD_E2E_SOLANA_IMAGE",
+        "solana-network-init": "AUTHGUARD_E2E_SOLANA_NETWORK_INIT_IMAGE",
         "go-sqlx": "AUTHGUARD_E2E_GO_SQLX_IMAGE",
         "rust-sqlx": "AUTHGUARD_E2E_RUST_SQLX_IMAGE",
         "python-sqlalchemy": "AUTHGUARD_E2E_PYTHON_SQLALCHEMY_IMAGE",
@@ -120,6 +136,8 @@ class E2EImagesDefinitions:
         "RUNTIME_IMAGE": "debian",
     }
     HELM_IMAGES = {
+        "mailpit.image": "mailpit",
+        "global.images.envoy": "envoy",
         "notification.image": "notification",
         "keycloak.image": "keycloak",
         "ldap.image": "ldap",
@@ -149,6 +167,7 @@ class E2EImagesDefinitions:
                 )
             return names[network]
         for variable, inverse in (
+            ("IS_GFW", False),
             ("IN_GFW", False),
             ("IN_CN_GFW", False),
             ("NON_GFW", True),
@@ -162,7 +181,20 @@ class E2EImagesDefinitions:
                 return "aliyun" if value == "in_gfw" else "global"
             enabled = value in {"true", "1"}
             return "global" if enabled == inverse else "aliyun"
-        return "aliyun"
+        return E2EImagesDefinitions.detect_source()
+
+    @staticmethod
+    @cache
+    def detect_source() -> str:
+        """Probe direct official registry access once, independent of local proxies."""
+        opener = request.build_opener(request.ProxyHandler({}))
+        try:
+            with opener.open("https://registry-1.docker.io/v2/", timeout=5):
+                return "global"
+        except error.HTTPError as failure:
+            return "global" if failure.code in (401, 429) else "aliyun"
+        except (OSError, error.URLError):
+            return "aliyun"
 
     @classmethod
     def references(cls, environment):
@@ -170,7 +202,11 @@ class E2EImagesDefinitions:
         cls.image_platform("solana", environment)
         images = {
             **cls.MATRIX[cls.source(environment)],
-            **cls.HOST_OVERRIDES.get(cls.host_system(), {}),
+            **(
+                cls.HOST_OVERRIDES.get(cls.host_system(), {})
+                if cls.source(environment) == "aliyun"
+                else {}
+            ),
         }
         for key, variable in cls.COMPONENT_ENV.items():
             images[key] = environment.get(variable, images[key])
@@ -235,6 +271,17 @@ class E2EImagesDefinitions:
             values[
                 f"authguard-middleware.envoy_gateway.global.images.{key}.image"
             ] = images[image]
+        for component in ("controller", "webhook", "cainjector", "startupapicheck"):
+            image = images["cert_manager_" + component]
+            prefix = "authguard-middleware.certmanager."
+            if component != "controller":
+                prefix += component + "."
+            values.update(
+                {
+                    prefix + "image.repository": image.rsplit(":", 1)[0],
+                    prefix + "image.tag": image.rsplit(":", 1)[1],
+                }
+            )
         return values
 
     @classmethod
@@ -251,6 +298,9 @@ class E2EImagesDefinitions:
 
     @classmethod
     def main(cls):
+        if sys.argv[1:] == ["--source"]:
+            print(cls.source(os.environ))
+            return 0
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from util.constant import E2EOtherDefinitions
 
@@ -342,7 +392,7 @@ class E2EImagesDefinitions:
             )
             if component != "authguard":
                 raise ValueError(
-                    "use deploy/mock-gateway-service/helm as the Helm entry; mock services share its library scope"
+                    "use deploy/mock-biz-gateway-service/helm as the Helm entry; mock services share its library scope"
                 )
             with tempfile.NamedTemporaryFile(mode="w", suffix=".json") as values:
                 json.dump(
@@ -368,6 +418,7 @@ class E2EImagesDefinitions:
         """Pinned equivalent images selected for the build host's network path."""
 
         source: str
+        mailpit: str
         envoy: str
         envoy_gateway: str
         redis: str
@@ -389,7 +440,9 @@ class E2EImagesDefinitions:
         debian: str
 
         @classmethod
-        def from_environment(cls, environment=None) -> "E2EImagesDefinitions.E2EImageCatalog":
+        def from_environment(
+            cls, environment=None
+        ) -> "E2EImagesDefinitions.E2EImageCatalog":
             environment = os.environ if environment is None else environment
             images = E2EImagesDefinitions.references(environment)
             names = {field.name for field in fields(cls)} - {"source"}
@@ -411,6 +464,7 @@ class E2EImagesDefinitions:
         @property
         def all_images(self) -> tuple[str, ...]:
             return (
+                self.mailpit,
                 self.envoy,
                 self.envoy_gateway,
                 self.redis,
@@ -443,7 +497,9 @@ class E2EImagesDefinitions:
             )
         expected = (
             "linux/arm64"
-            if component == "solana" and cls.host_system() == "Darwin"
+            if component == "solana"
+            and cls.host_system() == "Darwin"
+            and cls.source(environment) == "aliyun"
             else cls.DEFAULT_PLATFORM
         )
         if (

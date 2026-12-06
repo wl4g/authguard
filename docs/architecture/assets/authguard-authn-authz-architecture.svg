@@ -163,7 +163,7 @@
   <text x="1090" y="1136" font-size="22" fill="#b6d8aa" font-weight="650" text-anchor="start">Redis</text>
   <text x="1090" y="1170" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">Challenges / opaque scopes</text>
   <text x="1420" y="642" font-size="22" fill="#b8c4ed" font-weight="650" text-anchor="start">Protected business services</text>
-  <text x="1420" y="676" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">HTTP APIs (R / CUD)</text>
+  <text x="1420" y="676" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">HTTPS APIs (R / CUD)</text>
   <text x="1440" y="751" font-size="22" fill="#b6d8aa" font-weight="650" text-anchor="start">AuthGuard SDK</text>
   <text x="1440" y="785" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">R: URNs -&gt; SQL WHERE</text>
   <text x="1440" y="811" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">CUD: target / row guards</text>
@@ -274,7 +274,7 @@
     <circle cx="1363" cy="916" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
     <text x="1363" y="920.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">13</text>
   </g>
-  <text x="1386" y="921" font-size="14" fill="#f0f1df" font-weight="400" text-anchor="start">Opaque scope only (gRPC)</text>
+  <text x="1386" y="921" font-size="14" fill="#f0f1df" font-weight="400" text-anchor="start">Opaque scope only (gRPC/TLS)</text>
   <g class="authguard-step-badge" data-step="14">
     <circle cx="397" cy="874" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
     <text x="397" y="878.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">14</text>

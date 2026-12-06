@@ -27,7 +27,9 @@ impl AppProperties {
 ///
 /// Returns an error when a configured resolver is invalid.
 pub fn access_filter() -> anyhow::Result<HttpHeaderAccessFilter> {
-    Ok(AuthguardAuthzClient::from_env()?.for_http_filter())
+    Ok(AuthguardAuthzClient::from_env()?
+        .for_application("growth-job-service-rust")?
+        .for_http_filter())
 }
 
 fn required_env(name: &str) -> anyhow::Result<String> {

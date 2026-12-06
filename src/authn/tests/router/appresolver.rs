@@ -1,17 +1,57 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use authguard_common::config::{
-    ApplicationProperties, ApplicationThemeProperties, AuthnProperties,
+    AppConfigProperties, ApplicationProperties, ApplicationThemeProperties,
 };
 use axum::http::{header, HeaderMap, HeaderValue};
 
 use super::ApplicationResolver;
 
+#[tokio::test]
+async fn preserves_http1_host_and_resolves_http2_authority_without_forwarded_host() {
+    use axum::{
+        body::{to_bytes, Body},
+        http::{Request, Version},
+        middleware,
+        routing::get,
+        Router,
+    };
+    use tower::ServiceExt;
+
+    let router = Router::new()
+        .route(
+            "/",
+            get(|headers: HeaderMap| async move {
+                let config = ApplicationTestData::config();
+                ApplicationResolver::new(&config, &headers)
+                    .resolve()
+                    .unwrap()
+                    .map(|app| app.id)
+                    .unwrap_or_default()
+            }),
+        )
+        .layer(middleware::from_fn(ApplicationResolver::normalize_authority));
+    for (version, uri, host) in [
+        (Version::HTTP_11, "/", Some("app.example.com")),
+        (Version::HTTP_2, "https://app.example.com/", None),
+    ] {
+        let mut request = Request::builder()
+            .version(version)
+            .uri(uri)
+            .header("x-forwarded-host", "untrusted.example.com");
+        if let Some(host) = host {
+            request = request.header(header::HOST, host);
+        }
+        let response = router.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(to_bytes(response.into_body(), 1024).await.unwrap(), "example-app");
+    }
+}
+
 struct ApplicationTestData;
 
 impl ApplicationTestData {
-    fn config() -> AuthnProperties {
-        AuthnProperties {
+    fn config() -> AppConfigProperties {
+        AppConfigProperties {
             applications: BTreeMap::from([(
                 "example-app".to_string(),
                 ApplicationProperties {
@@ -25,7 +65,7 @@ impl ApplicationTestData {
                     return_uris: vec!["https://app.example.com/**".to_string()],
                 },
             )]),
-            ..AuthnProperties::default()
+            ..AppConfigProperties::default()
         }
     }
 
@@ -75,9 +115,9 @@ fn rejects_return_target_for_an_unknown_application_host() {
 
 #[test]
 fn interaction_continuation_requires_issuer_origin_and_bounded_id() {
-    let mut config = AuthnProperties::default();
-    config.oidc.enabled = true;
-    config.token.issuer = "https://login.example.com:8443".into();
+    let mut config = AppConfigProperties::default();
+    config.authn.standalone.oidc.enabled = true;
+    config.authn.canonical.token.issuer = "https://login.example.com:8443".into();
     let headers = ApplicationTestData::headers("login.example.com:8443");
     let resolver = ApplicationResolver::new(&config, &headers);
     assert_eq!(

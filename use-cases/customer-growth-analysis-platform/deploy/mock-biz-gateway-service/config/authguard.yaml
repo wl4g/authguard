@@ -1,0 +1,593 @@
+# Shared fixture runtime; all deployed network APIs use verified TLS.
+applications:
+  # Reserved hostname returned by the actual Cloudflare dummy-key Siteverify API.
+  turnstile-test:
+    hosts: [example.com]
+    display_name: Turnstile integration test
+    return_uris: [https://example.com/**]
+  customer-growth:
+    hosts:
+    - ${AUTHN_BROWSER_HOST}
+    - ${CUSTOMER_GROWTH_HOST}
+    display_name: &growth-display-name Customer Growth
+    logo: &growth-logo /auth/assets/themes/custom/customer-growth.svg
+    theme: &growth-theme
+      id: customer-growth
+      stylesheet: /auth/assets/themes/custom/customer-growth.css
+    return_uris:
+    - https://${AUTHN_BROWSER_HOST}/**
+    - https://${AUTHN_BROWSER_HOST}:8082/**
+    - https://${CUSTOMER_GROWTH_HOST}/**
+  customer-growth-default:
+    hosts:
+    - ${CUSTOMER_GROWTH_FALLBACK_HOST}
+    display_name: Customer Growth
+    return_uris:
+    - https://${CUSTOMER_GROWTH_FALLBACK_HOST}/**
+
+  growth-job-service-golang:
+    hosts: [e2e-authguard-go-sqlx.customer-growth.local]
+    display_name: *growth-display-name
+    logo: *growth-logo
+    theme: *growth-theme
+    return_uris: [https://e2e-authguard-go-sqlx.customer-growth.local/**]
+
+  growth-job-service-rust:
+    hosts: [e2e-authguard-rust-sqlx.customer-growth.local]
+    display_name: *growth-display-name
+    logo: *growth-logo
+    theme: *growth-theme
+    return_uris: [https://e2e-authguard-rust-sqlx.customer-growth.local/**]
+
+  growth-job-service-python:
+    hosts: [e2e-authguard-python-sqlalchemy.customer-growth.local]
+    display_name: *growth-display-name
+    logo: *growth-logo
+    theme: *growth-theme
+    return_uris: [https://e2e-authguard-python-sqlalchemy.customer-growth.local/**]
+
+  growth-job-service-java-jdbc:
+    hosts: [e2e-authguard-spring-jdbc.customer-growth.local]
+    display_name: *growth-display-name
+    logo: *growth-logo
+    theme: *growth-theme
+    return_uris: [https://e2e-authguard-spring-jdbc.customer-growth.local/**]
+
+  growth-job-service-java-jpa:
+    hosts: [e2e-authguard-spring-jpa.customer-growth.local]
+    display_name: *growth-display-name
+    logo: *growth-logo
+    theme: *growth-theme
+    return_uris: [https://e2e-authguard-spring-jpa.customer-growth.local/**]
+
+  notification-service:
+    hosts: [e2e-authguard-notification.customer-growth.local]
+    display_name: *growth-display-name
+    logo: *growth-logo
+    theme: *growth-theme
+    return_uris: [https://e2e-authguard-notification.customer-growth.local/**]
+
+
+authn:
+  canonical:
+    account_linking:
+      strategy: first-login
+      auto_binding_attribute: email
+      authoritative_providers: [standalone, ldap, oidc, saml2, "oauth2:github", "oauth2:google", "oauth2:wechat", "oauth2:wecom", "oauth2:qq", "oauth2:entraid"]
+      allow_link:
+        "oauth2:github":
+        - standalone
+        - wallet
+        standalone:
+        - wallet
+    challenge_ttl: 2m
+    token:
+      issuer: $AUTHN_ISSUER
+      audience: customer-growth-analysis-platform
+      ttl: 5m
+      private_key_base64: ${AG_AUTHN_CANONICAL_TOKEN_PRIVATE_KEY_BASE64}
+
+  resign:
+    enabled: true
+    max_ttl: 60s
+    private_key_base64: ${AG_AUTHN_RESIGN_PRIVATE_KEY_BASE64}
+
+  standalone:
+    password:
+      min_length: 12
+      enabled: true
+      registration:
+        public:
+          enabled: true
+          turnstile:
+            region: global
+            site_key: 1x00000000000000000000AA
+            secret_key: ${AG_AUTHN_REGISTRATION_TURNSTILE_SECRET_KEY}
+            # Cloudflare's official dummy verifier omits action and returns example.com.
+            action: ''
+            request_timeout: 15s
+        invitation:
+          enabled: true
+        challenge_ttl: 1h
+        rate_limit:
+          email_attempts: 5
+          # All fixture users share the runner's client IP; defaults remain 20/hour.
+          ip_attempts: 200
+          window: 1h
+          lock_ttl: 72h
+        smtp:
+          enabled: true
+          host: $SMTP_HOST
+          port: 1025
+          security: starttls
+          sender: Authguard <no-reply@customer-growth.local>
+          auth:
+            username: ${AG_AUTHN_REGISTRATION_SMTP_USERNAME}
+            password: ${AG_AUTHN_REGISTRATION_SMTP_PASSWORD}
+          tls:
+            enabled: true
+            trust_ca_cert_base64: ${AG_AUTHN_REGISTRATION_SMTP_TLS_CA}
+          request_timeout: 10s
+      totp:
+        credential_encryption_key_base64: ${AG_AUTHN_PASSWORD_TOTP_KEY_BASE64}
+        enabled: true
+        digits: 6
+        step_seconds: 30
+        skew: 1
+        challenge_ttl: 1m
+
+    oidc:
+      enabled: true
+      clients:
+        customer-growth:
+          grant_types:
+          - authorization_code
+          token_endpoint_auth_method: none
+          redirect_uris:
+          - ${AUTHN_ISSUER}/auth/oidc/callback
+          scopes:
+          - openid
+          - profile
+          - api
+          browser_session: true
+        browser:
+          grant_types:
+          - client_credentials
+          token_endpoint_auth_method: private_key_jwt
+          principal_id: 01a23497-772c-7dd0-a2a5-12f6db3daf22
+          audience: customer-growth-analysis-platform
+          scopes:
+          - api
+          claims:
+            tenant_id: example-corp
+            env: prod
+            component: customer-growth-worker
+          jwks:
+            keys:
+            - kty: RSA
+              kid: primary
+              alg: RS256
+              "n": yF00cXD13CSBMW46xjiCvq4sDfpJN9oPno1f9CWXngfbuwqfINETlZlu650QyT2xt3nXyrg9_4GWRLuevP48PezjN9kObl5ZWvLwwAIbQVCYxqZ0LjISbLSF6y83_NCAVfMq6ZrNkOifTTDh-rT6nkrnPmFJN5Y7eWETfKwWH9IMnpwj8DXK8F-rDZ7B7sb-j9CS8wgY6E9gh3HJBUuCeTKfG7lR4Zu7TEy9rTeJ39h98kkTx_RkB-8GlcquUoaDs3PKX0L56KQvT5otLljC1X4Q1sITBjvyCjkqr0JVfLnssOnSnYL5qdbRP1IS1WV6PxeTr5ptW7XPpLzvZOi-0w
+              e: AQAB
+    wallet:
+      enabled: true
+      domain: ${AUTHN_HOST}:8082
+      uri: ${AUTHN_ISSUER}
+      statement: Sign in to Customer Growth
+      rpc_timeout: 2s
+      chains:
+        eip155:
+          '31336': {}
+          '31337':
+            rpc: $ANVIL_URL
+          '31338':
+            rpc: $MOCK_IDP_URL/fault/ethereum/31338/timeout
+        solana:
+        - $SOLANA_REFERENCE
+        bip122:
+          000000000019d6689c085ae165831e93:
+            network: bitcoin-mainnet
+    webauthn:
+      enabled: true
+      rp_id: ${AUTHN_BROWSER_HOST}
+      rp_origin: ${AUTHN_ISSUER}
+      rp_name: AuthGuard Customer Growth E2E
+      challenge_ttl: 2m
+  federation:
+    ldap:
+      enabled: true
+      tls:
+        enabled: true
+        trust_ca_cert_base64: ${AG_AUTHN_LDAP_TLS_CA}
+      url: $LDAP_URL
+      base_dn: ${LDAP_BASE_DN}
+      bind_dn: ${LDAP_BIND_DN}
+      bind_password: ${AG_AUTHN_LDAP_BIND_PASSWORD}
+      user_filter: (&(objectClass=posixAccount)(uid={login}))
+      subject_attribute: entryUUID
+      display_name_attribute: displayName
+      attribute_mapping:
+        email: mail
+      allow_insecure: false
+    oidc:
+      tls:
+        enabled: true
+        trust_ca_cert_base64: ${AG_AUTHN_OIDC_TLS_CA}
+      metadata_url: "$KEYCLOAK_URL/realms/example-corp/.well-known/openid-configuration"
+      client_id: e2e-authguard-federation
+      client_secret: ${AG_AUTHN_OIDC_CLIENT_SECRET}
+      callback_url: ${AUTHN_ISSUER}/auth/federation/oidc/oidc/callback
+      scopes:
+      - openid
+      - profile
+      - email
+      userinfo: true
+      token_introspection:
+        enabled: true
+        endpoint: $KEYCLOAK_URL/realms/example-corp/protocol/openid-connect/token/introspect
+        accepted_audiences:
+        - customer-growth-analysis-platform
+      identity:
+        subject: $.sub
+        username: $.preferred_username
+        email: $.email
+        trusted_claims:
+          tenant_id: $.tenant_id
+          authguard_group_ids: $.authguard_group_ids
+      enabled: true
+    saml2:
+      tls:
+        enabled: true
+        trust_ca_cert_base64: ${AG_AUTHN_SAML2_TLS_CA}
+      entity_id: urn:authguard:customer-growth:saml
+      metadata_url: ${KEYCLOAK_URL}/realms/example-corp/protocol/saml/descriptor
+      callback_url: ${AUTHN_ISSUER}/auth/federation/saml2/saml2/callback
+      signing:
+        private_key_base64: ${AG_AUTHN_SAML2_PRIVATE_KEY_BASE64}
+        certificate_base64: ${AG_AUTHN_SAML2_CERTIFICATE_BASE64}
+      allow_insecure_http: false
+      enabled: true
+      attribute_mapping:
+        email: email
+    oauth2:
+      enabled: true
+      providers:
+        github:
+          tls:
+            enabled: true
+            trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_GITHUB_TLS_CA}
+          client_id: e2e-authguard-github-client
+          client_secret: ${AG_AUTHN_OAUTH2_GITHUB_SECRET}
+          callback_url: ${AUTHN_ISSUER}/auth/federation/oauth2/github/callback
+          authorization:
+            endpoint: $MOCK_IDP_URL/github/login/oauth/authorize
+            scopes:
+            - read:user
+            - user:email
+          token:
+            endpoint: $MOCK_IDP_URL/github/login/oauth/access_token
+            method: POST
+            headers:
+              accept: application/json
+          identity:
+            endpoint: $MOCK_IDP_URL/github/user
+            subject: $.id
+            username: $.login
+            email: $.email
+        google:
+          tls:
+            enabled: true
+            trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_GOOGLE_TLS_CA}
+          client_id: e2e-authguard-google-client
+          client_secret: ${AG_AUTHN_OAUTH2_GOOGLE_SECRET}
+          callback_url: ${AUTHN_ISSUER}/auth/federation/oauth2/google/callback
+          authorization:
+            endpoint: $MOCK_IDP_URL/google/o/oauth2/v2/auth
+            scopes:
+            - profile
+            - email
+          token:
+            endpoint: $MOCK_IDP_URL/google/token
+            method: POST
+          identity:
+            endpoint: $MOCK_IDP_URL/google/oauth2/v3/userinfo
+            subject: $.sub
+            username: $.name
+            email: $.email
+        wechat:
+          tls:
+            enabled: true
+            trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_WECHAT_TLS_CA}
+          client_id: e2e-authguard-wechat-app
+          client_secret: ${AG_AUTHN_OAUTH2_WECHAT_SECRET}
+          callback_url: ${AUTHN_ISSUER}/auth/federation/oauth2/wechat/callback
+          authorization:
+            endpoint: $MOCK_IDP_URL/wechat/connect/qrconnect
+            scopes:
+            - snsapi_login
+          token:
+            endpoint: $MOCK_IDP_URL/wechat/sns/oauth2/access_token
+            method: GET
+            client_credentials: query
+            query:
+              appid: '{{client_id}}'
+              secret: '{{client_secret}}'
+              code: '{{code}}'
+              grant_type: authorization_code
+          identity:
+            subject: $.unionid
+            fallback_subject: $.openid
+        wecom:
+          tls:
+            enabled: true
+            trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_WECOM_TLS_CA}
+          client_id: e2e-authguard-wecom-corp
+          client_secret: ${AG_AUTHN_OAUTH2_WECOM_SECRET}
+          callback_url: ${AUTHN_ISSUER}/auth/federation/oauth2/wecom/callback
+          authorization:
+            endpoint: $MOCK_IDP_URL/wecom/connect/oauth2/authorize
+            scopes:
+            - snsapi_base
+            query:
+              agentid: '100001'
+          token:
+            endpoint: $MOCK_IDP_URL/wecom/cgi-bin/gettoken
+            method: GET
+            client_credentials: query
+          identity:
+            endpoint: $MOCK_IDP_URL/wecom/cgi-bin/auth/getuserinfo
+            subject: $.userid
+            fallback_subject: $.openid
+        qq:
+          tls:
+            enabled: true
+            trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_QQ_TLS_CA}
+          client_id: e2e-authguard-qq-app
+          client_secret: ${AG_AUTHN_OAUTH2_QQ_SECRET}
+          callback_url: ${AUTHN_ISSUER}/auth/federation/oauth2/qq/callback
+          authorization:
+            endpoint: $MOCK_IDP_URL/qq/oauth2.0/authorize
+            scopes:
+            - get_user_info
+            - get_vip_info
+          token:
+            endpoint: $MOCK_IDP_URL/qq/oauth2.0/token
+            method: GET
+            client_credentials: query
+            query:
+              grant_type: authorization_code
+              client_id: '{{client_id}}'
+              client_secret: '{{client_secret}}'
+              code: '{{code}}'
+              redirect_uri: '{{redirect_uri}}'
+              fmt: json
+          identity:
+            endpoint: $MOCK_IDP_URL/qq/oauth2.0/me?fmt=json
+            subject: $.openid
+        entraid:
+          client_id: e2e-authguard-entraid-client
+          client_secret: ${AG_AUTHN_OAUTH2_ENTRAID_SECRET}
+          callback_url: https://${AUTHN_BROWSER_HOST}:8082/auth/federation/oauth2/entraid/callback
+          authorization:
+            endpoint: ${MOCK_IDP_URL}/entraid/11111111-2222-3333-4444-555555555555/oauth2/v2.0/authorize
+            scopes:
+            - https://graph.microsoft.com/User.Read
+          token:
+            endpoint: ${MOCK_IDP_URL}/entraid/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token
+            method: POST
+            headers:
+              Accept: application/json
+          identity:
+            endpoint: ${MOCK_IDP_URL}/entraid/graph/v1.0/me
+            subject: $.id
+            username: $.userPrincipalName
+            email: $.mail
+          tls:
+            enabled: true
+            trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_ENTRAID_TLS_CA}
+
+
+server:
+  authn:
+    service_name: authguard-authn
+    api_http_bind: 0.0.0.0:8082
+  authz:
+    service_name: authguard-authz
+    api_http_bind: 0.0.0.0:9090
+    ext_auth_grpc_bind: 0.0.0.0:8080
+    scope_grpc_bind: 0.0.0.0:8081
+    api_key: ${AG_AUTHZ_API_KEY}
+  shutdown_timeout: 15s
+  request:
+    max_message_bytes: 1048576
+    timeout: 30s
+  response:
+    max_message_bytes: 1048576
+  performance:
+    worker_threads: 2
+    max_in_flight_requests: 4096
+
+mgmt:
+  enabled: true
+  host: 0.0.0.0
+  port: ${MGMT_PORT}
+  context_path: /
+  health:
+    liveness_path: /healthz
+    readiness_path: /readyz
+  metrics:
+    enabled: true
+    path: ${METRICS_PATH}
+  otel:
+    enabled: true
+    endpoint: $JAEGER_URL
+    protocol: grpc
+    timeout: 30s
+    sample_rate: 1.0
+logging:
+  mode: JSON
+  level: info,tower_http=info
+authz:
+  principal_discovery:
+    ldap:
+      enabled: true
+
+      url: $LDAP_URL
+      base_dn: ${LDAP_BASE_DN}
+      auth:
+        bind_dn: ${LDAP_BIND_DN}
+        bind_password: ${AG_AUTHZ_LDAP_BIND_PASSWORD}
+      user:
+        search_base: OU=People
+        object_filter: (objectClass=posixAccount)
+        id_attribute: entryUUID
+        name_attribute: uid
+        display_name_attribute: displayName
+        email_attribute: mail
+        search_attributes:
+        - uid
+        - cn
+        - displayName
+        - mail
+        - uidNumber
+      group:
+        search_base: OU=Groups
+        object_filter: (objectClass=posixGroup)
+        id_attribute: entryUUID
+        name_attribute: cn
+        display_name_attribute: cn
+        search_attributes:
+        - cn
+        - ou
+        - gidNumber
+      connect_timeout: 3s
+      request_timeout: 10s
+      max_page_size: 100
+      allow_insecure: false
+      tls:
+        enabled: true
+        trust_ca_cert_base64: ${AG_AUTHZ_LDAP_TLS_CA}
+
+    scim:
+      enabled: true
+      endpoint: $KEYCLOAK_URL/realms/example-corp/scim/v2
+      auth:
+        type: private_key_jwt
+        api_key: ""
+        private_key_jwt:
+          token_endpoint: $KEYCLOAK_URL/realms/example-corp/protocol/openid-connect/token
+          client_id: e2e-authguard-principal-discovery
+          key_id: discovery
+          private_key_base64: ${AG_AUTHZ_DISCOVERY_KEYCLOAK_PRIVATE_KEY_BASE64}
+          scope: ""
+          max_cache_ttl: 10m
+      response_max_bytes: 1m
+      tls:
+        enabled: true
+        trust_ca_cert_base64: ${AG_AUTHZ_SCIM_TLS_CA}
+
+    keycloak:
+      enabled: true
+
+      base_url: $KEYCLOAK_URL
+      realm: example-corp
+      auth:
+        type: private_key_jwt
+        api_key: ''
+        private_key_jwt:
+          token_endpoint: $KEYCLOAK_URL/realms/example-corp/protocol/openid-connect/token
+          client_id: e2e-authguard-principal-discovery
+          key_id: discovery
+          private_key_base64: ${AG_AUTHZ_DISCOVERY_KEYCLOAK_PRIVATE_KEY_BASE64}
+
+          scope: ''
+      connect_timeout: 3s
+      request_timeout: 10s
+      max_page_size: 100
+      allow_insecure_http: false
+      response_max_bytes: 1m
+      tls:
+        enabled: true
+        trust_ca_cert_base64: ${AG_AUTHZ_KEYCLOAK_TLS_CA}
+
+    custom:
+      enabled: true
+      endpoint: ${MOCK_IDP_URL}
+      tls:
+        enabled: true
+        trust_ca_cert_base64: ${AG_AUTHZ_CUSTOM_TLS_CA}
+      auth:
+        type: api_key
+        api_key: ${AG_AUTHZ_CUSTOM_API_KEY}
+        private_key_jwt:
+          token_endpoint: ''
+          client_id: ${AG_AUTHZ_DISCOVERY_CUSTOM_CLIENT_ID}
+          key_id: ${AG_AUTHZ_DISCOVERY_CUSTOM_KEY_ID}
+          private_key_base64: ${AG_AUTHZ_DISCOVERY_CUSTOM_PRIVATE_KEY_BASE64}
+          scope: ''
+          max_cache_ttl: 10m
+      request_params:
+        path: directory/v1/{{kind}}/search
+        text_param: search
+        offset_param: offset
+        limit_param: limit
+        external_id_param: id
+      response_extractor:
+        array_path: /data/items
+        id_attr: id
+        display_name_attr: displayName
+        username_attr: username
+        email_attr: email
+        enabled_attr: active
+        kind_attr: kind
+      connect_timeout: 3s
+      request_timeout: 5s
+      response_max_bytes: 1m
+      max_page_size: 100
+      allow_insecure_http: false
+  identity:
+    token_header: authorization
+    principal_id_claim: principal_id
+    principal_kind_claim: principal_kind
+    groups_claim: authguard_group_ids
+  scope_delivery:
+    direct_urn_limit: 1
+    max_direct_header_bytes: 8192
+    direct_context_hmac_key: ${AG_AUTHZ_SCOPE_HMAC_KEY}
+    context_ttl: 30s
+    scope_token_ttl: 30s
+storage:
+  provider: Postgres
+  bootstrap_policy: null
+  sqlite:
+    url: sqlite:///tmp/authguard.db
+    max_connections: 1
+    connect_timeout: 5s
+  postgres:
+    url: $IAM_POSTGRES_URL
+    username: e2e_authguard_service
+    password: ''
+    max_connections: 20
+    min_connections: 0
+    connect_timeout: 5s
+    idle_timeout: 10m
+    validate_on_acquire: true
+cache:
+  provider: Redis
+  memory:
+    initial_capacity: 32
+    max_capacity: 65535
+    ttl: 1h
+    eviction_policy: LRU
+  redis:
+    nodes:
+    - $REDIS_NODE
+    username: default
+    password: ''
+    key_prefix: authguard
+    connection_timeout: 3s
+    response_timeout: 6s
+    retries: 8
+    max_retry_wait: 65s
+    min_retry_wait: 1280ms
+    read_from_replica: false

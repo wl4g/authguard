@@ -17,15 +17,15 @@ spec:
       port: 4317
       targetPort: otlp-grpc
     - name: otlp-http
-      appProtocol: http
+      appProtocol: https
       port: 4318
       targetPort: otlp-http
     - name: query-http
-      appProtocol: http
+      appProtocol: https
       port: 16686
       targetPort: query-http
     - name: admin-http
-      appProtocol: http
+      appProtocol: https
       port: 14269
       targetPort: admin-http
 {{- end }}

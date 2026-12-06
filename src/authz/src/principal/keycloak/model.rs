@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::time::Instant;
 
 use reqwest::Url;
 use serde::Deserialize;
@@ -13,6 +12,7 @@ pub(super) struct KeycloakUser {
     pub(super) first_name: Option<String>,
     pub(super) last_name: Option<String>,
     pub(super) email: Option<String>,
+    pub(super) email_verified: Option<bool>,
     pub(super) enabled: Option<bool>,
     pub(super) service_account_client_id: Option<String>,
     #[serde(default)]
@@ -34,17 +34,4 @@ pub(super) struct KeycloakEndpoints {
     pub(super) users: Url,
     pub(super) groups: Url,
     pub(super) token: Url,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct TokenResponse {
-    pub(super) access_token: String,
-    pub(super) expires_in: u64,
-    pub(super) token_type: String,
-}
-
-#[derive(Debug)]
-pub(super) struct CachedBearerToken {
-    pub(super) value: String,
-    pub(super) refresh_at: Instant,
 }

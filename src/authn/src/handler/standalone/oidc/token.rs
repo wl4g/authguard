@@ -87,13 +87,15 @@ impl OidcStandaloneHandler {
             }
         };
         let remaining = session.expires_at.saturating_sub(now);
-        let ttl =
-            client.token_ttl.min(server.oidc.config.token.ttl).min(Duration::from_secs(remaining));
+        let ttl = client
+            .token_ttl
+            .min(server.oidc.config.canonical.token.ttl)
+            .min(Duration::from_secs(remaining));
         if ttl.as_secs() == 0 {
             return Err(OidcError::grant());
         }
         let audience = if client.audience.is_empty() {
-            &server.oidc.config.token.audience
+            &server.oidc.config.canonical.token.audience
         } else {
             &client.audience
         };

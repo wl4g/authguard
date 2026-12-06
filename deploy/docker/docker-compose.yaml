@@ -5,7 +5,7 @@ services:
     healthcheck:
       test:
       - CMD-SHELL
-      - redis-cli --no-auth-warning -a "$$REDIS_PASSWORD" cluster info | grep -q cluster_state:ok
+      - redis-cli --tls --cacert /etc/redis/tls/ca.crt -h redis --no-auth-warning -a "$$REDIS_PASSWORD" cluster info | grep -q cluster_state:ok
       interval: 5s
       timeout: 3s
       retries: 30
@@ -15,23 +15,29 @@ services:
     - /bin/sh
     - /etc/authguard/redis-entrypoint.sh
     environment:
+      REDIS_TLS_CA_FILE: /etc/redis/tls/ca.crt
+      REDIS_TLS_CERT_FILE: /etc/redis/tls/tls.crt
+      REDIS_TLS_KEY_FILE: /etc/redis/tls/tls.key
       REDIS_PASSWORD: ${AUTHGUARD__CACHE__REDIS__PASSWORD:?set AUTHGUARD__CACHE__REDIS__PASSWORD
         in .env}
     volumes:
     - ./config/redis-entrypoint.sh:/etc/authguard/redis-entrypoint.sh:ro
+    - ${AUTHGUARD_TLS_DIR:?set AUTHGUARD_TLS_DIR}/redis:/etc/redis/tls:ro
   authn:
     image: ${AUTHGUARD_IMAGE:-ghcr.io/wl4g/authguard:0.1.0}
     command:
     - --config
     - /etc/authguard/authguard.yaml
     - authn
-    env_file:
-    - ${AUTHGUARD_ENV_FILE:-.env}
+    entrypoint: [/bin/sh, /etc/authguard-entrypoint.sh]
     environment:
-      AUTHGUARD__SERVER__SERVICE_NAME: authguard-authn
+      SSL_CERT_FILE: /tmp/authguard-ca.crt
+      AG_RUNTIME_CONFIG_ENV_FILE: /run/secret/authguard/authn.env
       AUTHGUARD__MGMT__OTEL__ENABLED: ${AUTHGUARD_OTEL_ENABLED:-true}
-      AUTHGUARD__MGMT__OTEL__ENDPOINT: ${AUTHGUARD_OTEL_ENDPOINT:-http://jaeger:4317}
+      AUTHGUARD__MGMT__OTEL__ENDPOINT: ${AUTHGUARD_OTEL_ENDPOINT:-https://jaeger:4317}
     volumes:
+    - ${AUTHGUARD_AUTHN_ENV_FILE:-./authn.env}:/run/secret/authguard/authn.env:ro
+    - ./config/authguard-entrypoint.sh:/etc/authguard-entrypoint.sh:ro
     - ${AUTHGUARD_CONFIG_FILE:-./config/authguard.yaml}:/etc/authguard/authguard.yaml:ro
     depends_on:
       redis:
@@ -49,13 +55,15 @@ services:
     - --config
     - /etc/authguard/authguard.yaml
     - authz
-    env_file:
-    - ${AUTHGUARD_ENV_FILE:-.env}
+    entrypoint: [/bin/sh, /etc/authguard-entrypoint.sh]
     environment:
-      AUTHGUARD__SERVER__SERVICE_NAME: authguard-authz
+      SSL_CERT_FILE: /tmp/authguard-ca.crt
+      AG_RUNTIME_CONFIG_ENV_FILE: /run/secret/authguard/authz.env
       AUTHGUARD__MGMT__OTEL__ENABLED: ${AUTHGUARD_OTEL_ENABLED:-true}
-      AUTHGUARD__MGMT__OTEL__ENDPOINT: ${AUTHGUARD_OTEL_ENDPOINT:-http://jaeger:4317}
+      AUTHGUARD__MGMT__OTEL__ENDPOINT: ${AUTHGUARD_OTEL_ENDPOINT:-https://jaeger:4317}
     volumes:
+    - ${AUTHGUARD_AUTHZ_ENV_FILE:-./authz.env}:/run/secret/authguard/authz.env:ro
+    - ./config/authguard-entrypoint.sh:/etc/authguard-entrypoint.sh:ro
     - ${AUTHGUARD_CONFIG_FILE:-./config/authguard.yaml}:/etc/authguard/authguard.yaml:ro
     depends_on:
       redis:
@@ -78,6 +86,8 @@ services:
         condition: service_started
     expose:
     - '8080'
+    volumes:
+    - ${AUTHGUARD_TLS_DIR:?set AUTHGUARD_TLS_DIR}/web:/etc/authguard/tls:ro
   envoy:
     image: ${AUTHGUARD_ENVOY_IMAGE:-registry.cn-shenzhen.aliyuncs.com/wl4g/envoyproxy_envoy:distroless-v1.36.4}
     command:
@@ -87,7 +97,9 @@ services:
     - info
     ports:
     - ${AUTHGUARD_GATEWAY_BIND:-127.0.0.1:8080}:${AUTHGUARD_GATEWAY_PORT:-8080}
+    - ${AUTHGUARD_GATEWAY_HTTP_BIND:-127.0.0.1:8081}:${AUTHGUARD_GATEWAY_HTTP_PORT:-8081}
     volumes:
+    - ${AUTHGUARD_TLS_DIR:?set AUTHGUARD_TLS_DIR}/gateway:/etc/envoy/tls:ro
     - ${AUTHGUARD_ENVOY_CONFIG_FILE:-./config/envoy.yaml}:/etc/envoy/source/envoy.yaml:ro
     depends_on:
       authn:
@@ -105,7 +117,14 @@ services:
       POSTGRESQL_PASSWORD: ${AUTHGUARD__STORAGE__POSTGRES__PASSWORD:?set AUTHGUARD__STORAGE__POSTGRES__PASSWORD
         in .env}
       POSTGRESQL_DATABASE: ${AUTHGUARD_POSTGRES_DATABASE:-authguard}
+      POSTGRESQL_ENABLE_TLS: 'yes'
+      POSTGRESQL_TLS_CERT_FILE: /etc/postgresql/tls/tls.crt
+    entrypoint: [/bin/bash, /etc/postgresql/postgres-tls-entrypoint.sh]
+    command: [-c, hba_file=/etc/postgresql/pg_hba.conf]
     volumes:
+    - ${AUTHGUARD_TLS_DIR:?set AUTHGUARD_TLS_DIR}/postgresql:/etc/postgresql/tls:ro
+    - ./config/postgres-tls-entrypoint.sh:/etc/postgresql/postgres-tls-entrypoint.sh:ro
+    - ./config/postgres-hba.conf:/etc/postgresql/pg_hba.conf:ro
     - postgres-data:/bitnami/postgresql
     healthcheck:
       test:
@@ -120,6 +139,30 @@ services:
     image: ${AUTHGUARD_JAEGER_IMAGE:-registry.cn-shenzhen.aliyuncs.com/wl4g/jaegertracing_all-in-one:1.76.0}
     profiles:
     - jaeger
+    command:
+    - --admin.http.tls.enabled=true
+    - --admin.http.tls.cert=/etc/jaeger/tls/tls.crt
+    - --admin.http.tls.key=/etc/jaeger/tls/tls.key
+    - --query.http.tls.enabled=true
+    - --query.http.tls.cert=/etc/jaeger/tls/tls.crt
+    - --query.http.tls.key=/etc/jaeger/tls/tls.key
+    - --query.grpc.tls.enabled=true
+    - --query.grpc.tls.cert=/etc/jaeger/tls/tls.crt
+    - --query.grpc.tls.key=/etc/jaeger/tls/tls.key
+    - --collector.grpc.tls.enabled=true
+    - --collector.grpc.tls.cert=/etc/jaeger/tls/tls.crt
+    - --collector.grpc.tls.key=/etc/jaeger/tls/tls.key
+    - --collector.http.tls.enabled=true
+    - --collector.http.tls.cert=/etc/jaeger/tls/tls.crt
+    - --collector.http.tls.key=/etc/jaeger/tls/tls.key
+    - --collector.otlp.grpc.tls.enabled=true
+    - --collector.otlp.grpc.tls.cert=/etc/jaeger/tls/tls.crt
+    - --collector.otlp.grpc.tls.key=/etc/jaeger/tls/tls.key
+    - --collector.otlp.http.tls.enabled=true
+    - --collector.otlp.http.tls.cert=/etc/jaeger/tls/tls.crt
+    - --collector.otlp.http.tls.key=/etc/jaeger/tls/tls.key
+    volumes:
+    - ${AUTHGUARD_TLS_DIR:?set AUTHGUARD_TLS_DIR}/jaeger:/etc/jaeger/tls:ro
     environment:
       COLLECTOR_OTLP_ENABLED: 'true'
       SPAN_STORAGE_TYPE: memory

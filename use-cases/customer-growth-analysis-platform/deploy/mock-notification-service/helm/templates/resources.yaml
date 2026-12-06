@@ -1,4 +1,6 @@
 {{- if .Values.support.enabled }}
+{{ include "customer-growth-e2e.certificate" (dict "root" . "name" "notification") }}
+---
 apiVersion: v1
 kind: Service
 metadata:
@@ -6,7 +8,16 @@ metadata:
 spec:
   selector: { app.kubernetes.io/instance: {{ .Release.Name | quote }}, app.kubernetes.io/component: notification }
   ports:
-    - { name: http, port: 8080, targetPort: http }
+    - { name: http, port: 8080, targetPort: http, appProtocol: https }
+---
+apiVersion: gateway.networking.k8s.io/v1alpha3
+kind: BackendTLSPolicy
+metadata: { name: notification }
+spec:
+  targetRefs: [{ group: "", kind: Service, name: notification }]
+  validation:
+    hostname: {{ printf "notification.%s.svc" .Release.Namespace | quote }}
+    caCertificateRefs: [{ group: "", kind: Secret, name: notification-tls }]
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -21,17 +32,23 @@ spec:
       labels: { app.kubernetes.io/instance: {{ .Release.Name | quote }}, app.kubernetes.io/component: notification }
     spec:
       automountServiceAccountToken: false
+      volumes: [{ name: tls, secret: { secretName: notification-tls } }]
       containers:
         - name: notification
           image: {{ .Values.notification.image | quote }}
           imagePullPolicy: {{ .Values.notification.pullPolicy }}
+          volumeMounts: [{ name: tls, mountPath: /etc/authguard/tls, readOnly: true }]
           ports: [{ name: http, containerPort: 8080 }]
           env:
+            - { name: TLS_CERTIFICATE_FILE, value: /etc/authguard/tls/tls.crt }
+            - { name: TLS_PRIVATE_KEY_FILE, value: /etc/authguard/tls/tls.key }
+            - name: AUTHGUARD__SDK__AUTHZ__TOKEN_PUBLIC_KEY_BASE64
+              valueFrom: { configMapKeyRef: { name: keycloak-resign-public-key, key: resign-jwt-public-key-base64 } }
             - name: AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY
               valueFrom: { secretKeyRef: { name: {{ include "customer-growth-e2e.accessContextSecretName" . }}, key: {{ .Values.authguard.accessContext.key }} } }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, runAsNonRoot: true, runAsUser: 65532, capabilities: { drop: [ALL] } }
-          startupProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 2, failureThreshold: 60 }
-          readinessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 5 }
+          startupProbe: { httpGet: { path: /healthz, port: http, scheme: HTTPS }, periodSeconds: 2, failureThreshold: 60 }
+          readinessProbe: { httpGet: { path: /healthz, port: http, scheme: HTTPS }, periodSeconds: 5 }
           resources:
             {{- toYaml .Values.notification.resources | nindent 12 }}
 ---
@@ -41,7 +58,7 @@ metadata:
   name: notification
   labels: { authguard.io/protected: "true" }
 spec:
-  parentRefs: [{ name: {{ .Values.gateway.name | quote }} }]
+  parentRefs: [{ name: {{ .Values.gateway.name | quote }}, sectionName: https }]
   hostnames: [{{ .Values.notification.host | quote }}]
   rules:
     - matches: [{ path: { type: PathPrefix, value: /notifications/ } }]

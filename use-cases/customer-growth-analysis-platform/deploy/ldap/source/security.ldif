@@ -1,0 +1,7 @@
+dn: cn=config
+changetype: modify
+replace: olcLocalSSF
+olcLocalSSF: 256
+-
+replace: olcSecurity
+olcSecurity: ssf=128

@@ -3,6 +3,7 @@
 from __future__ import annotations
 from util.images import E2EImagesDefinitions
 import os
+from functools import cache
 from pathlib import Path
 
 
@@ -22,11 +23,11 @@ class E2EOtherDefinitions:
     USE_CASE_DIR = E2E_DIR
     PROJECT_ROOT = USE_CASE_DIR.parents[1]
     DEPLOY_DIR = E2E_DIR / "deploy"
-    AUTHGUARD_DOCKERFILE = DEPLOY_DIR / "mock-gateway-service" / "Dockerfile"
+    AUTHGUARD_DOCKERFILE = DEPLOY_DIR / "mock-biz-gateway-service" / "Dockerfile"
     AUTHGUARD_WEB_DOCKERFILE = (
-        DEPLOY_DIR / "mock-gateway-service" / "web" / "Dockerfile"
+        DEPLOY_DIR / "mock-biz-gateway-service" / "web" / "Dockerfile"
     )
-    AUTHGUARD_CONFIG_DIR = DEPLOY_DIR / "mock-gateway-service" / "config"
+    AUTHGUARD_CONFIG_DIR = DEPLOY_DIR / "mock-biz-gateway-service" / "config"
     AUTHGUARD_INIT_SQL_PATH = AUTHGUARD_CONFIG_DIR / "init.sql"
     SCENARIOS_PATH = E2E_DIR / "verifier" / "scenarios.json"
     AUTHGUARD_JWT_KEYS_DIR = AUTHGUARD_CONFIG_DIR / "jwt-keys"
@@ -54,6 +55,14 @@ class E2EOtherDefinitions:
             "Infrastructure: deployment and middleware initialization",
             "verifier.infra.s00_infrastructure",
         ),
+        "06": (
+            "Certificate and secret ownership, private/public issuers (render fixtures)",
+            "verifier.infra.s06_certificate_contracts",
+        ),
+        "05": (
+            "Transport: verified TLS and fail-closed upstream trust",
+            "verifier.infra.s05_transport_tls",
+        ),
         "30": (
             "AuthZ: federation and administrator pre-authorization",
             "verifier.authz.s30_principal_preauthorization",
@@ -79,40 +88,52 @@ class E2EOtherDefinitions:
             "verifier.authn.federation.s14_oauth2_qq_login",
         ),
         "15": (
-            "AuthN: OIDC federation login and business access",
-            "verifier.authn.federation.s15_oidc_login",
+            "AuthN: tenant-pinned Entra v2 and Graph profile (local IdP)",
+            "verifier.authn.federation.s15_oauth2_entraid_login",
         ),
         "16": (
-            "AuthN: SAML federation login and business access",
-            "verifier.authn.federation.s16_saml_login",
+            "AuthN: OIDC federation login and business access",
+            "verifier.authn.federation.s16_oidc_login",
         ),
         "17": (
-            "AuthN: LDAP password/TOTP login and business access",
-            "verifier.authn.federation.s17_ldap_login",
+            "AuthN: SAML federation login and business access",
+            "verifier.authn.federation.s17_saml2_login",
         ),
         "18": (
-            "AuthN: password/TOTP login and business access",
-            "verifier.authn.standalone.s18_password_login",
+            "AuthN: LDAP password/TOTP login and business access",
+            "verifier.authn.federation.s18_ldap_login",
         ),
         "19": (
-            "AuthN: WebAuthn login and business access",
-            "verifier.authn.standalone.s19_webauthn_login",
+            "AuthN: password/TOTP login and business access",
+            "verifier.authn.standalone.s19_password_login",
         ),
         "20": (
-            "AuthN: Bitcoin BIP-322 login and business access",
-            "verifier.authn.standalone.s20_wallet_bitcoin_login",
+            "AuthN: WebAuthn login and business access",
+            "verifier.authn.standalone.s20_webauthn_login",
         ),
         "21": (
-            "AuthN: CAIP/Solana login and business access",
-            "verifier.authn.standalone.s21_wallet_caip_login",
+            "AuthN: Bitcoin BIP-322 login and business access",
+            "verifier.authn.standalone.s21_wallet_bitcoin_login",
         ),
         "22": (
-            "AuthN: EVM EOA/contract login and business access",
-            "verifier.authn.standalone.s22_wallet_evm_login",
+            "AuthN: CAIP/Solana login and business access",
+            "verifier.authn.standalone.s22_wallet_caip_login",
         ),
         "23": (
+            "AuthN: EVM EOA/contract login and business access",
+            "verifier.authn.standalone.s23_wallet_evm_login",
+        ),
+        "24": (
             "Workload SA authentication and analysis-to-notification authorization",
-            "verifier.authn.standalone.s23_workload_sa_login",
+            "verifier.authn.standalone.s24_workload_sa_login",
+        ),
+        "25": (
+            "Public registration (official Cloudflare test keys), TLS SMTP, invitations and MFA",
+            "verifier.authn.standalone.s25_account_registration",
+        ),
+        "32": (
+            "Stable directory identities and explicit canonical Principal crosswalks",
+            "verifier.authz.s32_identity_bindings",
         ),
         "31": (
             "AuthZ: gateway and all five business CRUD stacks",
@@ -141,8 +162,11 @@ class E2EOtherDefinitions:
         "03",
         "42",
         "04",
+        "06",
         "00",
+        "05",
         "30",
+        "32",
         "10",
         "11",
         "12",
@@ -157,16 +181,20 @@ class E2EOtherDefinitions:
         "21",
         "22",
         "23",
+        "24",
         "31",
         "40",
         "41",
         "50",
         "51",
         "52",
+        # Registration faults roll both services and reset process-local metrics.
+        "25",
     )
     COMPONENTS = {
+        "mailpit": "mailpit",
         "notification": "mock-notification-service",
-        "authguard": "mock-gateway-service",
+        "authguard": "mock-biz-gateway-service",
         "keycloak": "keycloak",
         "ldap": "ldap",
         "mock-idp": "mock-external-idp-service",
@@ -175,6 +203,7 @@ class E2EOtherDefinitions:
         **WORKLOAD_DIRECTORIES,
     }
     SUPPORT_COMPONENTS = (
+        "mailpit",
         "keycloak",
         "ldap",
         "mock-idp",
@@ -183,6 +212,7 @@ class E2EOtherDefinitions:
     )
 
     CHART_ALIASES = {
+        "mailpit": "mock-mailpit",
         "notification": "mock-notification-service",
         "keycloak": "mock-keycloak",
         "ldap": "mock-ldap",
@@ -207,6 +237,7 @@ class E2EOtherDefinitions:
                 **{
                     key: values[key]
                     for key in (
+                        "global",
                         "support",
                         "authguard",
                         "postgresql",
@@ -224,6 +255,7 @@ class E2EOtherDefinitions:
                 },
             }
         keys = {
+            "mailpit": ("support", "mailpit"),
             "notification": ("support", "notification", "authguard", "gateway"),
             "authguard": (
                 "support",
@@ -239,17 +271,22 @@ class E2EOtherDefinitions:
             "anvil": ("support", "anvil"),
             "solana": ("support", "solana"),
         }[component]
-        selected = {key: values[key] for key in keys if key in values}
+        selected = {key: values[key] for key in ("global", *keys) if key in values}
         if component == "authguard" and values.get("support", {}).get("enabled", False):
             selected["keycloak"] = {
                 key: values["keycloak"][key]
                 for key in (
+                    "authnClientSecret",
                     "realmSigningPrivateKey",
                     "realmSigningCertificate",
                     "resignJwtPrivateKey",
+                    "discoveryJwtPrivateKeyBase64",
+                    "discoveryJwtJwks",
                 )
             }
             selected["ldap"] = {"bindPassword": values["ldap"]["bindPassword"]}
+            selected["mockIdp"] = {"directoryApiKey": values["mockIdp"]["directoryApiKey"]}
+            selected["mailpit"] = values["mailpit"]
             selected["databaseBootstrap"] = values["postgresql"]
             selected["workloads"] = values["workloads"]
             for child, alias in E2EOtherDefinitions.CHART_ALIASES.items():
@@ -288,12 +325,50 @@ class E2EOtherDefinitions:
                 for name, file in keys.items()
             }
         )
+        from cryptography.hazmat.primitives import serialization
+        import base64
+        import json
+
+        private = (cls.PROJECT_ROOT / "src/sdk/testdata/workload-key.pem").read_bytes()
+        public = (
+            serialization.load_pem_private_key(private, None)
+            .public_key()
+            .public_numbers()
+        )
+        encode = (
+            lambda number: base64.urlsafe_b64encode(
+                number.to_bytes((number.bit_length() + 7) // 8, "big")
+            )
+            .decode()
+            .rstrip("=")
+        )
+        values["keycloak"]["discoveryJwtPrivateKeyBase64"] = base64.b64encode(
+            private
+        ).decode()
+        values["keycloak"]["discoveryJwtJwks"] = json.dumps(
+            {
+                "keys": [
+                    {
+                        "kty": "RSA",
+                        "alg": "RS256",
+                        "use": "sig",
+                        "kid": "discovery",
+                        "n": encode(public.n),
+                        "e": encode(public.e),
+                    }
+                ]
+            }
+        )
+
         values["postgresql"][
             "initSQL"
         ] = E2EOtherDefinitions.AUTHGUARD_INIT_SQL_PATH.read_text()
-        values["ldap"]["config"] = (
-            E2EOtherDefinitions.DEPLOY_DIR / "ldap/source/config.cfg"
-        ).read_text()
+        from util.ldap import E2ELdap
+        ldap = values["ldap"]
+        ldap["bindPasswordHash"] = E2ELdap.password_hash(ldap["bindPassword"])
+        ldap["userPasswordHash"] = E2ELdap.password_hash(ldap["userPassword"])
+        for asset in ("tree", "entries", "security"):
+            ldap[asset] = (cls.DEPLOY_DIR / "ldap/source" / (asset + ".ldif")).read_text()
         values["config"] = (
             E2EOtherDefinitions.AUTHGUARD_CONFIG_DIR / "envoy.yaml"
         ).read_text()
@@ -318,6 +393,8 @@ class E2EOtherDefinitions:
             values = values.setdefault(key, {})
         values[keys[-1]] = value
 
+    WORKLOAD_APPLICATION_IDS = {'go-sqlx': 'growth-job-service-golang', 'rust-sqlx': 'growth-job-service-rust', 'python-sqlalchemy': 'growth-job-service-python', 'spring-jdbc': 'growth-job-service-java-jdbc', 'spring-jpa': 'growth-job-service-java-jpa'}
+
     AUTHGUARD_API_TOKEN = "e2e-authguard-api-token"
     AUTHN_HOST = "e2e-authguard-authn.customer-growth.local"
     CUSTOMER_GROWTH_HOST = "customer-growth.local"
@@ -334,6 +411,7 @@ class E2EOtherDefinitions:
     }
 
     @classmethod
+    @cache
     def management(cls) -> dict:
         import yaml
 

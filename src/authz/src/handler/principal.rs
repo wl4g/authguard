@@ -361,14 +361,15 @@ impl PrincipalHandler {
             .collect()
     }
 
-    /// Deduplicates merged results by the stable `(issuer, external_id)` key.
+    /// Deduplicates merged results by the complete source identity key.
     ///
     /// Cursors are per-provider and are preserved untouched; only principals
     /// from overlapping provider result sets are collapsed.
     fn deduplicate_principals(principals: &mut Vec<PrincipalProjection>) {
         let mut unique = BTreeMap::new();
         for principal in principals.drain(..) {
-            let key = (principal.reference.issuer.clone(), principal.reference.external_id.clone());
+            let (provider, issuer, subject) = principal.identity_key();
+            let key = (provider.to_owned(), issuer.to_owned(), subject.to_owned());
             unique.entry(key).or_insert(principal);
         }
         principals.extend(unique.into_values());
@@ -377,7 +378,7 @@ impl PrincipalHandler {
     pub(super) async fn upsert_external(
         &self,
         principal_id: &str,
-        external: PrincipalProjection,
+        mut external: PrincipalProjection,
         source: &'static str,
     ) -> Result<IamPrincipalInfo, PrincipalHandlerError> {
         let principal = IamPrincipalInfo {
@@ -391,12 +392,22 @@ impl PrincipalHandler {
             },
             authorization_state: BTreeMap::new(),
         };
+        if let Some(email) = &external.email {
+            external.attributes.insert("email".into(), serde_json::Value::String(email.clone()));
+        }
+        let profile = authguard_common::model::ExternalIdentity {
+            provider: external.reference.provider_id.clone(),
+            issuer: external.reference.issuer.clone(),
+            subject: external.reference.external_id.clone(),
+            claims: external.attributes,
+        }
+        .with_binding_profile();
         let identity = crate::model::IamPrincipalIdentityInfo {
             principal_id: principal_id.to_string(),
             provider: external.reference.provider_id,
             issuer: external.reference.issuer,
             subject: external.reference.external_id,
-            claims: serde_json::Value::Object(external.attributes.into_iter().collect()),
+            claims: serde_json::Value::Object(profile.claims.into_iter().collect()),
         };
         let projected = self
             .repository

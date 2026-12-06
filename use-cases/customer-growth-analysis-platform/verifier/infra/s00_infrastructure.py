@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import yaml
+import ssl
 import time
 import re
 import os
@@ -20,6 +21,7 @@ from contextlib import contextmanager
 from util.images import E2EImagesDefinitions
 from util.constant import E2EOtherDefinitions
 from util.tls import E2ETls
+from util.certificates import E2ECertificates
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from verifier.context import VerificationContext, VerificationResult, BaseVerifier
@@ -63,13 +65,80 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 )
             return self.context.state["platform_tls"]
 
+        def backend_tls(self, service):
+            identities = self.context.state.setdefault("backend_tls", {})
+            if service not in identities:
+                issuer = self._transport_tls()
+                identities[service] = E2ETls(
+                    issuer.ca_file.parent / service,
+                    ["localhost", service],
+                    issuer=issuer,
+                    client_auth=service == self.redis_service,
+                )
+            return identities[service]
+
+        def tls_service(self, service, port):
+            applications = {
+                self.authguard_authn_service,
+                self.authguard_authz_service,
+                self.authguard_web_service,
+                "notification",
+                "mailpit",
+                *self.workload_images,
+            }
+            middleware = {
+                self.keycloak_service,
+                self.mock_idp_service,
+                self.ldap_service,
+                self.jaeger_service,
+                self.anvil_service,
+                self.solana_service,
+                self.postgresql_service,
+                self.redis_service,
+            }
+            return (
+                (
+                    service in applications
+                    and port in {8025, 8080, 8081, 8082, 9090, self.management_port}
+                )
+                or (
+                    service in middleware
+                    and port
+                    in {
+                        636,
+                        5432,
+                        6379,
+                        8080,
+                        8545,
+                        8899,
+                        8900,
+                        4317,
+                        4318,
+                        16686,
+                        14269,
+                        14268,
+                        14250,
+                        16685,
+                    }
+                )
+                or port == 8082
+            )
+
         @property
         def tls_ca_file(self):
-            return self._transport_tls().ca_file
+            return (
+                self.context.state.get("tls_ca_file") or self._transport_tls().ca_file
+            )
 
         @property
         def tls_spki(self):
-            return self._transport_tls().spki
+            return self.context.state.get("tls_spki") or ",".join(
+                [
+                    self._transport_tls().spki,
+                    self.backend_tls("keycloak").spki,
+                    self.backend_tls("mock-idp").spki,
+                ]
+            )
 
         def workload_credentials(self):
             if "workload_keys" not in self.context.state:
@@ -117,14 +186,25 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 self.context.state["workload_keys"] = keys
             return self.context.state["workload_keys"]
 
+        def outbound_proxy(self):
+            proxy = os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY") or ""
+            endpoint = parse.urlsplit(proxy)
+            if endpoint.hostname in {"localhost", "127.0.0.1"}:
+                host = os.getenv("AUTHGUARD_E2E_HOST_GATEWAY") or self.container_proxy_host
+                return parse.urlunsplit(endpoint._replace(netloc=f"{host}:{endpoint.port}"))
+            return proxy
+
         def _authguard_runtime_config(self) -> str:
             management = E2EOtherDefinitions.management()
             values = {
-                "KEYCLOAK_URL": self.service_url(self.keycloak_service, 8080, "http"),
-                "JAEGER_URL": self.service_url(self.jaeger_service, 4317, "http"),
-                "LDAP_URL": self.service_url(self.ldap_service, 389, "ldap"),
-                "MOCK_IDP_URL": self.service_url(self.mock_idp_service, 8080, "http"),
-                "ANVIL_URL": self.service_url(self.anvil_service, 8545, "http"),
+                "KEYCLOAK_URL": self.service_url(self.keycloak_service, 8080, "https"),
+                "JAEGER_URL": self.service_url(self.jaeger_service, 4317, "https"),
+                "LDAP_URL": self.service_url(self.ldap_service, 636, "ldaps"),
+                "LDAP_BASE_DN": E2EOtherDefinitions.values(self.environment)["ldap"]["baseDn"],
+                "LDAP_BIND_DN": E2EOtherDefinitions.values(self.environment)["ldap"]["bindDn"],
+                "SMTP_HOST": self.internal_hostname("mailpit"),
+                "MOCK_IDP_URL": self.service_url(self.mock_idp_service, 8080, "https"),
+                "ANVIL_URL": self.service_url(self.anvil_service, 8545, "https"),
                 "SOLANA_REFERENCE": self.solana_chain_reference(),
                 "REDIS_NODE": self.redis_node,
                 "IAM_POSTGRES_URL": self.iam_postgres_url,
@@ -138,15 +218,23 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             }
             path = E2EOtherDefinitions.AUTHGUARD_CONFIG_DIR / "authguard.yaml"
             config = yaml.safe_load(Template(path.read_text()).safe_substitute(values))
-            clients = config["authn"]["oidc"]["clients"]
+            if self.context.deployer == "docker":
+                peers = config["server"]["request"].setdefault("trusted_proxies", [])
+                if "envoy" not in peers:
+                    peers.append("envoy")
+            config["server"]["tls"] = {
+                "certificate_base64": "${AG_RUNTIME_TLS_CERTIFICATE_BASE64}",
+                "private_key_base64": "${AG_RUNTIME_TLS_PRIVATE_KEY_BASE64}",
+            }
+            clients = config["authn"]["standalone"]["oidc"]["clients"]
             for component, identity in self.workload_credentials().items():
                 clients[identity["clientId"]] = {
-                    "grantTypes": ["client_credentials"],
-                    "tokenEndpointAuthMethod": "private_key_jwt",
-                    "principalId": identity["principalId"],
+                    "grant_types": ["client_credentials"],
+                    "token_endpoint_auth_method": "private_key_jwt",
+                    "principal_id": identity["principalId"],
                     "jwks": identity["jwks"],
                     "scopes": ["api"],
-                    "tokenTtl": identity["tokenTtl"],
+                    "token_ttl": identity["tokenTtl"],
                     "claims": {
                         "env": "prod",
                         "tenant_id": "example-corp",
@@ -156,7 +244,9 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 if component == "audience-probe":
                     clients[identity["clientId"]]["audience"] = "unrelated-api"
             self.context.state["authguard_config"] = config
-            return yaml.safe_dump(config, sort_keys=False).rstrip("\n")
+            # JSON is YAML-compatible and preserves JWK keys such as `n` across
+            # Helm's YAML 1.1 parser, which otherwise treats that key as false.
+            return json.dumps(config, indent=2)
 
         def _build_images(self) -> None:
             proxy = os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY")
@@ -208,6 +298,10 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                     "--build-arg",
                     "no_proxy=mirrors.aliyun.com,mirrors.cloud.aliyuncs.com,goproxy.cn",
                 )
+            build_args += (
+                "--build-arg",
+                "CARGO_BUILD_JOBS=" + os.getenv("CARGO_BUILD_JOBS", "2"),
+            )
             use_prebuilt_images = os.getenv(
                 "AUTHGUARD_E2E_USE_PREBUILT_IMAGES", "false"
             ).lower() in {"1", "true", "yes"}
@@ -312,6 +406,27 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 cwd=E2EOtherDefinitions.PROJECT_ROOT,
             )
 
+            if self.context.deployer == "docker":
+                dockerfile = self.deploy_dir / "solana/network/Dockerfile"
+                self._run(
+                    (
+                        "docker",
+                        "build",
+                        "--network=host",
+                        "--pull=false",
+                        *build_args,
+                        *E2EImagesDefinitions.build_arguments(
+                            dockerfile, self.environment
+                        ),
+                        "-f",
+                        str(dockerfile),
+                        "-t",
+                        self.image_references["solana-network-init"],
+                        ".",
+                    ),
+                    cwd=E2EOtherDefinitions.PROJECT_ROOT,
+                )
+
         @property
         def management_port(self) -> int:
             return int(E2EOtherDefinitions.management()["port"])
@@ -364,7 +479,14 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             self.post_renderer = self.support_chart / "post_renderer.py"
             self._image_loader: E2EKubernetesDeployer._LocalImageLoader | None = None
             self.deploy_dir = E2EOtherDefinitions.DEPLOY_DIR
-            self.releases = (self.authguard_release, self.support_release)
+            self.cert_manager_release = self.namespace + "-cert-manager"
+            self.pki_release = self.namespace + "-pki"
+            self.releases = (
+                self.authguard_release,
+                self.support_release,
+                self.pki_release,
+                self.cert_manager_release,
+            )
 
         def verify_prerequisites(self) -> None:
             super().verify_prerequisites()
@@ -376,8 +498,8 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 )
 
         @property
-        def principal_discovery_secret(self) -> str:
-            return "principal-discovery-credentials"
+        def authz_secret_name(self) -> str:
+            return "authguard-authz-secrets"
 
         @property
         def authguard_web_service(self) -> str:
@@ -397,17 +519,17 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
 
         @property
         def issuer(self) -> str:
-            return f"http://{self.keycloak_service}.{self.namespace}.svc.cluster.local:8080/realms/example-corp"
+            return f"https://{self.keycloak_service}.{self.namespace}.svc.cluster.local:8080/realms/example-corp"
 
         @property
         def redis_node(self) -> str:
             return (
-                f"redis://{self.redis_service}.{self.namespace}.svc.cluster.local:6379"
+                f"rediss://{self.redis_service}.{self.namespace}.svc.cluster.local:6379"
             )
 
         @property
         def iam_postgres_url(self) -> str:
-            return f"postgresql://{self.internal_hostname(self.postgresql_service)}:5432/e2e_authguard_customer_growth?sslmode=disable&options=-csearch_path%3Dauthguard"
+            return f"postgresql://{self.internal_hostname(self.postgresql_service)}:5432/e2e_authguard_customer_growth?sslmode=verify-full&sslrootcert=/tmp/authguard-ca.crt&options=-csearch_path%3Dauthguard"
 
         def redeploy(self) -> None:
             self._run(("helm", "dependency", "list", str(self.helm_chart)))
@@ -422,13 +544,14 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             self._prepare_external_images()
             self._remove_mutable_cluster_images()
             self._prepare_workload_images()
+            E2ECertificates.install(self)
             self._install_support_services()
             self._wait_for_support_services()
             self._import_image(self.image_references["authguard"])
             self._import_image(self.image_references["web"])
             self._import_image(self.images.redis)
-            self._install_gateway_tls_secret()
             self._install_authguard()
+            E2ECertificates.load_trust(self)
             self._install_business_services()
             self._wait_for_resources()
 
@@ -468,12 +591,10 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
         def _install_component(
             self, component: str, release: str, values: dict, *options: str
         ) -> None:
-            self.helm_install(
-                release,
-                E2EOtherDefinitions.chart(component),
-                E2EOtherDefinitions.select(values, component),
-                *options,
-            )
+            chart = E2EOtherDefinitions.chart(component)
+            selected = E2EOtherDefinitions.select(values, component)
+            E2ECertificates.prepare(self, release, chart, selected)
+            self.helm_install(release, chart, selected, *options)
 
         def _install_platform(self, *, business_enabled: bool) -> None:
             """Render mock sources and business services in the gateway's shared Helm scope."""
@@ -481,6 +602,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             values["authguard"][
                 "grpcTarget"
             ] = f"{self.authguard_release}.{self.namespace}.svc.cluster.local:8081"
+            values["authguard"]["grpcTLS"] = True
             values["gateway"]["name"] = self.gateway_name
             values["mockSources"]["enabled"] = True
             values["mockBusiness"]["enabled"] = business_enabled
@@ -534,6 +656,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 self.mock_idp_service,
                 self.anvil_service,
                 self.solana_service,
+                "mailpit",
             ):
                 self.wait_for_deployment(deployment)
 
@@ -563,30 +686,6 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                     file.flush()
                     self.kubectl("apply", "-f", file.name)
 
-        def _install_gateway_tls_secret(self):
-            material = self._transport_tls()
-            resource = {
-                "apiVersion": "v1",
-                "kind": "Secret",
-                "metadata": {
-                    "name": "authguard-e2e-gateway-tls",
-                    "namespace": self.namespace,
-                },
-                "type": "kubernetes.io/tls",
-                "data": {
-                    "tls.crt": base64.b64encode(
-                        material.certificate_file.read_bytes()
-                    ).decode(),
-                    "tls.key": base64.b64encode(
-                        material.private_key_file.read_bytes()
-                    ).decode(),
-                },
-            }
-            with tempfile.NamedTemporaryFile(mode="w", suffix=".json") as file:
-                json.dump(resource, file)
-                file.flush()
-                self.kubectl("apply", "-f", file.name)
-
         def _install_authguard(self) -> None:
             authguard_values = self._authguard_values()
             authguard_values["enabled"] = True
@@ -594,10 +693,13 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 "support": {"enabled": False},
                 "authguard-middleware": authguard_values,
                 "global": {
+                    "pki": E2EOtherDefinitions.values(self.environment)["global"][
+                        "pki"
+                    ],
                     "authguard": {
                         "themeRevision": "v1",
                         "themeConfigMap": "{{ .Release.Name }}-authguard-theme-{{ .Values.global.authguard.themeRevision }}",
-                    }
+                    },
                 },
             }
             self._install_component(
@@ -647,11 +749,16 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                             "create": True,
                             "className": self.gateway_class_name,
                             "name": self.gateway_name,
-                            "listenerPort": 8080,
-                            "tls": {
-                                "enabled": True,
-                                "port": 8082,
-                                "certificateSecretName": "authguard-e2e-gateway-tls",
+                            "httpPort": 8080,
+                            "tls": {"port": 8082},
+                            "certs": {
+                                "dnsNames": [
+                                    "localhost",
+                                    "customer-growth.local",
+                                    "customer-growth-default.local",
+                                    "*.customer-growth.local",
+                                ],
+                                "ipAddresses": ["127.0.0.1"],
                             },
                             "envoyDeploymentName": self.envoy_proxy_deployment,
                             "controllerName": self.gateway_controller_name,
@@ -682,8 +789,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                         "tag": redis_tag,
                         "pullPolicy": "IfNotPresent",
                     },
-                    "existingSecret": self.principal_discovery_secret,
-                    "existingSecretPasswordKey": "AUTHGUARD__CACHE__REDIS__PASSWORD",
+                    "existingSecret": "",
                     "cluster": {"nodes": 6, "replicas": 1},
                     "persistence": {"enabled": False},
                     "redis": {
@@ -703,6 +809,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 },
                 "postgresql": {
                     "enabled": True,
+                    "certs": {"ipAddresses": ["127.0.0.1"]},
                     "fullnameOverride": self.postgresql_service,
                     "image": pg_image,
                     "auth": {
@@ -727,12 +834,24 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                                 "configMap": {
                                     "name": f"{self.postgresql_service}-seed-data"
                                 },
+                            },
+                            {
+                                "name": "client-ca",
+                                "secret": {
+                                    "secretName": f"{self.postgresql_service}-tls",
+                                    "items": [{"key": "ca.crt", "path": "ca.crt"}],
+                                },
                             }
                         ],
                         "extraVolumeMounts": [
                             {
                                 "name": "seed-data",
                                 "mountPath": "/e2e-seed",
+                                "readOnly": True,
+                            },
+                            {
+                                "name": "client-ca",
+                                "mountPath": "/etc/postgresql/trust",
                                 "readOnly": True,
                             }
                         ],
@@ -746,6 +865,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 },
                 "jaeger": {
                     "enabled": True,
+                    "certs": {"ipAddresses": ["127.0.0.1"]},
                     "fullnameOverride": self.jaeger_service,
                     "image": {
                         "repository": self.images.jaeger.rsplit(":", 1)[0],
@@ -755,10 +875,17 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 "fullnameOverride": self.authguard_release,
                 "secrets": {
                     "provider": "kubernetes",
-                    "kubernetes": {"existingSecret": self.principal_discovery_secret},
+                    "kubernetes": {
+                        "authnSecretName": "authguard-authn-secrets",
+                        "authzSecretName": "authguard-authz-secrets",
+                    },
                 },
                 "authguard": {
                     "authn": {
+                        "extraEnvVars": [
+                            {"name": "HTTPS_PROXY", "value": self.outbound_proxy()},
+                            {"name": "NO_PROXY", "value": "localhost,127.0.0.1,.svc,.cluster.local,.customer-growth.local,keycloak,mock-idp,ldap,redis,postgresql,mailpit,jaeger,anvil,solana"},
+                        ] if self.outbound_proxy() else [],
                         "enabled": True,
                         "replicaCount": 1,
                         "resources": {
@@ -774,8 +901,6 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                         },
                         "disruptionBudget": {"enabled": False},
                         "canonical_jwt": {
-                            "issuer": self.authn_issuer,
-                            "audiences": ["customer-growth-analysis-platform"],
                             "local_jwks": {
                                 "existing_config_map": f"{self.keycloak_service}-realm-jwks",
                                 "inline": "",
@@ -820,13 +945,12 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                             "pullPolicy": "Never",
                         },
                         "disruptionBudget": {"enabled": False},
-                        "api": {"enabled": True},
                     },
                     "mgmt": {
                         "enabled": True,
                         "port": self.management_port,
                         "otelEnabled": True,
-                        "otelEndpoint": f"http://{self.jaeger_service}.{self.namespace}.svc.cluster.local:4317",
+                        "otelEndpoint": f"https://{self.jaeger_service}.{self.namespace}.svc.cluster.local:4317",
                     },
                     "authguard-config": authguard_config,
                 },
@@ -860,6 +984,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 f"{self.authguard_release}-authn",
                 self.authguard_web_service,
                 "notification",
+                "mailpit",
             ):
                 self.wait_for_deployment(deployment)
             self._run(
@@ -962,6 +1087,8 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                     "-n",
                     self.namespace,
                     pod,
+                    "-c",
+                    "postgresql",
                     "--",
                     *E2EPostgresChecker.command(
                         sql,
@@ -996,9 +1123,16 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             self.authguard_authz_service = "authz"
             self.authguard_authn_service = "authn"
             self.authguard_web_service = "web"
-            self.principal_discovery_secret = "authguard.env"
+            self.redis_service = "redis"
             self.environment.update(
-                {"AUTHGUARD_E2E_RUNTIME_DIR": str(self.runtime_dir)}
+                {
+                    "AUTHGUARD_E2E_RUNTIME_DIR": str(self.runtime_dir),
+                    "AUTHGUARD_E2E_PROCESS_USER": f"{os.getuid()}:{os.getgid()}",
+                    "AUTHGUARD_E2E_OUTBOUND_PROXY": self.outbound_proxy(),
+                    "AUTHGUARD_E2E_TOKEN_PUBLIC_KEY_BASE64": base64.b64encode(
+                        (E2EOtherDefinitions.AUTHGUARD_JWT_KEYS_DIR / "resign-jwt-key.pub.pem").read_bytes()
+                    ).decode(),
+                }
             )
             if "DOCKER_HOST" in os.environ:
                 self.environment["DOCKER_HOST"] = os.environ["DOCKER_HOST"]
@@ -1010,14 +1144,29 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             self.deploy_dir = E2EOtherDefinitions.DEPLOY_DIR
             self.cleanup_image = self.images.postgres
             self.environment["AUTHGUARD_E2E_MGMT_PORT"] = str(self.management_port)
+            settings = E2EOtherDefinitions.values(self.environment)
+            ldap = settings["ldap"]
+            self.environment.update({
+                "AUTHGUARD_E2E_MAILPIT_USERNAME": settings["mailpit"]["username"],
+                "AUTHGUARD_E2E_MAILPIT_PASSWORD": settings["mailpit"]["password"],
+                "AUTHGUARD_E2E_LDAP_BASE_DN": ldap["baseDn"],
+                "AUTHGUARD_E2E_LDAP_ADMIN_DN": ldap["adminDn"],
+                "AUTHGUARD_E2E_LDAP_ADMIN_PASSWORD": ldap["adminPassword"],
+                "AUTHGUARD_E2E_LDAP_BIND_PASSWORD_HASH": ldap["bindPasswordHash"],
+                "AUTHGUARD_E2E_LDAP_USER_PASSWORD_HASH": ldap["userPasswordHash"],
+            })
             self.environment.update(
                 {
                     "COMPOSE_PROFILES": "postgresql,redis,jaeger,envoy",
-                    "AUTHGUARD_ENV_FILE": str(self.runtime_dir / "authguard.env"),
+                    "AUTHGUARD_AUTHN_ENV_FILE": str(self.runtime_dir / "authn.env"),
+                    "AUTHGUARD_AUTHZ_ENV_FILE": str(self.runtime_dir / "authz.env"),
                     "AUTHGUARD_CONFIG_FILE": str(self.runtime_dir / "authguard.yaml"),
+                    "AUTHGUARD_TLS_DIR": str(self.runtime_dir / "tls"),
                     "AUTHGUARD_ENVOY_CONFIG_FILE": str(self.runtime_dir / "envoy.yaml"),
                     "AUTHGUARD_GATEWAY_BIND": "127.0.0.1:",
                     "AUTHGUARD_GATEWAY_PORT": "8082",
+                    "AUTHGUARD_GATEWAY_HTTP_BIND": "127.0.0.1:",
+                    "AUTHGUARD_GATEWAY_HTTP_PORT": "8080",
                     "AUTHGUARD__STORAGE__POSTGRES__PASSWORD": "e2e-authguard-postgres-password",
                     "AUTHGUARD__CACHE__REDIS__PASSWORD": "e2e-authguard-redis-password",
                 }
@@ -1025,15 +1174,15 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
 
         @property
         def issuer(self) -> str:
-            return "http://keycloak:8080/realms/example-corp"
+            return "https://keycloak:8080/realms/example-corp"
 
         @property
         def redis_node(self) -> str:
-            return "redis://redis:6379"
+            return "rediss://redis:6379"
 
         @property
         def iam_postgres_url(self) -> str:
-            return "postgresql://postgresql:5432/e2e_authguard_customer_growth?sslmode=disable&options=-csearch_path%3Dauthguard"
+            return "postgresql://postgresql:5432/e2e_authguard_customer_growth?sslmode=verify-full&sslrootcert=/tmp/authguard-ca.crt&options=-csearch_path%3Dauthguard"
 
         def workload_service(self, component: str) -> str:
             if component not in self.workload_images:
@@ -1063,15 +1212,22 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 "ldap",
                 "jaeger",
                 "mock-idp",
+                "mailpit",
                 "anvil",
                 "solana",
+                "anvil-tls",
+                "solana-tls",
             )
-            self._compose("up", "-d", *support_services)
+            self._compose(
+                "up", "-d", "--no-build", "--pull", "never", *support_services
+            )
             self._wait_for_support_services()
             (self.runtime_dir / "authguard.yaml").write_text(
                 self._authguard_runtime_config() + "\n", encoding="utf-8"
             )
-            self._compose("up", "-d", "--remove-orphans")
+            self._compose(
+                "up", "-d", "--no-build", "--pull", "never", "--remove-orphans"
+            )
             self._wait_for_runtime_services()
 
         @contextmanager
@@ -1104,6 +1260,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 "ldap",
                 "jaeger",
                 "mock-idp",
+                "mailpit",
                 "anvil",
                 "solana",
                 "authz",
@@ -1111,6 +1268,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 "web",
                 "envoy",
                 "notification",
+                "mailpit",
                 *self.workload_images,
             }
             container_ids = re.findall(
@@ -1176,6 +1334,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 "# rendered after support startup\n"
             )
             self._write_gateway_tls()
+            self._write_rpc_tls_proxies()
             self._write_authguard_environment()
             self._write_keycloak_realm()
             self._write_ldap_config()
@@ -1189,8 +1348,39 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 ("tls.crt", material.certificate_file),
                 ("tls.key", material.private_key_file),
                 ("ca.pem", material.ca_file),
+                ("ca.crt", material.ca_file),
             ):
                 (self.runtime_dir / name).write_bytes(source.read_bytes())
+            tls_dir = self.runtime_dir / "tls"
+            tls_dir.mkdir(exist_ok=True)
+            for service in (
+                "gateway",
+                "authn",
+                "authz",
+                "web",
+                "notification",
+                "keycloak",
+                "ldap",
+                "mock-idp",
+                "mailpit",
+                "anvil",
+                "solana",
+                "jaeger",
+                "postgresql",
+                "redis",
+                *self.workload_images,
+            ):
+                identity = (
+                    material if service == "gateway" else self.backend_tls(service)
+                )
+                directory = tls_dir / service
+                directory.mkdir(exist_ok=True)
+                for name, source in (
+                    ("tls.crt", identity.certificate_file),
+                    ("tls.key", identity.private_key_file),
+                    ("ca.crt", identity.ca_file),
+                ):
+                    (directory / name).write_bytes(source.read_bytes())
             for component, identity in self.workload_credentials().items():
                 (self.runtime_dir / (component + "-workload.pem")).write_bytes(
                     identity["keyFile"].read_bytes()
@@ -1230,38 +1420,96 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             signing_certificate = (
                 E2EOtherDefinitions.AUTHGUARD_JWT_KEYS_DIR / "realm-signing-cert.pem"
             ).read_bytes()
-            values = {
-                "AUTHGUARD__AUTHN__PROVIDERS__E2E_AUTHGUARD_KEYCLOAK__CLIENT_SECRET": "e2e-authguard-principal-discovery-client-secret",
-                "AUTHGUARD__AUTHZ__PRINCIPAL_DISCOVERY__KEYCLOAK__INDEX_0__AUTH__CLIENT_SECRET": "e2e-authguard-principal-discovery-client-secret",
-                "AUTHGUARD__AUTHZ__PRINCIPAL_DISCOVERY__LDAP__INDEX_0__AUTH__BIND_PASSWORD": "e2e-authguard-ldap-bind-password",
-                "AUTHGUARD__AUTHN__LDAP__BIND_PASSWORD": "e2e-authguard-ldap-bind-password",
-                "AUTHGUARD__AUTHN__PROVIDERS__GITHUB__CLIENT_SECRET": "e2e-authguard-github-secret",
-                "AUTHGUARD__AUTHN__PROVIDERS__GOOGLE__CLIENT_SECRET": "e2e-authguard-google-secret",
-                "AUTHGUARD__AUTHN__PROVIDERS__WECHAT__CLIENT_SECRET": "e2e-authguard-wechat-secret",
-                "AUTHGUARD__AUTHN__PROVIDERS__WECOM__CLIENT_SECRET": "e2e-authguard-wecom-secret",
-                "AUTHGUARD__AUTHN__PROVIDERS__QQ__CLIENT_SECRET": "e2e-authguard-qq-secret",
-                "AUTHGUARD__AUTHN__TOTP__CREDENTIAL_ENCRYPTION_KEY": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+            common = {
                 "AUTHGUARD__STORAGE__POSTGRES__PASSWORD": "e2e-authguard-postgres-password",
+                "AG_STORAGE_POSTGRES_PASSWORD": "e2e-authguard-postgres-password",
                 "AUTHGUARD__CACHE__REDIS__PASSWORD": "e2e-authguard-redis-password",
-                "AUTHGUARD__AUTHZ__API__TOKEN": "e2e-authguard-api-token",
-                "AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY": "e2e-authguard-access-context-hmac-key",
-                "AUTHGUARD__AUTHN__PROVIDERS__E2E_AUTHGUARD_SAML__PRIVATE_KEY_B64": base64.b64encode(
+            }
+            settings = E2EOtherDefinitions.values(self.environment)
+            authn = {
+                "AG_AUTHN_REGISTRATION_TURNSTILE_SECRET_KEY": settings["authguard"]["registrationTurnstileSecretKey"],
+                "AG_AUTHN_REGISTRATION_SMTP_USERNAME": settings["mailpit"]["username"],
+                "AG_AUTHN_REGISTRATION_SMTP_PASSWORD": settings["mailpit"]["password"],
+                "AG_AUTHN_OIDC_CLIENT_SECRET": "e2e-authguard-principal-discovery-client-secret",
+                "AG_AUTHN_LDAP_BIND_PASSWORD": "e2e-authguard-ldap-bind-password",
+                **{
+                    "AG_AUTHN_OAUTH2_"
+                    + name.upper()
+                    + "_SECRET": "e2e-authguard-"
+                    + name
+                    + "-secret"
+                    for name in ("github", "google", "wechat", "wecom", "qq", "entraid")
+                },
+                "AG_AUTHN_PASSWORD_TOTP_KEY_BASE64": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+                "AG_AUTHN_SAML2_PRIVATE_KEY_BASE64": base64.b64encode(
                     signing_key
                 ).decode(),
-                "AUTHGUARD__AUTHN__PROVIDERS__E2E_AUTHGUARD_SAML__CERTIFICATE_B64": base64.b64encode(
+                "AG_AUTHN_SAML2_CERTIFICATE_BASE64": base64.b64encode(
                     signing_certificate
                 ).decode(),
-                "AUTHGUARD__AUTHN__TOKEN__PRIVATE_KEY_B64": base64.b64encode(
+                "AG_AUTHN_CANONICAL_TOKEN_PRIVATE_KEY_BASE64": base64.b64encode(
                     signing_key
                 ).decode(),
-                "AUTHGUARD__AUTHZ__RESIGN__PRIVATE_KEY_B64": base64.b64encode(
+            }
+            authz = {
+                "AG_AUTHZ_SCIM_API_KEY": E2EOtherDefinitions.AUTHGUARD_API_TOKEN,
+                "AG_AUTHZ_LDAP_BIND_PASSWORD": "e2e-authguard-ldap-bind-password",
+                "AG_AUTHZ_DISCOVERY_KEYCLOAK_PRIVATE_KEY_BASE64": base64.b64encode(
+                    (
+                        self.project_root / "src/sdk/testdata/workload-key.pem"
+                    ).read_bytes()
+                ).decode(),
+                "AG_AUTHZ_API_KEY": E2EOtherDefinitions.AUTHGUARD_API_TOKEN,
+                "AG_AUTHZ_CUSTOM_API_KEY": E2EOtherDefinitions.values(self.environment)["mockIdp"]["directoryApiKey"],
+                "AG_AUTHZ_SCOPE_HMAC_KEY": "e2e-authguard-access-context-hmac-key",
+                "AG_AUTHN_RESIGN_PRIVATE_KEY_BASE64": base64.b64encode(
                     resign_key
                 ).decode(),
             }
-            content = "".join((f"{key}={value}\n" for key, value in values.items()))
-            target = self.runtime_dir / "authguard.env"
-            target.write_text(content, encoding="utf-8")
-            target.chmod(384)
+            for role, owned in (("authn", authn), ("authz", authz)):
+                identity = self.backend_tls(role)
+                owned["AG_RUNTIME_TLS_CERTIFICATE_BASE64"] = base64.b64encode(identity.certificate_file.read_bytes()).decode()
+                owned["AG_RUNTIME_TLS_PRIVATE_KEY_BASE64"] = base64.b64encode(identity.private_key_file.read_bytes()).decode()
+                owned["AG_RUNTIME_TLS_CA_BASE64"] = base64.b64encode(identity.ca_file.read_bytes()).decode()
+                for protocol in (("REGISTRATION_SMTP", "LDAP", "OIDC", "SAML2", "OAUTH2_GITHUB", "OAUTH2_GOOGLE", "OAUTH2_WECHAT", "OAUTH2_WECOM", "OAUTH2_QQ", "OAUTH2_ENTRAID") if role == "authn" else ("LDAP", "SCIM", "KEYCLOAK", "CUSTOM")):
+                    owned["AG_" + role.upper() + "_" + protocol + "_TLS_CA"] = base64.b64encode(identity.ca_file.read_bytes()).decode()
+                content = "".join(
+                    f"{key}={value}\n" for key, value in (common | owned).items()
+                )
+                target = self.runtime_dir / (role + ".env")
+                target.write_text(content, encoding="utf-8")
+                target.chmod(0o600)
+
+        def _write_rpc_tls_proxies(self):
+            values = E2EOtherDefinitions.values(self.environment)
+            values["mockSources"]["enabled"] = True
+            values["mockBusiness"]["enabled"] = False
+            selected = E2EOtherDefinitions.select(values, "authguard")
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".json") as payload:
+                json.dump(selected, payload)
+                payload.flush()
+                output = self._run(
+                    (
+                        "helm",
+                        "template",
+                        "rpc-proxies",
+                        str(E2EOtherDefinitions.chart("authguard")),
+                        "-n",
+                        self.namespace,
+                        "-f",
+                        payload.name,
+                    )
+                ).output
+            for resource in yaml.safe_load_all(output):
+                if (
+                    resource
+                    and resource.get("kind") == "ConfigMap"
+                    and resource["metadata"]["name"]
+                    in ("anvil-tls-proxy", "solana-tls-proxy")
+                ):
+                    (
+                        self.runtime_dir / (resource["metadata"]["name"] + ".yaml")
+                    ).write_text(resource["data"]["envoy.yaml"])
 
         def _write_keycloak_realm(self) -> None:
             source = json.loads(
@@ -1287,6 +1535,10 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 ).read_text(encoding="utf-8"),
                 "${E2E_AUTHGUARD_PRINCIPAL_DISCOVERY_CLIENT_SECRET}": "e2e-authguard-principal-discovery-client-secret",
                 "${E2E_AUTHGUARD_WORKLOAD_CLIENT_SECRET}": "e2e-authguard-workload-client-secret",
+                "${E2E_AUTHGUARD_SCIM_AUDIENCE}": self.issuer + "/scim/v2",
+                "${E2E_AUTHGUARD_DISCOVERY_JWKS}": E2EOtherDefinitions.values(
+                    self.environment
+                )["keycloak"]["discoveryJwtJwks"],
             }
 
             def replace(value: object) -> object:
@@ -1307,14 +1559,11 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             )
 
         def _write_ldap_config(self) -> None:
-            bind_hash = hashlib.sha256(b"e2e-authguard-ldap-bind-password").hexdigest()
-            config = (
-                E2EOtherDefinitions.E2E_DIR / "deploy/ldap/source/config.cfg"
-            ).read_text()
-            (self.runtime_dir / "ldap-config.cfg").write_text(
-                config.replace("@LDAP_BIND_PASSWORD_SHA256@", json.dumps(bind_hash)),
-                encoding="utf-8",
-            )
+            values = E2EOtherDefinitions.values(self.environment)["ldap"]
+            directory = self.runtime_dir / "ldap"
+            directory.mkdir(exist_ok=True)
+            for name in ("tree", "entries", "security"):
+                (directory / (name + ".ldif")).write_text(values[name])
 
         @staticmethod
         def _postgres_init_script() -> str:
@@ -1370,9 +1619,10 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 ("postgresql", 5432),
                 ("redis", 6379),
                 ("keycloak", 8080),
-                ("ldap", 389),
+                ("ldap", 636),
                 ("jaeger", 16686),
                 ("mock-idp", 8080),
+                ("mailpit", 8025),
                 ("anvil", 8545),
                 ("solana", 8899),
             ):
@@ -1628,6 +1878,8 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             f"{self.solana_service}-",
             f"{self.redis_service}-",
             "notification-",
+            "mailpit-",
+            self.cert_manager_release + "-",
             *[
                 f"{self.workload_service(component)}-"
                 for component in self.workload_images
@@ -1687,11 +1939,11 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
         if (
             not any(
                 (
-                    port.get("containerPort") == 389
+                    port.get("containerPort") == 636
                     for port in ldap_container.get("ports", [])
                 )
             )
-            or "ldap-credentials" not in secret_names
+            or not any(item.get("valueFrom", {}).get("secretKeyRef", {}).get("name") == "ldap-credentials" for item in ldap_container.get("env", []))
         ):
             raise RuntimeError(
                 "LDAP scenario data/bind-secret bootstrap configuration is incomplete"
@@ -1710,33 +1962,36 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 "keycloak",
                 self.keycloak_service,
                 8080,
-                "http",
+                "https",
                 "base_url",
-                "e2e-authguard-keycloak",
+                "keycloak",
             ),
             (
                 "ldap",
                 self.ldap_service,
-                389,
-                "ldap",
+                636,
+                "ldaps",
                 "url",
-                "e2e-authguard-direct-ldap",
+                "ldap",
             ),
         ):
-            provider = discovery[protocol][0]
-            assert provider["enabled"] and provider["discovery_id"] == identity
+            provider = discovery[protocol]
+            assert provider["enabled"] and protocol == identity and "discovery_id" not in provider
             assert provider[field] == self.service_url(service, port, scheme)
-        required = (
-            "${AUTHGUARD__AUTHN__PROVIDERS__E2E_AUTHGUARD_KEYCLOAK__CLIENT_SECRET}",
-            "${AUTHGUARD__AUTHZ__PRINCIPAL_DISCOVERY__KEYCLOAK__INDEX_0__AUTH__CLIENT_SECRET}",
-            "${AUTHGUARD__AUTHZ__PRINCIPAL_DISCOVERY__LDAP__INDEX_0__AUTH__BIND_PASSWORD}",
-            "${AUTHGUARD__AUTHN__PROVIDERS__GITHUB__CLIENT_SECRET}",
-            "${AUTHGUARD__AUTHN__PROVIDERS__GOOGLE__CLIENT_SECRET}",
-            "${AUTHGUARD__AUTHN__PROVIDERS__WECHAT__CLIENT_SECRET}",
-            "${AUTHGUARD__AUTHN__PROVIDERS__QQ__CLIENT_SECRET}",
-            "${AUTHGUARD__AUTHN__PROVIDERS__WECOM__CLIENT_SECRET}",
-            "${AUTHGUARD__STORAGE__POSTGRES__PASSWORD}",
-            "${AUTHGUARD__AUTHZ__API__TOKEN}",
+        required = tuple(
+            "${" + name + "}"
+            for name in (
+                "AG_AUTHN_OIDC_CLIENT_SECRET",
+                "AG_AUTHZ_DISCOVERY_KEYCLOAK_PRIVATE_KEY_BASE64",
+                "AG_AUTHZ_LDAP_BIND_PASSWORD",
+                "AG_AUTHN_LDAP_BIND_PASSWORD",
+                "AG_AUTHN_OAUTH2_GITHUB_SECRET",
+                "AG_AUTHN_OAUTH2_GOOGLE_SECRET",
+                "AG_AUTHN_OAUTH2_WECHAT_SECRET",
+                "AG_AUTHN_OAUTH2_WECOM_SECRET",
+                "AG_AUTHN_OAUTH2_QQ_SECRET",
+                "AG_AUTHZ_API_KEY",
+            )
         )
         if missing := [value for value in required if value not in runtime]:
             raise RuntimeError(
@@ -1744,8 +1999,9 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             )
         with self._forward_service(self.keycloak_service, 8080) as port:
             with request.urlopen(
-                f"http://127.0.0.1:{port}/realms/example-corp/.well-known/openid-configuration",
+                f"https://127.0.0.1:{port}/realms/example-corp/.well-known/openid-configuration",
                 timeout=15,
+                context=ssl.create_default_context(cafile=str(self.tls_ca_file)),
             ) as response:
                 metadata = json.loads(response.read())
         if metadata.get("issuer") != self.issuer or not metadata.get("token_endpoint"):
@@ -1754,7 +2010,9 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             )
         with self._forward_service(self.mock_idp_service, 8080) as port:
             with request.urlopen(
-                f"http://127.0.0.1:{port}/healthz", timeout=15
+                f"https://127.0.0.1:{port}/healthz",
+                timeout=15,
+                context=ssl.create_default_context(cafile=str(self.tls_ca_file)),
             ) as response:
                 mock_health = json.loads(response.read())
         if set(mock_health.get("providers", [])) != {
@@ -1763,54 +2021,63 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             "wechat",
             "wecom",
             "qq",
+            "entraid",
         }:
             raise RuntimeError(
                 "mock IdP did not initialize all OAuth2-like provider endpoints"
             )
         self._verify_secret_wiring()
         self.details.append(
-            "Keycloak imported the deterministic realm/users/groups/clients; LDAP mounted its bind scenario data; the mock IdP exposed GitHub/Google/WeChat/WeCom/QQ contracts; AuthZ discovery references enterprise directories through Secret-backed credentials"
+            "Keycloak imported the deterministic realm/users/groups/clients; LDAP mounted its bind scenario data; the mock IdP exposed GitHub/Google/WeChat/WeCom/QQ/Entra contracts; AuthZ discovery references enterprise directories through Secret-backed credentials"
         )
 
+    def _role_pod(self, role):
+        payload = self.infrastructure.kubectl("get", "pods", "-n", self.namespace, "-l", "app.kubernetes.io/component=" + role + ",app.kubernetes.io/instance=" + self.authguard_release, "-o", "json").output
+        return next(item["metadata"]["name"] for item in json.loads(payload)["items"] if item["status"].get("phase") == "Running")
+
     def _verify_secret_wiring(self) -> None:
-        """Verify secret keys and references without reading any secret value."""
+        """Check role credential names and isolation without reading secret values."""
         template = '{{range $key, $_ := .data}}{{printf "%s\\n" $key}}{{end}}'
-        keys = set(
-            self._run(
-                (
-                    "kubectl",
-                    "get",
-                    "secret",
-                    self.principal_discovery_secret,
-                    "-n",
-                    self.namespace,
-                    "-o",
-                    f"go-template={template}",
-                )
-            ).output.splitlines()
-        )
         expected = {
-            "AUTHGUARD__STORAGE__POSTGRES__PASSWORD",
-            "AUTHGUARD__CACHE__REDIS__PASSWORD",
-            "AUTHGUARD__AUTHN__PROVIDERS__GITHUB__CLIENT_SECRET",
-            "AUTHGUARD__AUTHN__PROVIDERS__GOOGLE__CLIENT_SECRET",
-            "AUTHGUARD__AUTHN__PROVIDERS__WECHAT__CLIENT_SECRET",
-            "AUTHGUARD__AUTHN__PROVIDERS__QQ__CLIENT_SECRET",
-            "AUTHGUARD__AUTHN__PROVIDERS__WECOM__CLIENT_SECRET",
-            "AUTHGUARD__AUTHN__PROVIDERS__E2E_AUTHGUARD_KEYCLOAK__CLIENT_SECRET",
-            "AUTHGUARD__AUTHZ__PRINCIPAL_DISCOVERY__KEYCLOAK__INDEX_0__AUTH__CLIENT_SECRET",
-            "AUTHGUARD__AUTHN__TOTP__CREDENTIAL_ENCRYPTION_KEY",
-            "AUTHGUARD__AUTHZ__PRINCIPAL_DISCOVERY__LDAP__INDEX_0__AUTH__BIND_PASSWORD",
-            "AUTHGUARD__AUTHN__LDAP__BIND_PASSWORD",
-            "AUTHGUARD__AUTHZ__API__TOKEN",
-            "AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY",
+            "authn": {
+                "AG_AUTHN_OIDC_CLIENT_SECRET",
+                "AG_AUTHN_LDAP_BIND_PASSWORD",
+                "AG_AUTHN_PASSWORD_TOTP_KEY_BASE64",
+                "AG_AUTHN_SAML2_PRIVATE_KEY_BASE64",
+                "AG_AUTHN_SAML2_CERTIFICATE_BASE64",
+                "AG_AUTHN_CANONICAL_TOKEN_PRIVATE_KEY_BASE64",
+                *("AG_AUTHN_" + name + "_TLS_CA" for name in ("REGISTRATION_SMTP", "LDAP", "OIDC", "SAML2", "OAUTH2_GITHUB", "OAUTH2_GOOGLE", "OAUTH2_WECHAT", "OAUTH2_WECOM", "OAUTH2_QQ", "OAUTH2_ENTRAID")),
+                "AUTHGUARD__STORAGE__POSTGRES__PASSWORD",
+                *(
+                    "AG_AUTHN_OAUTH2_" + name + "_SECRET"
+                    for name in ("GITHUB", "GOOGLE", "WECHAT", "WECOM", "QQ")
+                ),
+            },
+            "authz": {
+                "AG_AUTHZ_LDAP_BIND_PASSWORD",
+                "AG_AUTHZ_DISCOVERY_KEYCLOAK_PRIVATE_KEY_BASE64",
+                "AG_AUTHZ_API_KEY",
+                "AG_AUTHZ_SCOPE_HMAC_KEY",
+                "AG_AUTHN_RESIGN_PRIVATE_KEY_BASE64",
+                "AUTHGUARD__STORAGE__POSTGRES__PASSWORD",
+                "AUTHGUARD__CACHE__REDIS__PASSWORD",
+            },
         }
-        if missing := (expected - keys):
-            raise RuntimeError(
-                f"external integration Secret lacks keys: {sorted(missing)}"
-            )
+        actual = {}
+        for role, required in expected.items():
+            payload_keys = self._run(("kubectl", "get", "secret", "authguard-" + role + "-secrets", "-n", self.namespace, "-o", "go-template=" + template)).output.splitlines()
+            assert payload_keys == ["env"], "each role Secret must contain one env payload"
+            output = self._run(("kubectl", "exec", "-n", self.namespace, self._role_pod(role), "-c", "authguard-" + role, "--", "/bin/sh", "-ec", "cut -d= -f1 /run/secret/authguard/" + role + ".env | sed '/^$/d' | sort -u")).output
+            keys = set(output.splitlines())
+            assert (
+                required <= keys
+            ), f"{role} credentials lack expected keys: {sorted(required - keys)}"
+            actual[role] = keys
+        assert "AG_AUTHN_CANONICAL_TOKEN_PRIVATE_KEY_BASE64" not in actual["authz"]
+        assert "AG_AUTHN_RESIGN_PRIVATE_KEY_BASE64" not in actual["authn"]
+        assert not any("OAUTH2" in key for key in actual["authz"])
         self.details.append(
-            "verified one key-only Secret for PostgreSQL, Redis, GitHub, Google, WeChat, QQ, Keycloak, LDAP, SCIM, standalone encryption, and direct scope signing; no value was read"
+            "Verified independent AuthN/AuthZ credential payloads, only necessary common middleware references, and re-sign key isolation; no private value was read"
         )
 
     def _wait_for_gateway_api_acceptance(self) -> None:
@@ -2035,7 +2302,13 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 "--",
                 "bash",
                 "-lc",
-                'REDISCLI_AUTH="$REDIS_PASSWORD" /opt/bitnami/redis/bin/redis-cli cluster info',
+                'REDISCLI_AUTH="$REDIS_PASSWORD" /opt/bitnami/redis/bin/redis-cli --tls --cacert /opt/bitnami/redis/certs/ca.crt -h '
+                + pod
+                + "."
+                + self.redis_service
+                + "-headless."
+                + self.namespace
+                + ".svc.cluster.local cluster info",
             )
         )
         if "cluster_state:ok" not in cluster.output:
@@ -2082,6 +2355,18 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
         }
         # Scenario 04 owns its separate PostgreSQL fixture outside this namespace.
         expected.discard(self.images.oidc_postgres)
+        if any(
+            pod["metadata"].get("labels", {}).get("app.kubernetes.io/instance")
+            == self.infrastructure.cert_manager_release
+            for pod in pod_list["items"]
+        ):
+            expected.update(
+                self.image_references["cert_manager_" + component]
+                for component in ("controller", "webhook", "cainjector")
+            )
+            startup = self.image_references["cert_manager_startupapicheck"]
+            if startup in images:
+                expected.add(startup)
         missing = expected - images
         if missing:
             raise RuntimeError(

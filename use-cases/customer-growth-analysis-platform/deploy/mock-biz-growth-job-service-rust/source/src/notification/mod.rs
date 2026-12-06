@@ -24,7 +24,7 @@ impl NotificationClient {
             .timeout(std::time::Duration::from_secs(10))
             .build()?;
         Ok(Self {
-            authn: Arc::new(AuthguardAuthnClient::for_workload_identity()?),
+            authn: AuthguardAuthnClient::from_env()?.for_workload_identity(),
             http,
             endpoint: std::env::var("NOTIFICATION_URL")?,
         })

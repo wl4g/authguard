@@ -39,10 +39,13 @@ Java's Maven artifact remains `com.wl4g:authguard-sdk-java`.
 `make test-go`, `make test-python`, `make test-java`, and `make test-sdk-rust` run
 SDK/product unit tests. Use-case verifiers only call deployed APIs and databases.
 
+
 ## Workload authentication
 
-`AuthguardAuthnClient` is a stateless factory, with no public constructor or token state.
-Create and reuse one returned `WorkloadIdentityClient` per configured identity; it owns
+`AuthguardAuthnClient.fromEnv()` (language equivalents below) creates the authentication
+entry, matching `AuthguardAuthzClient.fromEnv()`. Call its instance feature methods to
+select a component. Repeated default `forWorkloadIdentity()` calls reuse the same
+`WorkloadIdentityClient` and token cache. The feature owns
 workload signing, token acquisition and the memory cache. The feature implementation lives
 in `authn/workloadidentity/` in all four languages. Related options, builders and
 errors use the `WorkloadIdentity` prefix. All four languages read the same environment:
@@ -71,17 +74,18 @@ include credentials or assertions. Explicit constructors allow loopback HTTP onl
 
 | Language | Construct once | Acquire | Invalidate after a 401 for token `used` |
 | --- | --- | --- | --- |
-| Rust | `AuthguardAuthnClient::for_workload_identity()?` | `client.get_access_token().await?` | `client.invalidate_access_token(Some(&used)).await` |
-| Go | `authn.AuthguardAuthnClient.ForWorkloadIdentity()` | `client.AccessToken(ctx)` | `client.InvalidateAccessToken(used)` |
-| Java (JDBC/JPA) | `AuthguardAuthnClient.forWorkloadIdentity()` | `client.getAccessToken()` | `client.invalidateAccessToken(used)` |
-| Python | `AuthguardAuthnClient.for_workload_identity()` | `client.get_access_token()` | `client.invalidate_access_token(used)` |
+| Rust | `AuthguardAuthnClient::from_env()?.for_workload_identity()` | `client.get_access_token().await?` | `client.invalidate_access_token(Some(&used)).await` |
+| Go | `entry, err := authn.NewAuthguardAuthnClientFromEnv(); client, err := entry.ForWorkloadIdentity()` | `client.AccessToken(ctx)` | `client.InvalidateAccessToken(used)` |
+| Java (JDBC/JPA) | `AuthguardAuthnClient.fromEnv().forWorkloadIdentity()` | `client.getAccessToken()` | `client.invalidateAccessToken(used)` |
+| Python | `AuthguardAuthnClient.from_env().for_workload_identity()` | `client.get_access_token()` | `client.invalidate_access_token(used)` |
 
 Python also supports `await client.async_get_access_token()`. Explicit configuration uses
 Java `forWorkloadIdentity(builder)`, Go `ForWorkloadIdentity(options)`, Python
 `for_workload_identity(**options)`, or Rust `for_workload_identity_with(options)` (Rust has
-no method overloading). `fromEnv()` / `from_env()` / Go `FromEnv()` also return the feature
-directly. Go exposes an instance-free namespace with an unexported type; the other languages
-use static or associated functions. No factory call shares token state globally.
+no method overloading). These are instance methods: explicit options create an independent
+feature without replacing the default feature. `fromEnv()` / `from_env()` / Go
+`NewAuthguardAuthnClientFromEnv()` return the total entry, not a feature client. Entry
+instances never share token state globally.
 
 The cache is private to the immutable endpoint/client/scope identity; it never enters
 the authorization access-context cache. It caps `expires_in` at the configurable 600s
@@ -98,7 +102,7 @@ Python `tests/test_authn_client.py::test_authguard_authn_client_example`, and Ru
 `tests/authn/authn_client.rs::test_authguard_authn_client_example`. Normal unit runs skip
 these live-server examples. The unified runner's scenario 04 invokes them explicitly,
 checks single-flight/cache/invalidation against the real token endpoint, and verifies
-SQLite/PostgreSQL persistence through TLS Envoy. Scenario 23 runs all five growth service
+SQLite/PostgreSQL persistence through TLS Envoy. Scenario 24 runs all five growth service
 profiles through their own SDK client into the protected notification API. Workload access
 token `sub` is the canonical WORKLOAD Principal UUID; assertion `sub` is the registered
 `client_id`. API invocation policy and user URN/SQL row policy remain separate decisions.
@@ -108,6 +112,19 @@ token `sub` is the canonical WORKLOAD Principal UUID; assertion `sub` is the reg
 `AuthguardAuthzClient` configures trusted request-context resolution once and exposes
 framework adapters and action-bound SQL scopes. Every language keeps the implementation
 in `authz/{access,filter,model,util}` packages; business code uses the unified entry.
+
+
+A business binds the entry to its own fixed application ID before creating an
+inbound adapter: Java `AuthguardAuthzClient.fromEnv().forApplication("business-app")`,
+Python `AuthguardAuthzClient.from_env().for_application("business-app")`,
+Rust `AuthguardAuthzClient::from_env()?.for_application("business-app")?`, and
+Go `entry.ForApplication("business-app")`. The returned adapter verifies the
+internal JWT against that ID; deployment supplies only
+`AUTHGUARD__SDK__AUTHZ__TOKEN_PUBLIC_KEY_BASE64`. The shared AuthGuard runtime
+`applications` registry uses the same application ID, owns its trusted hosts and
+Hosted Login presentation, and is exposed by Helm as `authguard.applications`.
+Scope-only adapters without application selection remain usable for callers that
+already enforce the internal JWT boundary outside the SDK.
 
 | Language | Construct once | Framework adapter | Action-bound SQL scope |
 | --- | --- | --- | --- |
@@ -158,3 +175,5 @@ Critical event families are consistent across SDKs:
 | URN expression to SQL WHERE | `authguard.sql_scope.compile.started` | `authguard.sql_scope.compile.succeeded/failed` |
 | workload token refresh | — | `authguard.authn.token.succeeded/failed` |
 
+AuthZ gRPC scope resolution uses `AUTHGUARD_GRPC_TLS=true`. For a private issuing CA,
+mount its PEM bundle and set `AUTHGUARD_GRPC_TLS_CA_FILE`; hostname validation remains enabled.

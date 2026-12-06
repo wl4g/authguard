@@ -4,6 +4,7 @@ import (
 	"authguard/use-cases/customer-growth-analysis-platform/deploy/mock-biz-growth-job-service-golang/source/pkg/job"
 	"authguard/use-cases/customer-growth-analysis-platform/deploy/mock-biz-growth-job-service-golang/source/pkg/notification"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,6 +46,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("initialize Authguard authorization client: %v", err)
 	}
+	authzClient, err = authzClient.ForApplication("growth-job-service-golang")
+	if err != nil {
+		log.Fatalf("initialize business token receiver: %v", err)
+	}
 	defer authzClient.Close()
 	jobRepository := repository.NewCustomerGrowthJobRepository(database)
 	jobService := service.NewCustomerGrowthJobService(jobRepository, authzClient)
@@ -65,6 +70,7 @@ func main() {
 	mux.Handle("/customer-growth/jobs/", authorized)
 
 	server := &http.Server{
+		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12},
 		Addr:              ":" + environmentOrDefault("PORT", "8080"),
 		Handler:           telemetry.HTTP(mux),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -73,7 +79,7 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 	log.Printf("customer-growth-job service listening on %s", server.Addr)
-	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	if err := server.ListenAndServeTLS(requiredEnvironment("TLS_CERTIFICATE_FILE"), requiredEnvironment("TLS_PRIVATE_KEY_FILE")); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
 }

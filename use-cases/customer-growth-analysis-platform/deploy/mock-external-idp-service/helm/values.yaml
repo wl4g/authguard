@@ -1,6 +1,8 @@
 support:
   enabled: true
 mockIdp:
+  directoryApiKey: e2e-authguard-directory-read
+  directoryAdminKey: e2e-authguard-directory-admin
   image: ''
   pullPolicy: Never
   resources:

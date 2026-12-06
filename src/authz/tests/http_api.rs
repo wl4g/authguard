@@ -201,7 +201,7 @@ fn decode_direct_context(compact: &str) -> AccessContext {
 
 fn api_config() -> AppConfigProperties {
     let mut config = AppConfigProperties::default();
-    config.authz.api.token = "api-secret".to_string();
+    config.server.authz.api_key = "api-secret".to_string();
     config
 }
 

@@ -3,11 +3,19 @@
 #[allow(clippy::module_inception)]
 mod config;
 pub mod constants;
+mod discovery;
 mod oidc;
-mod saml;
+mod registration;
+mod request;
+mod saml2;
+mod tls;
 
 pub use config::*;
 pub use constants::*;
+pub use discovery::*;
 pub use oidc::*;
+pub use registration::*;
+pub use request::TrustedProxy;
 
-pub use saml::SamlProviderProperties;
+pub use saml2::{Saml2ProviderProperties, Saml2SigningProperties};
+pub use tls::ClientTlsProperties;

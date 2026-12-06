@@ -1,4 +1,5 @@
 """Validate the shared SQL data and authorization scenario contract."""
+
 from __future__ import annotations
 from util.sqlite import E2ESQLiteImporter, E2ESQLiteChecker
 from util.constant import E2EOtherDefinitions
@@ -6,6 +7,7 @@ import json
 import re
 import sqlite3
 import time
+import yaml
 from contextlib import closing
 from verifier.context import VerificationContext, VerificationResult, BaseVerifier
 
@@ -30,12 +32,247 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
         )
 
     @staticmethod
+    def _verify_runtime_fixture(scenario_data: dict, errors: list[str]) -> None:
+        path = E2EOtherDefinitions.AUTHGUARD_CONFIG_DIR / "authguard.yaml"
+        try:
+            runtime = yaml.safe_load(path.read_text())
+        except yaml.YAMLError as failure:
+            errors.append(
+                f"Runtime fixture must be valid YAML before topology substitution: {failure}"
+            )
+            return
+        reference = yaml.safe_load(
+            (E2EOtherDefinitions.PROJECT_ROOT / "etc/authguard.yaml").read_text()
+        )
+
+        def complete_reference(value, path=()):
+            if value is None or isinstance(value, dict) and not value:
+                errors.append(
+                    "active reference values cannot be null or empty maps: " + ".".join(path)
+                )
+            elif isinstance(value, dict):
+                for name, child in value.items():
+                    complete_reference(child, (*path, str(name)))
+            elif isinstance(value, list):
+                for index, child in enumerate(value):
+                    complete_reference(child, (*path, str(index)))
+
+        complete_reference(reference)
+        # Commented examples are documentation, not enabled runtime fixtures.
+        # The independent use-case configuration defines integration coverage.
+        for section, protocols in (
+            ("standalone", ("password", "oidc", "wallet", "webauthn")),
+            ("federation", ("ldap", "oidc", "saml2", "oauth2")),
+        ):
+            configured = reference.get("authn", {}).get(section, {})
+            for protocol in protocols:
+                if protocol in configured and not isinstance(configured[protocol].get("enabled"), bool):
+                    errors.append(f"configured authn.{section}.{protocol} requires an explicit switch")
+        applications = runtime.get("applications", {})
+        for component, application in E2EOtherDefinitions.WORKLOAD_APPLICATION_IDS.items():
+            entry = applications.get(application, {})
+            if E2EOtherDefinitions.WORKLOAD_HOSTS[component] not in entry.get("hosts", []):
+                errors.append(f"{component} must have an independent application/audience")
+            if entry.get("theme") != applications.get("customer-growth", {}).get("theme"):
+                errors.append(f"{component} must reuse the shared Hosted Login theme")
+        if any("applications" in runtime.get(section, {}) for section in ("authn", "authz")):
+            errors.append("applications must be shared at the runtime root")
+        authn = runtime.get("authn", {})
+        authz = runtime.get("authz", {})
+        if list(authn) != ["canonical", "resign", "standalone", "federation"]:
+            errors.append(
+                "AuthN runtime sections must be canonical, resign, standalone, federation in that order"
+            )
+        if list(authz) != ["principal_discovery", "identity", "scope_delivery"]:
+            errors.append(
+                "AuthZ runtime sections must be principal_discovery, identity, scope_delivery in that order"
+            )
+        server = runtime.get("server", {})
+        if any(
+            key in server
+            for key in ("host", "port", "authn_port", "scope_port", "service_name")
+        ):
+            errors.append(
+                "Runtime listener configuration must use server.authn/server.authz"
+            )
+        for component, bindings in (
+            ("authn", ("api_http_bind",)),
+            ("authz", ("api_http_bind", "ext_auth_grpc_bind", "scope_grpc_bind")),
+        ):
+            settings = server.get(component, {})
+            if not settings.get("service_name"):
+                errors.append(f"server.{component}.service_name is required")
+            for binding in bindings:
+                value = settings.get(binding)
+                if (
+                    component == "authz"
+                    and binding == "api_http_bind"
+                    and value is None
+                ):
+                    continue
+                if not isinstance(value, str) or not re.fullmatch(
+                    r"(?:\[[0-9a-fA-F:]+\]|[0-9.]+):[0-9]{1,5}", value
+                ):
+                    errors.append(
+                        f"server.{component}.{binding} must be one socket binding"
+                    )
+        federation = authn.get("federation", {})
+
+        def validate_tls(entry, label):
+            trust = entry.get("tls")
+            if (
+                not isinstance(trust, dict)
+                or trust.get("enabled") is not True
+                or not trust.get("trust_ca_cert_base64")
+            ):
+                errors.append(f"{label} requires explicit verified TLS trust")
+
+        for protocol in ("ldap", "oidc", "saml2"):
+            if not isinstance(federation.get(protocol), dict):
+                errors.append(
+                    f"AuthN federation.{protocol} must be one configured server"
+                )
+            else:
+                validate_tls(federation[protocol], f"authn.federation.{protocol}")
+        oauth = federation.get("oauth2", {}).get("providers", {})
+        for name, entry in oauth.items():
+            validate_tls(entry, f"authn.federation.oauth2.providers.{name}")
+        expected = {
+            flow["provider_id"]
+            for flow in scenario_data.get("authn", {}).get("provider_flows", [])
+        }
+        if set(oauth) != expected:
+            errors.append(
+                "Runtime OAuth2 provider map must match all six provider-flow fixtures"
+            )
+        discovery = authz.get("principal_discovery", {})
+        protocols = ("ldap", "scim", "keycloak", "custom")
+        if list(discovery) != list(protocols):
+            errors.append(
+                "Discovery must define one ldap/scim/keycloak/custom entry in that order"
+            )
+        for protocol in protocols:
+            if not isinstance(discovery.get(protocol), dict):
+                errors.append(
+                    f"AuthZ principal_discovery.{protocol} must be one configuration"
+                )
+        if "secrets" in runtime:
+            errors.append(
+                "runtime credentials must use role env bundles, not a secrets YAML root"
+            )
+        for protocol in ("ldap", "oidc", "saml2"):
+            entry = federation[protocol]
+            if "provider_id" in entry:
+                errors.append(f"singleton {protocol} must not configure provider_id")
+        for protocol in protocols:
+            entry = discovery[protocol]
+            if "discovery_id" in entry:
+                errors.append(f"singleton {protocol} must not configure discovery_id")
+            validate_tls(entry, f"authz.principal_discovery.{protocol}")
+            if "auth" in entry and protocol != "ldap":
+                auth = entry["auth"]
+                if auth.get("type", "api_key") not in ("api_key", "private_key_jwt"):
+                    errors.append(f"{protocol} auth.type is invalid")
+
+        def no_file_sources(value, path=()):
+            if isinstance(value, dict):
+                for name, child in value.items():
+                    if str(name).endswith("_file"):
+                        errors.append(
+                            "runtime file fallback must be removed: "
+                            + ".".join((*path, str(name)))
+                        )
+                    no_file_sources(child, (*path, str(name)))
+            elif isinstance(value, list):
+                for child in value:
+                    no_file_sources(child, path)
+
+        no_file_sources(runtime)
+        canonical = authn.get("canonical", {})
+        expected_linking = (
+            scenario_data.get("authn", {}).get("account_linking", {}).get("strategy")
+        )
+        if canonical.get("account_linking", {}).get("strategy") != expected_linking:
+            errors.append(
+                "Runtime canonical account-linking strategy differs from the scenario data"
+            )
+        opaque_maps = {
+            "headers",
+            "query",
+            "body",
+            "claims",
+            "trusted_claims",
+            "attribute_mapping",
+            "settings",
+            "jwks",
+        }
+        indexed_maps = {
+            "applications",
+            "providers",
+            "clients",
+            "allow_link",
+            "eip155",
+            "bip122",
+        }
+        credential_fields = {
+            "private_key_base64",
+            "credential_encryption_key_base64",
+            "trust_ca_cert_base64",
+            "client_secret",
+            "api_key",
+            "bind_password",
+            "direct_context_hmac_key",
+        }
+
+        def inspect(value, path=()):
+            if isinstance(value, list):
+                for item in value:
+                    inspect(item, path)
+            elif isinstance(value, dict):
+                parent = path[-1] if path else ""
+                if parent in opaque_maps:
+                    return  # Protocol headers, claims, attributes and JWKs retain wire spelling.
+                for key, item in value.items():
+                    if parent not in indexed_maps and not re.fullmatch(
+                        r"[a-z][a-z0-9_]*", str(key)
+                    ):
+                        errors.append(
+                            "Runtime config key must use snake_case: "
+                            + ".".join((*path, str(key)))
+                        )
+                    if key in {
+                        "private_key",
+                        "private_key_b64",
+                        "certificate_b64",
+                        "credential_encryption_key",
+                    }:
+                        errors.append(
+                            "Runtime key/certificate material must use *_base64: "
+                            + ".".join((*path, key))
+                        )
+                    if key in credential_fields and isinstance(item, str):
+                        for variable in re.findall(r"\$\{([A-Z0-9_]+)\}", item):
+                            if not re.fullmatch(
+                                r"AG_[A-Z0-9]+_[A-Z0-9]+(?:_[A-Z0-9]+)+", variable
+                            ):
+                                errors.append(
+                                    "Explicit secret references must use AG_<MODULE>_<DOMAIN> names: "
+                                    + variable
+                                )
+                    inspect(item, (*path, str(key)))
+
+        inspect(runtime)
+
+    @staticmethod
     def _verify(_context: VerificationContext) -> VerificationResult:
         started = time.monotonic()
         errors: list[str] = []
         sql = E2EOtherDefinitions.AUTHGUARD_INIT_SQL_PATH.read_text(encoding="utf-8")
         scenario_data = json.loads(
             E2EOtherDefinitions.SCENARIOS_PATH.read_text(encoding="utf-8")
+        )
+        E2ES02ScenarioDataConsistencyVerifier._verify_runtime_fixture(
+            scenario_data, errors
         )
         mock_idp = (
             E2EOtherDefinitions.DEPLOY_DIR
@@ -71,9 +308,9 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
         keycloak = federation.get("keycloak", {})
         ldap = federation.get("ldap", {})
         provider_ids = {flow.get("provider_id") for flow in provider_flows}
-        if provider_ids != {"github", "google", "wechat", "wecom", "qq"}:
+        if provider_ids != {"github", "google", "wechat", "wecom", "qq", "entraid"}:
             errors.append(
-                "AuthN scenario data must cover GitHub, Google, WeChat, WeCom, and QQ provider flows"
+                "AuthN scenario data must cover GitHub, Google, WeChat, WeCom, QQ and tenant-pinned Entra provider flows"
             )
         protocols = {
             flow.get("provider_id"): flow.get("protocol") for flow in provider_flows
@@ -84,6 +321,7 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
             "wechat": "oauth2-like",
             "wecom": "oauth2-like",
             "qq": "oauth2-like",
+            "entraid": "oauth2",
         }:
             errors.append(
                 "mock IdP flows must stay OAuth/OAuth-like; OIDC belongs to Keycloak"
@@ -103,11 +341,17 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
             "/qq/oauth2.0/authorize": "get",
             "/qq/oauth2.0/token": "get",
             "/qq/oauth2.0/me": "get",
+            "/entraid/11111111-2222-3333-4444-555555555555/oauth2/v2.0/authorize": "get",
+            "/entraid/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token": "post",
+            "/entraid/graph/v1.0/me": "get",
+            "/directory/v1/<kind>/search": "get",
+            "/directory/v1/<kind>": "post",
+            "/directory/v1/<kind>/<identifier>": "route",
         }
         actual_mock_endpoints = {
             endpoint: method
             for method, endpoint in re.findall(
-                '@app\\.(get|post)\\("([^"{]+)"\\)', mock_idp
+                r'@app\.(get|post|route)\("([^"{]+)"', mock_idp
             )
         }
         expected_mock_endpoints = {
@@ -119,7 +363,7 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
         }
         if actual_mock_endpoints != expected_mock_endpoints:
             errors.append(
-                f"mock service routes must contain only OAuth-like provider contracts, healthz, and the explicit RPC timeout fault: actual={sorted(actual_mock_endpoints)}"
+                f"mock service routes must match the OAuth-like, directory, health and explicit fault contracts: actual={sorted(actual_mock_endpoints)}"
             )
         wire_contracts = (
             'return _authorize("github", "client_id")',
@@ -139,10 +383,10 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
             errors.append(f"mock IdP wire/docs contracts are incomplete: {missing}")
         if (
             linking.get("strategy") != "first-login"
-            or linking.get("email_auto_link") is not False
+            or linking.get("auto_binding_attribute") != "email"
         ):
             errors.append(
-                "AuthN 2C scenario data must use first-login without email auto-link"
+                "AuthN 2C scenario data must use first-login with explicit trusted binding attributes"
             )
         keycloak_users = keycloak.get("users", [])
         keycloak_groups = keycloak.get("groups", [])
@@ -170,7 +414,7 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
             )
         if not ldap.get("direct", {}).get("provider_id") or not ldap.get(
             "identity", {}
-        ).get("immutable_external_id"):
+        ).get("immutable_id_attribute"):
             errors.append(
                 "direct LDAP federation must define a provider and immutable identity"
             )
@@ -258,7 +502,7 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
             f"Shared authorization scenarios: {len(scenarios)}",
             f"Conditional gateway scenarios: {len(condition_scenarios)}",
             "CRUD, action isolation, *, **, explicit deny, IP, transport, MFA, and claims",
-            "AuthN covers realistic GitHub, Google, WeChat, WeCom, and QQ OAuth-like wire contracts",
+            "AuthN covers realistic OAuth-like contracts including tenant-pinned Entra; custom discovery uses its own directory API",
             "Enterprise federation covers Keycloak USER/GROUP/WORKLOAD and direct LDAP identity",
             "All five deployed Biz services assert functional 403 and zero-row data scopes for user/workload callers",
         ]

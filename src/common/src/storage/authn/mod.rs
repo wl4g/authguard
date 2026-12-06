@@ -32,12 +32,38 @@ pub enum IdentityRepositoryError {
 pub enum CredentialRepositoryError {
     #[error("credential key is already registered")]
     KeyConflict,
+    #[error("account activation requires an active USER Principal and unchanged credentials")]
+    ActivationRejected,
     #[error("credential repository failed: {0}")]
     Backend(String),
 }
 
+pub struct AccountActivation {
+    pub principal_id: String,
+    pub display_name: String,
+    pub create_principal: bool,
+    pub identity: ExternalIdentity,
+    pub password_id: String,
+    pub email: String,
+    pub password_hash: String,
+    pub totp: Option<TotpActivation>,
+    pub verified_totp_id: Option<String>,
+}
+
+pub struct TotpActivation {
+    pub id: String,
+    pub encrypted_secret: String,
+    pub counter: u64,
+}
+
 #[async_trait]
 pub trait CredentialRepository: Send + Sync {
+    /// Atomically binds the primary identity and its verified password/MFA credentials.
+    async fn activate_account(
+        &self,
+        activation: &AccountActivation,
+    ) -> Result<IamPrincipalInfo, CredentialRepositoryError>;
+
     async fn find_by_key(
         &self,
         issuer: &str,
@@ -83,6 +109,11 @@ pub trait CredentialRepository: Send + Sync {
 
 #[async_trait]
 pub trait IdentityBindingRepository: Send + Sync {
+    async fn find_principals_by_attribute(
+        &self,
+        attribute: &str,
+        value: &str,
+    ) -> Result<Vec<IamPrincipalInfo>, IdentityRepositoryError>;
     async fn find_principal(
         &self,
         id: &str,
@@ -106,15 +137,17 @@ pub trait IdentityBindingRepository: Send + Sync {
         principal_id: &str,
         provider: &str,
     ) -> Result<bool, IdentityRepositoryError>;
-    async fn rollback_identity_binding(
-        &self,
-        principal_id: &str,
-        identity: &ExternalIdentityKey,
-    ) -> Result<(), IdentityRepositoryError>;
 }
 
 #[async_trait]
 impl<T: IdentityBindingRepository + ?Sized> IdentityBindingRepository for Arc<T> {
+    async fn find_principals_by_attribute(
+        &self,
+        attribute: &str,
+        value: &str,
+    ) -> Result<Vec<IamPrincipalInfo>, IdentityRepositoryError> {
+        (**self).find_principals_by_attribute(attribute, value).await
+    }
     async fn find_principal(
         &self,
         id: &str,
@@ -147,13 +180,6 @@ impl<T: IdentityBindingRepository + ?Sized> IdentityBindingRepository for Arc<T>
         provider: &str,
     ) -> Result<bool, IdentityRepositoryError> {
         (**self).principal_has_provider(principal_id, provider).await
-    }
-    async fn rollback_identity_binding(
-        &self,
-        principal_id: &str,
-        identity: &ExternalIdentityKey,
-    ) -> Result<(), IdentityRepositoryError> {
-        (**self).rollback_identity_binding(principal_id, identity).await
     }
 }
 

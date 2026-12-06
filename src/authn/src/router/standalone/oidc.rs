@@ -17,7 +17,7 @@ impl OidcStandaloneRouter {
             .with_state(oidc)
     }
     pub(crate) fn router(handler: Arc<OidcStandaloneHandler>) -> Router {
-        let cors = OidcStandaloneHandler::cors_layer(&handler.oidc.config.oidc);
+        let cors = OidcStandaloneHandler::cors_layer(&handler.oidc.config.standalone.oidc);
         Router::new()
             .route("/auth/oidc/{operation}", any(OidcStandaloneHandler::unsupported))
             .route("/.well-known/openid-configuration", get(OidcStandaloneHandler::discovery))

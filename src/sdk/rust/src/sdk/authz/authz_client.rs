@@ -9,12 +9,13 @@ use std::sync::Arc;
 
 pub struct AuthguardAuthzClient {
     resolvers: Vec<Arc<dyn IAccessContextResolver>>,
+    gateway: Option<super::filter::gateway_token::GatewayTokenVerifier>,
 }
 
 impl AuthguardAuthzClient {
     #[must_use]
     pub fn new(resolvers: Vec<Arc<dyn IAccessContextResolver>>) -> Self {
-        Self { resolvers }
+        Self { resolvers, gateway: None }
     }
 
     /// Loads direct-context verification and an optional gRPC scope resolver.
@@ -27,17 +28,27 @@ impl AuthguardAuthzClient {
         if std::env::var(GRPC_TARGET_ENV).is_ok_and(|value| !value.trim().is_empty()) {
             resolvers.push(Arc::new(GrpcAccessContextResolver::from_env()?));
         }
-        Ok(Self::new(resolvers))
+        Ok(Self { resolvers, gateway: None })
+    }
+
+    /// Binds token verification to the application ID declared by the business service.
+    ///
+    /// # Errors
+    /// Rejects missing public keys or an empty application ID.
+    pub fn for_application(mut self, application: &str) -> Result<Self, AccessError> {
+        self.gateway =
+            Some(super::filter::gateway_token::GatewayTokenVerifier::from_env(application)?);
+        Ok(self)
     }
 
     #[must_use]
     pub fn for_http_filter(&self) -> HttpHeaderAccessFilter {
-        HttpHeaderAccessFilter::new(self.resolvers.clone())
+        HttpHeaderAccessFilter { access_filter: self.for_access_filter() }
     }
 
     #[must_use]
     pub fn for_access_filter(&self) -> AccessFilter {
-        AccessFilter::new(self.resolvers.clone())
+        AccessFilter { resolvers: self.resolvers.clone(), gateway: self.gateway.clone() }
     }
 
     /// Compiles the current request's action-bound SQL scope.

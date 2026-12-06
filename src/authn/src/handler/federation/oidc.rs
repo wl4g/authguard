@@ -56,7 +56,7 @@ impl OidcFederationHandler {
             challenges,
             oidc: server.oidc.clone(),
             principals: server.principals.clone(),
-            challenge_ttl: config.challenge_ttl,
+            challenge_ttl: config.canonical.challenge_ttl,
             metrics,
         }))
     }
@@ -101,10 +101,8 @@ impl OidcFederationHandler {
         let started = Instant::now();
         let result = async {
             let application = authguard_common::config::AppConfig::get();
-            let resolver = crate::router::appresolver::ApplicationResolver::new(
-                application.get_authn(),
-                headers,
-            );
+            let resolver =
+                crate::router::appresolver::ApplicationResolver::new(&application, headers);
             let return_uri = resolver.validate_return_to(&return_uri)?;
             let server = state
                 .providers

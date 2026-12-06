@@ -13,3 +13,17 @@ fn parses_batch_api_command() {
         .expect("valid API command");
     assert!(matches!(command.operation, ConsoleOperation::List { limit: 5, .. }));
 }
+
+#[test]
+fn console_requires_an_https_origin_without_credentials() {
+    assert!(ConsoleClient::new("https://authguard.namespace.svc:9090", "token".into()).is_ok());
+    for endpoint in [
+        "http://authguard.namespace.svc:9090",
+        "https://user:password@authguard.namespace.svc:9090",
+        "https://authguard.namespace.svc:9090/api/v1",
+        "https://authguard.namespace.svc:9090?token=secret",
+        "https://authguard.namespace.svc:9090#fragment",
+    ] {
+        assert!(ConsoleClient::new(endpoint, "token".into()).is_err());
+    }
+}

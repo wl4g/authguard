@@ -37,7 +37,7 @@ impl LdapFederationHandler {
         metrics: AuthnMetrics,
         server: &AuthnServer,
     ) -> anyhow::Result<Option<Self>> {
-        let config = AppConfig::get().get_authn().ldap.clone();
+        let config = AppConfig::get().get_authn().federation.ldap.clone();
         if !config.enabled {
             return Ok(None);
         }
@@ -57,11 +57,9 @@ impl LdapFederationHandler {
     ) -> Result<LoginResponse, ApiError> {
         let started = Instant::now();
         let result = async {
-            let return_to = crate::router::appresolver::ApplicationResolver::new(
-                AppConfig::get().get_authn(),
-                &headers,
-            )
-            .validate_return_to(&request.return_to)?;
+            let return_to =
+                crate::router::appresolver::ApplicationResolver::new(&AppConfig::get(), &headers)
+                    .validate_return_to(&request.return_to)?;
             let identity = handler.provider.authenticate(&request.login, &request.password).await?;
             let mut authentication = AuthenticationResult::new(identity, ["pwd"], None, Utc::now());
             handler
@@ -86,7 +84,7 @@ impl LdapFederationHandler {
         }
         .await;
         handler.metrics.record_flow(
-            &handler.provider.config.provider_id,
+            "ldap",
             "ldap_password",
             result.as_ref().err().map_or("success", ApiError::metric_outcome),
             started.elapsed().as_secs_f64(),

@@ -20,6 +20,14 @@ import (
 	"authguard/sdk/golang/pkg/sdk/authn/workloadidentity"
 )
 
+func workloadIdentity(options workloadidentity.WorkloadIdentityOptions) (*workloadidentity.WorkloadIdentityClient, error) {
+	entry, err := authn.NewAuthguardAuthnClient(options)
+	if err != nil {
+		return nil, err
+	}
+	return entry.ForWorkloadIdentity()
+}
+
 func serverURL(request *http.Request) string { return "http://" + request.Host }
 
 func TestAuthguardSingleflightEncodingAndConditionalInvalidation(test *testing.T) {
@@ -42,7 +50,7 @@ func TestAuthguardSingleflightEncodingAndConditionalInvalidation(test *testing.T
 		fmt.Fprintf(response, `{"access_token":"authguard-token-%d","token_type":"Bearer","expires_in":600}`, count.Add(1))
 	}))
 	defer server.Close()
-	client, err := authn.AuthguardAuthnClient.ForWorkloadIdentity(workloadidentity.WorkloadIdentityOptions{TokenEndpoint: server.URL, ClientID: "workload:中", KeyID: "primary", PrivateKeyFile: "../../../testdata/workload-key.pem", AllowInsecureLoopback: true})
+	client, err := workloadIdentity(workloadidentity.WorkloadIdentityOptions{TokenEndpoint: server.URL, ClientID: "workload:中", KeyID: "primary", PrivateKeyFile: "../../../testdata/workload-key.pem", AllowInsecureLoopback: true})
 	if err != nil {
 		test.Fatal(err)
 	}
@@ -89,7 +97,7 @@ func TestAuthguardRefreshFailureDoesNotReturnStaleToken(test *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client, _ := authn.AuthguardAuthnClient.ForWorkloadIdentity(workloadidentity.WorkloadIdentityOptions{TokenEndpoint: server.URL, ClientID: "browser", KeyID: "primary", PrivateKeyFile: "../../../testdata/workload-key.pem", AllowInsecureLoopback: true, MaxCacheTTL: time.Second})
+	client, _ := workloadIdentity(workloadidentity.WorkloadIdentityOptions{TokenEndpoint: server.URL, ClientID: "browser", KeyID: "primary", PrivateKeyFile: "../../../testdata/workload-key.pem", AllowInsecureLoopback: true, MaxCacheTTL: time.Second})
 	if _, err := client.AccessToken(context.Background()); err != nil {
 		test.Fatal(err)
 	}
@@ -128,9 +136,17 @@ func TestAuthguardPrivateKeyFileAndTLSCA(test *testing.T) {
 	test.Setenv("AUTHGUARD__SDK__AUTHN__PRIVATE_KEY_FILE", file)
 	test.Setenv("AUTHGUARD__SDK__AUTHN__TLS_CA_FILE", ca)
 	test.Setenv("AUTHGUARD__SDK__AUTHN__SCOPE", "api")
-	client, err := authn.AuthguardAuthnClient.FromEnv()
+	entry, err := authn.NewAuthguardAuthnClientFromEnv()
 	if err != nil {
 		test.Fatal(err)
+	}
+	client, err := entry.ForWorkloadIdentity()
+	if err != nil {
+		test.Fatal(err)
+	}
+	again, err := entry.ForWorkloadIdentity()
+	if err != nil || again != client {
+		test.Fatal("entry did not reuse its workload feature")
 	}
 	if _, err = client.AccessToken(context.Background()); err != nil {
 		test.Fatal(err)
@@ -159,7 +175,7 @@ func TestAuthguardRejectsMalformedResponsesRedirectsAndTimeouts(test *testing.T)
 				fmt.Fprint(response, body)
 			}))
 			defer server.Close()
-			client, _ := authn.AuthguardAuthnClient.ForWorkloadIdentity(workloadidentity.WorkloadIdentityOptions{TokenEndpoint: server.URL, ClientID: "browser", KeyID: "primary", PrivateKeyFile: "../../../testdata/workload-key.pem", AllowInsecureLoopback: true})
+			client, _ := workloadIdentity(workloadidentity.WorkloadIdentityOptions{TokenEndpoint: server.URL, ClientID: "browser", KeyID: "primary", PrivateKeyFile: "../../../testdata/workload-key.pem", AllowInsecureLoopback: true})
 			if _, err := client.AccessToken(context.Background()); err == nil {
 				test.Fatal("accepted malformed token response")
 			}
@@ -174,7 +190,7 @@ func TestAuthguardRejectsMalformedResponsesRedirectsAndTimeouts(test *testing.T)
 				response.WriteHeader(302)
 			}
 		}))
-		client, _ := authn.AuthguardAuthnClient.ForWorkloadIdentity(workloadidentity.WorkloadIdentityOptions{TokenEndpoint: server.URL, ClientID: "browser", KeyID: "primary", PrivateKeyFile: "../../../testdata/workload-key.pem", AllowInsecureLoopback: true, Timeout: 15 * time.Millisecond})
+		client, _ := workloadIdentity(workloadidentity.WorkloadIdentityOptions{TokenEndpoint: server.URL, ClientID: "browser", KeyID: "primary", PrivateKeyFile: "../../../testdata/workload-key.pem", AllowInsecureLoopback: true, Timeout: 15 * time.Millisecond})
 		if _, err := client.AccessToken(context.Background()); err == nil {
 			test.Fatal("accepted redirect or timeout")
 		}
@@ -184,7 +200,7 @@ func TestAuthguardRejectsMalformedResponsesRedirectsAndTimeouts(test *testing.T)
 
 func TestAuthguardRejectsUnsafeConfiguration(test *testing.T) {
 	for _, endpoint := range []string{"http://example.com/auth/token", "https://user:secret@example.com/auth/token", "https://example.com/auth/token#fragment"} {
-		if _, err := authn.AuthguardAuthnClient.ForWorkloadIdentity(workloadidentity.WorkloadIdentityOptions{TokenEndpoint: endpoint, ClientID: "browser", KeyID: "primary", PrivateKeyFile: "../../../testdata/workload-key.pem", AllowInsecureLoopback: true}); err == nil {
+		if _, err := workloadIdentity(workloadidentity.WorkloadIdentityOptions{TokenEndpoint: endpoint, ClientID: "browser", KeyID: "primary", PrivateKeyFile: "../../../testdata/workload-key.pem", AllowInsecureLoopback: true}); err == nil {
 			test.Fatal("accepted unsafe endpoint")
 		}
 	}
@@ -194,9 +210,17 @@ func TestAuthguardAuthnClientExample(test *testing.T) {
 	if os.Getenv("AUTHGUARD_E2E_SDK_EXAMPLE") != "true" {
 		test.Skip("Invoked by the platform E2E runner")
 	}
-	client, err := authn.AuthguardAuthnClient.ForWorkloadIdentity()
+	entry, err := authn.NewAuthguardAuthnClientFromEnv()
 	if err != nil {
 		test.Fatal(err)
+	}
+	client, err := entry.ForWorkloadIdentity()
+	if err != nil {
+		test.Fatal(err)
+	}
+	again, err := entry.ForWorkloadIdentity()
+	if err != nil || again != client {
+		test.Fatal("entry did not reuse its workload feature")
 	}
 	ctx := context.Background()
 	first, err := client.AccessToken(ctx)

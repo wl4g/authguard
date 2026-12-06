@@ -36,10 +36,10 @@ class authguard_fixture_handler(BaseHTTPRequestHandler):
         elif authguard_path == '/.well-known/authn.json':
             authguard_json = {
                 'version': '2', 'bizApp': None,
-                'federation': {protocol: {'enabled': False, 'providers': []} for protocol in ('ldap', 'oauth2', 'oidc', 'saml')},
+                'federation': {protocol: {'enabled': False, 'providers': []} for protocol in ('ldap', 'oauth2', 'oidc', 'saml2')},
                 'standalone': {
                     'oidc': {'enabled': False},
-                    'password': {'enabled': True, 'totp': {'enabled': False}, 'loginEndpoint': '/auth/password/verify', 'registrationEndpoint': '/auth/password/register'},
+                    'password': {'enabled': True, 'totp': {'enabled': False}, 'loginEndpoint': '/auth/password/verify', 'registrationEndpoint': '/auth/password/register', 'registration': {'public': {'enabled': False, 'siteKey': '', 'widgetScript': '', 'action': 'registration'}, 'invitation': {'enabled': True}, 'challengeTtlSeconds': 3600, 'activationInfoEndpoint': '/auth/password/activation/info', 'activationChallengeEndpoint': '/auth/password/activation/challenge', 'activationVerifyEndpoint': '/auth/password/activation/verify', 'linkEndpoint': '/auth/password/link'}},
                     'webauthn': {'enabled': True, 'registrationChallengeEndpoint': '/auth/webauthn/register/challenge', 'registrationVerifyEndpoint': '/auth/webauthn/register/verify', 'authenticationChallengeEndpoint': '/auth/webauthn/authenticate/challenge', 'authenticationVerifyEndpoint': '/auth/webauthn/authenticate/verify'},
                     'wallet': {'enabled': False, 'chains': [], 'contractVerificationChains': []},
                 },
@@ -927,7 +927,7 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
         expect(authguard_page.locator('.authguard-login-card')).to_have_attribute('aria-busy', 'false')
         for authguard_test_id in ('login-password-submit', 'login-webauthn', 'login-wallet'):
             expect(authguard_page.get_by_test_id(authguard_test_id)).to_have_count(0)
-        for authguard_protocol in ('oauth2', 'oidc', 'saml'):
+        for authguard_protocol in ('oauth2', 'oidc', 'saml2'):
             for authguard_group_enabled, authguard_provider_enabled in ((True, False), (False, True), (True, True)):
                 authguard_meta = authguard_empty()
                 authguard_meta['federation'][authguard_protocol] = {'enabled': authguard_group_enabled, 'providers': [{'enabled': authguard_provider_enabled, 'id': 'corporate-' + authguard_protocol, 'issuer': 'https://idp.example', 'authorizationEndpoint': '/auth/federation/' + authguard_protocol + '/corporate/connect'}]}

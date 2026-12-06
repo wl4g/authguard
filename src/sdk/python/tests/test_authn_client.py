@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives import serialization, hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 
 from sdk.authn import AuthguardAuthnClient
-from sdk.authn.workloadidentity import WorkloadIdentityError
+from sdk.authn.workloadidentity import WorkloadIdentityClient, WorkloadIdentityError
 
 
 class WorkloadIdentityClientTest(unittest.TestCase):
@@ -72,13 +72,22 @@ class WorkloadIdentityClientTest(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
 
     def client(self, **options):
-        return AuthguardAuthnClient.for_workload_identity(
+        return WorkloadIdentityClient(
             token_endpoint=self.endpoint,
             client_id="workload:中",
             key_id="primary",
             allow_insecure_loopback=True,
             **({"private_key_file": str(self.key_file)} | options),
         )
+
+    def test_entry_reuses_feature_and_its_cache(self):
+        identity = self.client()
+        authn_client = AuthguardAuthnClient(identity)
+        self.assertIs(identity, authn_client.for_workload_identity())
+        self.assertIs(identity, authn_client.for_workload_identity())
+        authn_client.for_workload_identity().get_access_token()
+        authn_client.for_workload_identity().get_access_token()
+        self.assertEqual(len(self.requests), 1)
 
     def test_basic_encoding_cache_singleflight_and_conditional_invalidation(self):
         client = self.client()
@@ -165,7 +174,7 @@ class WorkloadIdentityClientTest(unittest.TestCase):
             "https://example.com/auth/oidc/token#fragment",
         ):
             with self.assertRaises(ValueError):
-                AuthguardAuthnClient.for_workload_identity(
+                WorkloadIdentityClient(
                     token_endpoint=endpoint,
                     client_id="x",
                     key_id="primary",
@@ -173,7 +182,7 @@ class WorkloadIdentityClientTest(unittest.TestCase):
                     allow_insecure_loopback=True,
                 )
         with self.assertRaises(ValueError):
-            AuthguardAuthnClient.for_workload_identity(
+            WorkloadIdentityClient(
                 token_endpoint=self.endpoint,
                 client_id="workload",
                 key_id="",
@@ -188,7 +197,10 @@ class AuthnClientExampleTest(unittest.TestCase):
         "Invoked by the platform E2E runner",
     )
     def test_authguard_authn_client_example(self):
-        client = AuthguardAuthnClient.for_workload_identity()
+        authn_client = AuthguardAuthnClient.from_env()
+        self.assertIsInstance(authn_client, AuthguardAuthnClient)
+        client = authn_client.for_workload_identity()
+        self.assertIs(client, authn_client.for_workload_identity())
         first = client.get_access_token()
         assert client.get_access_token() == first
         client.invalidate_access_token(first)

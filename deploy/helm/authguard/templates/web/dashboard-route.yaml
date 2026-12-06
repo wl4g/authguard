@@ -2,7 +2,9 @@
      that is not used by a business application's Hosted Login. */}}
 {{- $web := .Values.authguard.web -}}
 {{- $ext := .Values.envoy_gateway.ext_authz -}}
-{{- if and $web.enabled $web.route.dashboard.enabled .Values.authguard.authz.enabled .Values.authguard.authz.api.enabled $ext.authnRoute.enabled }}
+{{- $apiPort := "" -}}
+{{- if .Values.authguard.authz.enabled -}}{{- $apiPort = include "authguard.serverPort" (dict "root" . "role" "authz" "bind" "api_http_bind") -}}{{- end -}}
+{{- if and $web.enabled $web.route.dashboard.enabled .Values.authguard.authz.enabled $apiPort $ext.authnRoute.enabled }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -12,6 +14,7 @@ metadata:
 spec:
   parentRefs:
     - name: {{ $ext.gateway.name }}
+      sectionName: https
   {{- with $web.route.dashboard.hostnames }}
   hostnames:
     {{- toYaml . | nindent 4 }}

@@ -1,12 +1,14 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use reqwest::{Client, StatusCode, Url};
 use serde_json::Value;
 
+use super::auth::bearer_provider;
+use super::http::{discovery_client, response_json};
 use super::{
-    validate_search_query, ExternalPrincipalRef, IPrincipalDiscovery, PrincipalDiscoveryError,
-    PrincipalProjection, PrincipalSearchPage, PrincipalSearchQuery,
+    validate_search_query, BearerTokenProvider, ExternalPrincipalRef, IPrincipalDiscovery,
+    PrincipalDiscoveryError, PrincipalProjection, PrincipalSearchPage, PrincipalSearchQuery,
 };
 use crate::config::{
     CustomPrincipalDiscoveryProperties, CustomRequestBindingProperties,
@@ -37,7 +39,8 @@ pub struct CustomPrincipalDiscovery {
     base_url: Url,
     request: CustomRequestBindingProperties,
     response: CustomResponseMappingProperties,
-    jwt_token: String,
+    bearer_tokens: Arc<dyn BearerTokenProvider>,
+    response_max_bytes: usize,
     max_page_size: u32,
     client: Client,
 }
@@ -60,27 +63,26 @@ impl CustomPrincipalDiscovery {
         config: &CustomPrincipalDiscoveryProperties,
     ) -> Result<Self, PrincipalDiscoveryError> {
         validate_config(config)?;
-        let base_url = parse_endpoint("url", &config.url, config.allow_insecure_http)?;
-        validate_request_path(&config.request.path)?;
-        validate_body_template(config.request.body_template.as_deref())?;
-        validate_array_path(&config.response.array_path)?;
-        let client = Client::builder()
-            .connect_timeout(config.connect_timeout)
-            .timeout(config.request_timeout)
-            .user_agent(concat!("authguard/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|error| {
-                PrincipalDiscoveryError::InvalidConfiguration(format!(
-                    "cannot construct custom HTTP client: {error}"
-                ))
-            })?;
+        let base_url = parse_endpoint("url", &config.endpoint, config.allow_insecure_http)?;
+        validate_request_path(&config.request_params.path)?;
+        validate_body_template(config.request_params.body_template.as_deref())?;
+        validate_array_path(&config.response_extractor.array_path)?;
+        let client =
+            discovery_client(config.tls.as_ref(), config.connect_timeout, config.request_timeout)?;
         Ok(Self {
-            provider_id: config.discovery_id.clone(),
-            issuer: config.issuer.clone(),
+            provider_id: "custom".into(),
+            issuer: config.issuer().to_string(),
             base_url,
-            request: config.request.clone(),
-            response: config.response.clone(),
-            jwt_token: config.jwt_token.clone(),
+            request: config.request_params.clone(),
+            response: config.response_extractor.clone(),
+            bearer_tokens: bearer_provider(
+                "custom",
+                &config.auth,
+                client.clone(),
+                "",
+                config.allow_insecure_http,
+            )?,
+            response_max_bytes: config.response_max_bytes,
             max_page_size: config.max_page_size,
             client,
         })
@@ -128,7 +130,7 @@ impl CustomPrincipalDiscovery {
             .append_pair(&self.request.limit_param, &limit.to_string());
         let body = self.request.body_template.as_deref().map(|template| {
             Self::render(template, |placeholder| match placeholder {
-                SEARCH_PLACEHOLDER => Some(query.text.trim().to_string()),
+                SEARCH_PLACEHOLDER => Some(json_string_content(query.text.trim())),
                 OFFSET_PLACEHOLDER => Some(offset.to_string()),
                 LIMIT_PLACEHOLDER => Some(limit.to_string()),
                 KIND_PLACEHOLDER => Some(Self::kind_placeholder_value(kind).to_string()),
@@ -152,7 +154,12 @@ impl CustomPrincipalDiscovery {
         url.query_pairs_mut().append_pair(&self.request.external_id_param, external_id);
         let body = self.request.body_template.as_deref().map(|template| {
             Self::render(template, |placeholder| match placeholder {
-                EXTERNAL_ID_PLACEHOLDER => Some(external_id.to_string()),
+                EXTERNAL_ID_PLACEHOLDER | SEARCH_PLACEHOLDER => {
+                    Some(json_string_content(external_id))
+                }
+                KIND_PLACEHOLDER => Some(Self::kind_placeholder_value(kind).to_string()),
+                OFFSET_PLACEHOLDER => Some("0".into()),
+                LIMIT_PLACEHOLDER => Some("1".into()),
                 _ => None,
             })
         });
@@ -175,7 +182,8 @@ impl CustomPrincipalDiscovery {
     fn cursor_stream(kind: PrincipalKind) -> &'static str {
         match kind {
             PrincipalKind::Group => GROUPS_CURSOR_STREAM,
-            PrincipalKind::User | PrincipalKind::Workload => USERS_CURSOR_STREAM,
+            PrincipalKind::User => USERS_CURSOR_STREAM,
+            PrincipalKind::Workload => "workloads",
         }
     }
 
@@ -216,12 +224,12 @@ impl CustomPrincipalDiscovery {
         let offset = self.stream_offset(query, Self::cursor_stream(kind))?;
         let limit = query.per_provider_limit.min(self.max_page_size);
         let request = self.search_request(query, kind, offset, limit)?;
-        let response = self.send(request, "search").await?.json::<Value>().await.map_err(|_| {
-            PrincipalDiscoveryError::InvalidResponse {
-                provider_id: self.provider_id.clone(),
-                message: "custom search response is not valid JSON".to_string(),
-            }
-        })?;
+        let response: Value = response_json(
+            &self.provider_id,
+            self.send(request, "search").await?,
+            self.response_max_bytes,
+        )
+        .await?;
         let items = select_array(&self.response.array_path, &response).ok_or_else(|| {
             PrincipalDiscoveryError::InvalidResponse {
                 provider_id: self.provider_id.clone(),
@@ -245,15 +253,15 @@ impl CustomPrincipalDiscovery {
         Ok(PrincipalSearchPage { principals, next_cursors })
     }
 
-    fn request_builder(&self, request: CustomHttpRequest) -> reqwest::RequestBuilder {
+    fn request_builder(&self, request: CustomHttpRequest, token: &str) -> reqwest::RequestBuilder {
         if let Some(body) = request.body {
             self.client
                 .post(request.url)
-                .bearer_auth(&self.jwt_token)
+                .bearer_auth(token)
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(body)
         } else {
-            self.client.get(request.url).bearer_auth(&self.jwt_token)
+            self.client.get(request.url).bearer_auth(token)
         }
     }
 
@@ -262,11 +270,15 @@ impl CustomPrincipalDiscovery {
         request: CustomHttpRequest,
         operation: &'static str,
     ) -> Result<reqwest::Response, PrincipalDiscoveryError> {
+        let token = self.bearer_tokens.bearer_token().await?;
         let response = self
-            .request_builder(request)
+            .request_builder(request, &token)
             .send()
             .await
             .map_err(|error| transport_error(&self.provider_id, operation, &error))?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.bearer_tokens.invalidate_bearer_token(&token).await;
+        }
         ensure_success(&self.provider_id, operation, response.status())?;
         Ok(response)
     }
@@ -300,7 +312,8 @@ impl CustomPrincipalDiscovery {
         });
         let external_id = match kind {
             PrincipalKind::Group => format!("group:{external_id}"),
-            PrincipalKind::User | PrincipalKind::Workload => external_id.to_string(),
+            PrincipalKind::User => external_id.to_string(),
+            PrincipalKind::Workload => format!("workload:{external_id}"),
         };
         let display_name = object
             .get(&self.response.display_name_attr)
@@ -364,31 +377,24 @@ impl IPrincipalDiscovery<PrincipalSearchQuery> for CustomPrincipalDiscovery {
         query: PrincipalSearchQuery,
     ) -> Result<Self::Output, PrincipalDiscoveryError> {
         validate_search_query(&query)?;
-        let search_users = Self::supports_kind(&query, PrincipalKind::User)
-            || Self::supports_kind(&query, PrincipalKind::Workload);
-        let search_groups = Self::supports_kind(&query, PrincipalKind::Group);
-        if !search_users && !search_groups {
-            return Ok(PrincipalSearchPage::default());
-        }
-        let user_kind = if Self::supports_kind(&query, PrincipalKind::Workload) {
-            PrincipalKind::Workload
-        } else {
-            PrincipalKind::User
-        };
-        match (search_users, search_groups) {
-            (true, true) => {
-                let (mut users, groups) = tokio::try_join!(
-                    self.request_kind(user_kind, &query),
-                    self.request_kind(PrincipalKind::Group, &query)
-                )?;
-                users.principals.extend(groups.principals);
-                users.next_cursors.extend(groups.next_cursors);
-                Ok(users)
+        let query = &query;
+        let request = |kind| async move {
+            if Self::supports_kind(query, kind) {
+                self.request_kind(kind, query).await
+            } else {
+                Ok(PrincipalSearchPage::default())
             }
-            (true, false) => self.request_kind(user_kind, &query).await,
-            (false, true) => self.request_kind(PrincipalKind::Group, &query).await,
-            (false, false) => Ok(PrincipalSearchPage::default()),
-        }
+        };
+        let (mut users, workloads, groups) = tokio::try_join!(
+            request(PrincipalKind::User),
+            request(PrincipalKind::Workload),
+            request(PrincipalKind::Group)
+        )?;
+        users.principals.extend(workloads.principals);
+        users.principals.extend(groups.principals);
+        users.next_cursors.extend(workloads.next_cursors);
+        users.next_cursors.extend(groups.next_cursors);
+        Ok(users)
     }
 
     async fn resolve_principal(
@@ -410,26 +416,29 @@ impl IPrincipalDiscovery<PrincipalSearchQuery> for CustomPrincipalDiscovery {
                 "principal external_id must be canonical and non-empty".to_string(),
             ));
         }
-        let (kind, external_id) = match reference.external_id.strip_prefix("group:") {
-            Some(id) if !id.is_empty() => (PrincipalKind::Group, id),
-            _ => (PrincipalKind::User, reference.external_id.as_str()),
+        let (kind, external_id) = if let Some(id) = reference.external_id.strip_prefix("group:") {
+            (PrincipalKind::Group, id)
+        } else if let Some(id) = reference.external_id.strip_prefix("workload:") {
+            (PrincipalKind::Workload, id)
+        } else {
+            (PrincipalKind::User, reference.external_id.as_str())
         };
         let request = self.resolve_request(external_id, kind)?;
+        let token = self.bearer_tokens.bearer_token().await?;
         let response = self
-            .request_builder(request)
+            .request_builder(request, &token)
             .send()
             .await
             .map_err(|error| transport_error(&self.provider_id, "resolve", &error))?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.bearer_tokens.invalidate_bearer_token(&token).await;
+        }
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
         ensure_success(&self.provider_id, "resolve", response.status())?;
-        let payload = response.json::<Value>().await.map_err(|_| {
-            PrincipalDiscoveryError::InvalidResponse {
-                provider_id: self.provider_id.clone(),
-                message: "custom resolve response is not valid JSON".to_string(),
-            }
-        })?;
+        let payload: Value =
+            response_json(&self.provider_id, response, self.response_max_bytes).await?;
         let entry = payload
             .as_object()
             .and_then(|object| object.get(&self.response.id_attr))
@@ -449,25 +458,14 @@ impl IPrincipalDiscovery<PrincipalSearchQuery> for CustomPrincipalDiscovery {
     }
 }
 
+fn json_string_content(value: &str) -> String {
+    let encoded = serde_json::to_string(value).expect("strings are JSON serializable");
+    encoded[1..encoded.len() - 1].to_string()
+}
+
 fn validate_config(
     config: &CustomPrincipalDiscoveryProperties,
 ) -> Result<(), PrincipalDiscoveryError> {
-    if config.discovery_id.trim().is_empty()
-        || config.discovery_id.trim() != config.discovery_id
-        || config.issuer.trim().is_empty()
-        || config.issuer.trim() != config.issuer
-    {
-        return Err(PrincipalDiscoveryError::InvalidConfiguration(
-            "HTTP discovery provider_id and issuer must be non-empty and have no surrounding whitespace"
-                .to_string(),
-        ));
-    }
-    if config.jwt_token.trim().is_empty() || config.jwt_token.trim() != config.jwt_token {
-        return Err(PrincipalDiscoveryError::InvalidConfiguration(
-            "HTTP discovery jwt_token must be non-empty and have no surrounding whitespace"
-                .to_string(),
-        ));
-    }
     if config.connect_timeout.is_zero() || config.request_timeout.is_zero() {
         return Err(PrincipalDiscoveryError::InvalidConfiguration(
             "HTTP discovery request timeouts must be positive".to_string(),
@@ -480,12 +478,12 @@ fn validate_config(
         )));
     }
     for (name, value) in [
-        ("text_param", &config.request.text_param),
-        ("offset_param", &config.request.offset_param),
-        ("limit_param", &config.request.limit_param),
-        ("external_id_param", &config.request.external_id_param),
-        ("id_attr", &config.response.id_attr),
-        ("display_name_attr", &config.response.display_name_attr),
+        ("text_param", &config.request_params.text_param),
+        ("offset_param", &config.request_params.offset_param),
+        ("limit_param", &config.request_params.limit_param),
+        ("external_id_param", &config.request_params.external_id_param),
+        ("id_attr", &config.response_extractor.id_attr),
+        ("display_name_attr", &config.response_extractor.display_name_attr),
     ] {
         if value.trim().is_empty() {
             return Err(PrincipalDiscoveryError::InvalidConfiguration(format!(
@@ -500,9 +498,13 @@ fn validate_body_template(template: Option<&str>) -> Result<(), PrincipalDiscove
     let Some(template) = template else {
         return Ok(());
     };
-    if serde_json::from_str::<Value>(template).is_err() {
+    let rendered = CustomPrincipalDiscovery::render(template, |placeholder| match placeholder {
+        OFFSET_PLACEHOLDER | LIMIT_PLACEHOLDER => Some("0".to_string()),
+        _ => None,
+    });
+    if serde_json::from_str::<Value>(&rendered).is_err() {
         return Err(PrincipalDiscoveryError::InvalidConfiguration(
-            "HTTP discovery request.body_template must be valid JSON".to_string(),
+            "HTTP discovery request_params.body_template must be valid JSON".to_string(),
         ));
     }
     Ok(())
@@ -518,7 +520,7 @@ fn validate_request_path(path: &str) -> Result<(), PrincipalDiscoveryError> {
         || path.contains('#')
     {
         return Err(PrincipalDiscoveryError::InvalidConfiguration(
-            "HTTP discovery request.path must be a non-empty relative path such as `users/search`"
+            "HTTP discovery request_params.path must be a non-empty relative path such as `users/search`"
                 .to_string(),
         ));
     }
@@ -533,7 +535,7 @@ fn validate_array_path(path: &str) -> Result<(), PrincipalDiscoveryError> {
     }
     if !path.starts_with('/') || path.split('/').skip(1).any(str::is_empty) {
         return Err(PrincipalDiscoveryError::InvalidConfiguration(
-            "HTTP discovery response.array_path must be empty or a JSON pointer such as `/data/items`"
+            "HTTP discovery response_extractor.array_path must be empty or a JSON pointer such as `/data/items`"
                 .to_string(),
         ));
     }

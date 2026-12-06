@@ -1,0 +1,63 @@
+{{- if .Values.support.enabled }}
+{{ include "customer-growth-e2e.certificate" (dict "root" . "name" "mailpit") }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mailpit-credentials
+type: Opaque
+stringData:
+  auth: {{ printf "%s:%s" .Values.mailpit.username .Values.mailpit.password | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mailpit
+spec:
+  selector: {app.kubernetes.io/instance: {{ .Release.Name | quote }}, app.kubernetes.io/component: mailpit}
+  ports:
+    - {name: smtp, port: 1025, targetPort: smtp}
+    - {name: https, port: 8025, targetPort: https, appProtocol: https}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mailpit
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/instance: {{ .Release.Name | quote }}, app.kubernetes.io/component: mailpit}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/instance: {{ .Release.Name | quote }}, app.kubernetes.io/component: mailpit}
+    spec:
+      automountServiceAccountToken: false
+      volumes:
+        - {name: tls, secret: {secretName: mailpit-tls}}
+        - {name: tmp, emptyDir: {sizeLimit: 128Mi}}
+      containers:
+        - name: mailpit
+          image: {{ .Values.mailpit.image | quote }}
+          imagePullPolicy: {{ .Values.mailpit.pullPolicy }}
+          ports: [{name: smtp, containerPort: 1025}, {name: https, containerPort: 8025}]
+          volumeMounts:
+            - {name: tls, mountPath: /etc/authguard/tls, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          env:
+            - {name: MP_UI_TLS_CERT, value: /etc/authguard/tls/tls.crt}
+            - {name: MP_UI_TLS_KEY, value: /etc/authguard/tls/tls.key}
+            - {name: MP_SMTP_TLS_CERT, value: /etc/authguard/tls/tls.crt}
+            - {name: MP_SMTP_TLS_KEY, value: /etc/authguard/tls/tls.key}
+            - {name: MP_SMTP_REQUIRE_STARTTLS, value: 'true'}
+            - {name: MP_SMTP_DISABLE_RDNS, value: 'true'}
+            - {name: MP_DISABLE_VERSION_CHECK, value: 'true'}
+            - {name: MP_MAX_MESSAGES, value: '500'}
+            - name: MP_UI_AUTH
+              valueFrom: {secretKeyRef: {name: mailpit-credentials, key: auth}}
+            - name: MP_SMTP_AUTH
+              valueFrom: {secretKeyRef: {name: mailpit-credentials, key: auth}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, runAsNonRoot: true, runAsUser: 65532, capabilities: {drop: [ALL]}}
+          readinessProbe: {tcpSocket: {port: https}, periodSeconds: 3}
+          resources:
+            {{- toYaml .Values.mailpit.resources | nindent 12 }}
+{{- end }}

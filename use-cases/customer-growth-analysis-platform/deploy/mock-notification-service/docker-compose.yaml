@@ -5,8 +5,16 @@ services:
     build:
       context: ../../../..
       dockerfile: use-cases/customer-growth-analysis-platform/deploy/mock-notification-service/Dockerfile
-      args: { PYTHON_IMAGE: '${PYTHON_IMAGE:?use util/images.py}' }
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:?use util/images.py}
     environment:
       AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY: e2e-authguard-access-context-hmac-key
-    ports: [127.0.0.1::8080]
-    tmpfs: [/tmp]
+      AUTHGUARD__SDK__AUTHZ__TOKEN_PUBLIC_KEY_BASE64: ${AUTHGUARD_E2E_TOKEN_PUBLIC_KEY_BASE64:?use runner.py}
+      TLS_CERTIFICATE_FILE: /etc/authguard/tls/tls.crt
+      TLS_PRIVATE_KEY_FILE: /etc/authguard/tls/tls.key
+    ports:
+    - 127.0.0.1::8080
+    tmpfs:
+    - /tmp
+    volumes:
+    - ${AUTHGUARD_E2E_RUNTIME_DIR}/tls/notification:/etc/authguard/tls:ro

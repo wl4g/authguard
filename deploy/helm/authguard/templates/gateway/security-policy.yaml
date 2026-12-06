@@ -1,6 +1,14 @@
 {{/* PEP policy. It attaches only to gateway/protected-route.yaml's label. */}}
 {{- $ext := .Values.envoy_gateway.ext_authz -}}
 {{- $canonical := .Values.authguard.authn.canonical_jwt -}}
+{{- $runtime := include "authguard.runtimeConfig" . | fromYaml -}}
+{{- $token := $runtime.authn.canonical.token -}}
+{{- $audiences := list $token.audience -}}
+{{- if $runtime.authn.standalone.oidc.enabled -}}
+{{- range $client := $runtime.authn.standalone.oidc.clients -}}
+{{- if $client.audience -}}{{- $audiences = append $audiences $client.audience -}}{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- $selector := $ext.protectedRouteSelector -}}
 {{- if and $ext.enabled (not .Values.authguard.authz.enabled) }}
 {{- fail "envoy_gateway.ext_authz.enabled requires authguard.authz.enabled" }}
@@ -28,9 +36,9 @@ spec:
     optional: false
     providers:
       - name: authguard-authn
-        issuer: {{ required "authguard.authn.canonical_jwt.issuer is required" $canonical.issuer | quote }}
+        issuer: {{ required "authn.canonical.token.issuer is required" $token.issuer | quote }}
         audiences:
-          {{- toYaml $canonical.audiences | nindent 10 }}
+          {{- toYaml (uniq $audiences) | nindent 10 }}
         extractFrom:
           headers:
             - name: authorization

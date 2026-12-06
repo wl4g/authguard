@@ -1,22 +1,21 @@
-use authguard_common::apm::propagate_http_trace_context;
 use authguard_sdk_rust::sdk::authz::{HttpHeaderAccessFilter, RequestAccess};
 use axum::{
-    extract::{Path, Query, Request, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    middleware::{self, Next},
+    middleware,
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
 
 use crate::{
-    authorization::resign_token::ResignTokenVerifier,
     dto::{
         CreateCustomerGrowthJobRequest, CustomerGrowthJobDto, CustomerGrowthJobSearchRequest,
         UpdateCustomerGrowthJobRequest,
     },
     job::CustomerGrowthAnalysisJob,
     repository::CustomerGrowthJobRepository,
+    telemetry::propagate_http_trace_context,
 };
 
 use super::CustomerGrowthJobController;
@@ -27,7 +26,6 @@ struct HttpState {
     analysis: CustomerGrowthAnalysisJob,
     repository: CustomerGrowthJobRepository,
     access_filter: HttpHeaderAccessFilter,
-    resign_verifier: Option<ResignTokenVerifier>,
 }
 
 #[derive(Debug)]
@@ -40,16 +38,14 @@ pub fn routes(
     controller: CustomerGrowthJobController,
     repository: CustomerGrowthJobRepository,
     access_filter: HttpHeaderAccessFilter,
-    resign_verifier: Option<ResignTokenVerifier>,
     analysis: CustomerGrowthAnalysisJob,
 ) -> Router {
-    let state = HttpState { controller, analysis, repository, access_filter, resign_verifier };
+    let state = HttpState { controller, analysis, repository, access_filter };
     Router::new()
         .route("/healthz", get(health))
         .route("/customer-growth/jobs/analysis/execute", axum::routing::post(execute_analysis))
         .route("/customer-growth/jobs", get(list_jobs).post(create_job))
         .route("/customer-growth/jobs/{id}", get(get_job).put(update_job).delete(delete_job))
-        .layer(middleware::from_fn_with_state(state.clone(), verify_resign_token))
         .layer(middleware::from_fn(propagate_http_trace_context))
         .with_state(state)
 }
@@ -144,27 +140,6 @@ async fn delete_job(
     let access = resolve_access(&state.access_filter, &headers).await?;
     state.controller.delete_job(&access, id).await.map_err(|error| ApiError::service(&error))?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-async fn verify_resign_token(
-    State(state): State<HttpState>,
-    request: Request,
-    next: Next,
-) -> Result<Response, ApiError> {
-    if request.uri().path() != "/healthz" {
-        if let Some(verifier) = &state.resign_verifier {
-            verifier.verify(&request).map_err(|error| {
-                tracing::warn!(
-                    event = "authguard.resign_token.verification.failed",
-                    http.request.path = request.uri().path(),
-                    %error,
-                    "rejected request without a valid Authguard resign JWT"
-                );
-                ApiError::new(StatusCode::UNAUTHORIZED, format!("invalid resign JWT: {error}"))
-            })?;
-        }
-    }
-    Ok(next.run(request).await)
 }
 
 async fn resolve_access(

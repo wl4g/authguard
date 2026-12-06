@@ -1,10 +1,10 @@
 use async_trait::async_trait;
 use openidconnect::core::{
-    CoreAuthenticationFlow, CoreClient, CoreGenderClaim, CoreProviderMetadata,
+    CoreAuthenticationFlow, CoreClient, CoreGenderClaim, CoreJsonWebKeySet, CoreProviderMetadata,
 };
 use openidconnect::{
     AdditionalClaims, AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointMaybeSet,
-    EndpointNotSet, EndpointSet, IssuerUrl, Nonce, OAuth2TokenResponse as _, PkceCodeChallenge,
+    EndpointNotSet, EndpointSet, Nonce, OAuth2TokenResponse as _, PkceCodeChallenge,
     PkceCodeVerifier, RedirectUrl, Scope, TokenResponse as _, UserInfoClaims,
 };
 use serde::{Deserialize, Serialize};
@@ -47,6 +47,7 @@ impl AdditionalClaims for OidcAdditionalClaims {}
 pub struct OidcProvider {
     provider_id: String,
     config: OidcProviderProperties,
+    issuer: String,
     client: OidcClient,
     http: openidconnect::reqwest::Client,
 }
@@ -61,7 +62,9 @@ impl OidcProvider {
         provider_id: impl Into<String>,
         config: OidcProviderProperties,
     ) -> Result<Self, ProviderError> {
-        if let Some(introspection) = &config.token_introspection {
+        if let Some(introspection) =
+            config.token_introspection.as_ref().filter(|value| value.enabled)
+        {
             if config.client_secret.is_empty()
                 || introspection.accepted_audiences.is_empty()
                 || reqwest::Url::parse(&introspection.endpoint).is_err()
@@ -72,18 +75,43 @@ impl OidcProvider {
             }
         }
         let provider_id = provider_id.into();
-        let issuer = IssuerUrl::new(config.issuer.clone())
-            .map_err(|_| ProviderError::InvalidConfiguration("invalid OIDC issuer"))?;
         let redirect = RedirectUrl::new(config.callback_url.clone())
             .map_err(|_| ProviderError::InvalidConfiguration("invalid OIDC callback URL"))?;
-        let http = openidconnect::reqwest::ClientBuilder::new()
-            .timeout(std::time::Duration::from_secs(10))
-            .redirect(openidconnect::reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| ProviderError::Transport(error.to_string()))?;
-        let metadata = CoreProviderMetadata::discover_async(issuer, &http)
+        let http = authguard_common::utils::tls::client_trust(
+            openidconnect::reqwest::ClientBuilder::new(),
+            config.tls.as_ref(),
+        )
+        .map_err(|_| ProviderError::InvalidConfiguration("invalid OIDC TLS trust"))?
+        .timeout(std::time::Duration::from_secs(10))
+        .redirect(openidconnect::reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| ProviderError::Transport(error.to_string()))?;
+        let metadata: CoreProviderMetadata = http
+            .get(&config.metadata_url)
+            .send()
+            .await
+            .map_err(|error| ProviderError::Transport(error.to_string()))?
+            .error_for_status()
+            .map_err(|error| ProviderError::Transport(error.to_string()))?
+            .json()
+            .await
+            .map_err(|_| ProviderError::InvalidConfiguration("invalid OIDC metadata"))?;
+        let expected_metadata = format!(
+            "{}/.well-known/openid-configuration",
+            metadata.issuer().as_str().trim_end_matches('/')
+        );
+        if reqwest::Url::parse(&config.metadata_url).ok()
+            != reqwest::Url::parse(&expected_metadata).ok()
+        {
+            return Err(ProviderError::InvalidConfiguration(
+                "OIDC metadata issuer does not match metadata_url",
+            ));
+        }
+        let issuer = metadata.issuer().as_str().to_string();
+        let jwks = CoreJsonWebKeySet::fetch_async(metadata.jwks_uri(), &http)
             .await
             .map_err(|error| ProviderError::Transport(error.to_string()))?;
+        let metadata = metadata.set_jwks(jwks);
         let client = CoreClient::from_provider_metadata(
             metadata,
             ClientId::new(config.client_id.clone()),
@@ -91,7 +119,7 @@ impl OidcProvider {
                 .then(|| ClientSecret::new(config.client_secret.clone())),
         )
         .set_redirect_uri(redirect);
-        Ok(Self { provider_id, config, client, http })
+        Ok(Self { provider_id, config, issuer, client, http })
     }
 
     fn authorization(&self, state: &str) -> ProviderAuthorization {
@@ -135,7 +163,7 @@ impl OidcProvider {
             serde_json::to_value(claims).map_err(|_| ProviderError::InvalidIdentityToken)?;
         IdentityNormalizer::normalize_identity(
             &self.provider_id,
-            &self.config.issuer,
+            &self.issuer,
             &self.config.identity,
             &claims,
             None,
@@ -146,8 +174,12 @@ impl OidcProvider {
         &self,
         access_token: &str,
     ) -> Result<ExternalIdentity, ProviderError> {
-        let introspection =
-            self.config.token_introspection.as_ref().ok_or(ProviderError::UnsupportedFlow)?;
+        let introspection = self
+            .config
+            .token_introspection
+            .as_ref()
+            .filter(|value| value.enabled)
+            .ok_or(ProviderError::UnsupportedFlow)?;
         let response = self
             .http
             .post(&introspection.endpoint)
@@ -164,15 +196,14 @@ impl OidcProvider {
             .await
             .map_err(|_| ProviderError::InvalidIdentityToken)?;
         if claims.get("active").and_then(serde_json::Value::as_bool) != Some(true)
-            || claims.get("iss").and_then(serde_json::Value::as_str)
-                != Some(self.config.issuer.as_str())
+            || claims.get("iss").and_then(serde_json::Value::as_str) != Some(self.issuer.as_str())
             || !OidcProvider::has_accepted_audience(&claims, &introspection.accepted_audiences)
         {
             return Err(ProviderError::InvalidIdentityToken);
         }
         IdentityNormalizer::normalize_identity(
             &self.provider_id,
-            &self.config.issuer,
+            &self.issuer,
             &self.config.identity,
             &claims,
             None,
@@ -248,7 +279,7 @@ impl IProviderAdapter for OidcProvider {
                     .map_err(|_| ProviderError::InvalidIdentityToken)?;
                 IdentityNormalizer::normalize_identity(
                     &self.provider_id,
-                    &self.config.issuer,
+                    &self.issuer,
                     &self.config.identity,
                     &claims,
                     None,
@@ -286,7 +317,7 @@ impl IProviderAdapter for OidcProvider {
             authguard.provider.flow = "token_exchange",
         );
         let result = async {
-            if self.config.token_introspection.is_some() {
+            if self.config.token_introspection.as_ref().is_some_and(|value| value.enabled) {
                 self.introspection_identity(access_token).await
             } else if kind == PrincipalKind::User {
                 self.userinfo_identity(

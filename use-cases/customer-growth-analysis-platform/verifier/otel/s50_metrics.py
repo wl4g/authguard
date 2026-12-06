@@ -35,7 +35,9 @@ class E2ES50MetricsVerifier(BaseVerifier):
             self.authguard_authz_service, int(management["port"])
         ) as port:
             with request.urlopen(
-                f"http://127.0.0.1:{port}{management['metrics']['path']}", timeout=15
+                f"https://127.0.0.1:{port}{management['metrics']['path']}",
+                timeout=15,
+                context=self.tls_context(),
             ) as response:
                 metrics = response.read().decode()
             self._verify_management_diagnostics(port, metrics, "authguard-authz")
@@ -44,7 +46,9 @@ class E2ES50MetricsVerifier(BaseVerifier):
             self.authguard_authn_service, int(management["port"])
         ) as port:
             with request.urlopen(
-                f"http://127.0.0.1:{port}{management['metrics']['path']}", timeout=15
+                f"https://127.0.0.1:{port}{management['metrics']['path']}",
+                timeout=15,
+                context=self.tls_context(),
             ) as response:
                 authn_metrics = response.read().decode()
             self._verify_management_diagnostics(port, authn_metrics, "authguard-authn")
@@ -52,7 +56,7 @@ class E2ES50MetricsVerifier(BaseVerifier):
             (flow["provider_id"] for flow in self.authn_scenarios["provider_flows"])
         )
         E2ES50MetricsVerifier.verify_authn_metrics(
-            authn_metrics, providers, ("e2e-authguard-keycloak",)
+            authn_metrics, providers, ("oidc",)
         )
         self.details.append(
             "Positive OpenMetrics samples verified independently from AuthN :9091 and AuthZ :9091: authorize/callback latency, allow/deny decisions, and direct/opaque scope delivery/resolution"
@@ -63,7 +67,9 @@ class E2ES50MetricsVerifier(BaseVerifier):
         self, port: int, configured_metrics: str, component: str
     ) -> None:
         with request.urlopen(
-            f"http://127.0.0.1:{port}/_/metrics", timeout=15
+            f"https://127.0.0.1:{port}/_/metrics",
+            timeout=15,
+            context=self.tls_context(),
         ) as response:
             canonical_metrics = response.read().decode()
         if (
@@ -74,7 +80,7 @@ class E2ES50MetricsVerifier(BaseVerifier):
                 f"{component}: management metric endpoints returned no registry"
             )
         with request.urlopen(
-            f"http://127.0.0.1:{port}/_/pprof", timeout=15
+            f"https://127.0.0.1:{port}/_/pprof", timeout=15, context=self.tls_context()
         ) as response:
             profile = json.loads(response.read().decode())
         required = {
@@ -243,7 +249,9 @@ class E2ES50MetricsVerifier(BaseVerifier):
         management = E2EOtherDefinitions.management()
         with self._forward_service(service, int(management["port"])) as port:
             with request.urlopen(
-                f"http://127.0.0.1:{port}{management['metrics']['path']}", timeout=15
+                f"https://127.0.0.1:{port}{management['metrics']['path']}",
+                timeout=15,
+                context=self.tls_context(),
             ) as response:
                 return response.read().decode()
 
@@ -281,7 +289,9 @@ class E2ES50MetricsVerifier(BaseVerifier):
                     f"https://127.0.0.1:{port}/auth/federation/oauth2/github/connect",
                     headers={"Host": E2EOtherDefinitions.AUTHN_HOST},
                 )
-                with request.urlopen(outgoing, timeout=15, context=self.tls_context()) as response:
+                with request.urlopen(
+                    outgoing, timeout=15, context=self.tls_context()
+                ) as response:
                     self._expect_status(
                         "controlled OAuth connect request", response.status, 200
                     )

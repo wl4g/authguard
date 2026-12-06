@@ -67,14 +67,11 @@ fn group_mapping() -> LdapObjectMappingProperties {
 
 fn config() -> LdapPrincipalDiscoveryProperties {
     LdapPrincipalDiscoveryProperties {
-        discovery_id: "corporate-ldap".to_string(),
         url: "ldaps://ldap.example.com:636".to_string(),
-        issuer: "https://identity.example.com/directories/corporate".to_string(),
         base_dn: "dc=example,dc=com".to_string(),
         auth: LdapBindAuthProperties {
             bind_dn: "uid=authguard,ou=service-accounts,dc=example,dc=com".to_string(),
             bind_password: "not-logged-secret".to_string(),
-            ..LdapBindAuthProperties::default()
         },
         user: user_mapping(),
         group: group_mapping(),
@@ -164,12 +161,9 @@ async fn search_maps_user_group_and_independent_paged_cursors() {
     assert_eq!(page.principals[0].reference.external_id, "user-42");
     assert_eq!(page.principals[1].kind, PrincipalKind::Group);
     assert_eq!(page.principals[1].reference.external_id, "group:group-7");
+    assert_eq!(page.next_cursors.get("ldap:users"), Some(&URL_SAFE_NO_PAD.encode(b"user-cookie")));
     assert_eq!(
-        page.next_cursors.get("corporate-ldap:users"),
-        Some(&URL_SAFE_NO_PAD.encode(b"user-cookie"))
-    );
-    assert_eq!(
-        page.next_cursors.get("corporate-ldap:groups"),
+        page.next_cursors.get("ldap:groups"),
         Some(&URL_SAFE_NO_PAD.encode(b"group-cookie"))
     );
     assert_eq!(fake.requests.lock().await.len(), 2);
@@ -187,9 +181,9 @@ async fn search_escapes_untrusted_text_before_building_rfc4515_filter() {
     let requests = fake.requests.lock().await;
     assert_eq!(requests.len(), 1);
     assert_eq!(
-            requests[0].filter,
-            "(&(objectClass=inetOrgPerson)(|(uid=*alice\\2a\\29\\28uid=\\2a\\29*)(cn=*alice\\2a\\29\\28uid=\\2a\\29*)(mail=*alice\\2a\\29\\28uid=\\2a\\29*)))"
-        );
+        requests[0].filter,
+        "(&(objectClass=inetOrgPerson)(|(uid=*alice\\2a\\29\\28uid=\\2a\\29*)(cn=*alice\\2a\\29\\28uid=\\2a\\29*)(mail=*alice\\2a\\29\\28uid=\\2a\\29*)))"
+    );
     assert!(ldap3::parse_filter(&requests[0].filter).is_ok());
 }
 
@@ -217,9 +211,7 @@ async fn cursor_is_decoded_and_page_size_is_bounded_by_provider_configuration() 
     let mut query = PrincipalSearchQuery::new("alice");
     query.kinds.insert(PrincipalKind::User);
     query.per_provider_limit = 80;
-    query
-        .cursors
-        .insert("corporate-ldap:users".to_string(), URL_SAFE_NO_PAD.encode(b"opaque-cookie"));
+    query.cursors.insert("ldap:users".to_string(), URL_SAFE_NO_PAD.encode(b"opaque-cookie"));
 
     provider.discover(query).await.expect("paged search");
 
@@ -236,8 +228,8 @@ async fn resolve_uses_exact_escaped_filter_and_stable_issuer_key() {
     )]));
     let provider = LdapPrincipalDiscovery::with_client(&config(), fake.clone()).expect("provider");
     let reference = ExternalPrincipalRef {
-        provider_id: "corporate-ldap".to_string(),
-        issuer: "https://identity.example.com/directories/corporate".to_string(),
+        issuer: "authguard:authn:ldap".into(),
+        provider_id: "ldap".to_string(),
         external_id: "user*)(uid=*)".to_string(),
     };
 
@@ -264,8 +256,8 @@ async fn resolve_rejects_non_unique_identity_attribute() {
     )]));
     let provider = LdapPrincipalDiscovery::with_client(&config(), fake).expect("provider");
     let reference = ExternalPrincipalRef {
-        provider_id: "corporate-ldap".to_string(),
-        issuer: "https://identity.example.com/directories/corporate".to_string(),
+        issuer: "authguard:authn:ldap".into(),
+        provider_id: "ldap".to_string(),
         external_id: "duplicate".to_string(),
     };
 
@@ -279,12 +271,12 @@ async fn resolve_rejects_provider_and_issuer_mismatch_before_directory_access() 
     let fake = Arc::new(FakeLdapSearchClient::default());
     let provider = LdapPrincipalDiscovery::with_client(&config(), fake.clone()).expect("provider");
     let wrong_provider = ExternalPrincipalRef {
+        issuer: "authguard:authn:ldap".into(),
         provider_id: "other-ldap".to_string(),
-        issuer: "https://identity.example.com/directories/corporate".to_string(),
         external_id: "user-42".to_string(),
     };
     let wrong_issuer = ExternalPrincipalRef {
-        provider_id: "corporate-ldap".to_string(),
+        provider_id: "ldap".to_string(),
         issuer: "https://attacker.example/directories/corporate".to_string(),
         external_id: "user-42".to_string(),
     };
@@ -315,4 +307,20 @@ async fn unsupported_enabled_value_fails_closed() {
     let result = provider.discover(query).await;
 
     assert!(matches!(result, Err(PrincipalDiscoveryError::InvalidResponse { .. })));
+}
+
+#[test]
+fn administrator_filter_interpolates_only_escaped_search_values() {
+    let mapping = LdapObjectMappingProperties {
+        object_filter: "(&(objectClass=person)(|(uid={0})(mail={0})))".into(),
+        id_attribute: "mid".into(),
+        search_attributes: vec!["uid".into(), "email".into()],
+        ..Default::default()
+    };
+    let filter = LdapPrincipalDiscovery::search_filter(&mapping, "alice*)(|(uid=*))");
+    assert!(!filter.contains("{0}"));
+    assert!(filter.contains(r"\2a\29\28"));
+    assert!(ldap3::parse_filter(&filter).is_ok());
+    let resolved = LdapPrincipalDiscovery::exact_filter(&mapping, "person-1");
+    assert_eq!(resolved, "(&(&(objectClass=person)(|(uid=*)(mail=*)))(mid=person-1))");
 }

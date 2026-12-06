@@ -6,9 +6,10 @@
 //! handler stores or redirects to them.
 
 use authguard_common::config::{
-    ApplicationProperties, ApplicationThemeProperties, AuthnProperties,
+    AppConfigProperties, ApplicationProperties, ApplicationThemeProperties,
 };
-use axum::http::{header, HeaderMap};
+use axum::http::{header, HeaderMap, HeaderValue};
+use axum::{extract::Request, middleware::Next, response::Response};
 
 use crate::handler::ApiError;
 
@@ -27,12 +28,26 @@ pub(crate) struct ResolvedApplication {
 /// boundary explicit: neither providers nor callers can supply an
 /// `application_id` independently of the Gateway-preserved `Host` header.
 pub(crate) struct ApplicationResolver<'a> {
-    config: &'a AuthnProperties,
+    config: &'a AppConfigProperties,
     headers: &'a HeaderMap,
 }
 
 impl<'a> ApplicationResolver<'a> {
-    pub(crate) fn new(config: &'a AuthnProperties, headers: &'a HeaderMap) -> Self {
+    /// Presents HTTP/2's request authority through the same host contract as HTTP/1.
+    pub(super) async fn normalize_authority(mut request: Request, next: Next) -> Response {
+        if !request.headers().contains_key(header::HOST) {
+            if let Some(authority) = request
+                .uri()
+                .authority()
+                .and_then(|authority| HeaderValue::from_str(authority.as_str()).ok())
+            {
+                request.headers_mut().insert(header::HOST, authority);
+            }
+        }
+        next.run(request).await
+    }
+
+    pub(crate) fn new(config: &'a AppConfigProperties, headers: &'a HeaderMap) -> Self {
         Self { config, headers }
     }
 
@@ -67,12 +82,12 @@ impl<'a> ApplicationResolver<'a> {
         }
         // The authorization server owns this opaque continuation. Its flow cookie
         // and one-time cache record are validated by /auth/oidc/authorize itself.
-        if self.config.oidc.enabled {
+        if self.config.authn.standalone.oidc.enabled {
             if let Some(interaction_id) =
                 destination.strip_prefix("/auth/oidc/authorize?interaction_id=")
             {
                 let host = self.headers.get(header::HOST).and_then(|value| value.to_str().ok());
-                let issuer = reqwest::Url::parse(&self.config.token.issuer).ok();
+                let issuer = reqwest::Url::parse(&self.config.authn.canonical.token.issuer).ok();
                 let origin = host.zip(issuer.as_ref()).and_then(|(host, issuer)| {
                     reqwest::Url::parse(&format!("{}://{host}", issuer.scheme())).ok()
                 });
@@ -143,17 +158,7 @@ impl<'a> ApplicationResolver<'a> {
             return Ok(None);
         };
         let value = value.to_str().map_err(|_| ApiError::bad_request("Host header is invalid"))?;
-        if value.is_empty() || value.contains(['/', '@', '\\']) {
-            return Err(ApiError::bad_request("Host header is invalid"));
-        }
-        let parsed = reqwest::Url::parse(&format!("https://{value}"))
-            .map_err(|_| ApiError::bad_request("Host header is invalid"))?;
-        if parsed.username() != "" || parsed.password().is_some() || parsed.path() != "/" {
-            return Err(ApiError::bad_request("Host header is invalid"));
-        }
-        parsed
-            .host_str()
-            .map(str::to_ascii_lowercase)
+        ApplicationProperties::request_host(value)
             .ok_or_else(|| ApiError::bad_request("Host header is invalid"))
             .map(Some)
     }

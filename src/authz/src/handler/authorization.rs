@@ -80,12 +80,31 @@ pub struct DefaultAuthorizationHandler {
 pub struct ResignSigner {
     key: resign::JwtSigningKey,
     max_ttl: std::time::Duration,
+    gateway_audience: String,
+    applications: std::collections::HashMap<String, String>,
 }
 
 impl ResignSigner {
     #[must_use]
-    pub const fn new(key: resign::JwtSigningKey, max_ttl: std::time::Duration) -> Self {
-        Self { key, max_ttl }
+    pub fn new(
+        key: resign::JwtSigningKey,
+        max_ttl: std::time::Duration,
+        gateway_audience: String,
+        applications: &std::collections::BTreeMap<
+            String,
+            authguard_common::config::ApplicationProperties,
+        >,
+    ) -> Self {
+        let applications = applications
+            .iter()
+            .flat_map(|(id, app)| app.hosts.iter().map(move |host| (host.clone(), id.clone())))
+            .collect();
+        Self { key, max_ttl, gateway_audience, applications }
+    }
+
+    fn application_audience(&self, authority: &str) -> Option<&str> {
+        let host = authguard_common::config::ApplicationProperties::request_host(authority)?;
+        self.applications.get(&host).map(String::as_str)
     }
 }
 
@@ -256,6 +275,8 @@ impl DefaultAuthorizationHandler {
             policy_revision,
             identity,
             source_expires_at_epoch_seconds,
+            backend_audience,
+            forwarded_cookie,
         } = evaluation;
         let Some(scoped) = authorization_scope else {
             tracing::error!("allowed authorization evaluation omitted its resource scope");
@@ -271,19 +292,23 @@ impl DefaultAuthorizationHandler {
         let deny_urn_count = scoped.deny_resource_urns.len();
         let urn_count = allow_urn_count + deny_urn_count;
         let now = epoch_seconds();
-        let resign_token =
-            match self.resign_token(&identity, &principal_id, source_expires_at_epoch_seconds) {
-                Ok(token) => token,
-                Err(failure) => {
-                    return self.denied(
-                        started,
-                        failure.status,
-                        failure.metric_reason,
-                        failure.code,
-                        failure.message,
-                    );
-                }
-            };
+        let resign_token = match self.resign_token(
+            &identity,
+            &principal_id,
+            source_expires_at_epoch_seconds,
+            backend_audience.as_deref(),
+        ) {
+            Ok(token) => token,
+            Err(failure) => {
+                return self.denied(
+                    started,
+                    failure.status,
+                    failure.metric_reason,
+                    failure.code,
+                    failure.message,
+                );
+            }
+        };
         let direct_context = AccessContext::new(
             AccessContextInput {
                 principal_id,
@@ -310,7 +335,11 @@ impl DefaultAuthorizationHandler {
         };
         self.metrics.record_authorization(true, &decision.reason, started.elapsed().as_secs_f64());
         self.metrics.record_http(CHECK_ROUTE, "gRPC", 200);
-        let ok = self.allowed_http_response(&delivery, resign_token.as_deref());
+        let ok = self.allowed_http_response(
+            &delivery,
+            resign_token.as_deref(),
+            forwarded_cookie.as_deref(),
+        );
         self.metrics.record_scope_delivery(delivery.name());
         tracing::debug!(
             authguard.decision = "allow",
@@ -394,9 +423,17 @@ impl DefaultAuthorizationHandler {
         &self,
         delivery: &AccessDelivery,
         resign_token: Option<&str>,
+        forwarded_cookie: Option<&str>,
     ) -> OkHttpResponseBuilder {
         let overwrite = Some(HeaderAppendAction::OverwriteIfExistsOrAdd);
         let mut response = OkHttpResponseBuilder::new();
+        if let Some(cookie) = forwarded_cookie {
+            if cookie.is_empty() {
+                response.remove_header("cookie");
+            } else {
+                response.add_header("cookie", cookie, overwrite, false);
+            }
+        }
         // Never place the same header in both `headers` and `headers_to_remove`.
         // Envoy's ext_authz contract does not define that combination as a
         // replacement operation consistently across versions. When re-signing
@@ -555,6 +592,22 @@ impl TryFrom<CheckRequest> for WorkloadRequest {
 }
 
 impl WorkloadRequest {
+    fn business_cookies(&self) -> Option<String> {
+        self.headers.get("cookie").map(|header| {
+            header
+                .to_str()
+                .unwrap_or_default()
+                .split(';')
+                .map(str::trim)
+                .filter(|pair| {
+                    pair.split_once('=')
+                        .is_some_and(|(name, _)| !name.trim().starts_with("authguard_"))
+                })
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
+    }
+
     fn request_id(&self) -> Option<&str> {
         self.headers.get("x-request-id").and_then(|value| value.to_str().ok()).filter(|value| {
             !value.is_empty()
@@ -597,6 +650,8 @@ struct RequestEvaluation {
     policy_revision: u64,
     identity: AuthenticatedPrincipalContext,
     source_expires_at_epoch_seconds: Option<u64>,
+    backend_audience: Option<String>,
+    forwarded_cookie: Option<String>,
 }
 
 enum AccessDelivery {
@@ -621,6 +676,14 @@ struct CheckFailure {
 }
 
 impl CheckFailure {
+    const fn invalid_backend_audience() -> Self {
+        Self {
+            status: HttpStatusCode::Forbidden,
+            metric_reason: "invalid backend audience",
+            code: "invalid_backend_audience",
+            message: "token is not valid for the selected backend",
+        }
+    }
     const fn context_encoding() -> Self {
         Self {
             status: HttpStatusCode::InternalServerError,
@@ -730,22 +793,53 @@ impl DefaultAuthorizationHandler {
         Ok(identity)
     }
 
-    fn source_token_expiry(&self, request: &WorkloadRequest) -> Result<Option<u64>, CheckFailure> {
-        if self.resign.is_none() {
+    fn source_token_expiry(
+        &self,
+        request: &WorkloadRequest,
+        backend_audience: Option<&str>,
+    ) -> Result<Option<u64>, CheckFailure> {
+        let Some(signer) = &self.resign else {
             return Ok(None);
-        }
+        };
         let token = gateway_token(&request.headers, &self.identity.token_header)
             .ok_or_else(CheckFailure::invalid_identity_expiry)?;
-        let expires_at = token
+        let claims = token
             .split('.')
             .nth(1)
             .and_then(|encoded| {
                 URL_SAFE_NO_PAD.decode(encoded).or_else(|_| URL_SAFE.decode(encoded)).ok()
             })
             .and_then(|payload| serde_json::from_slice::<serde_json::Value>(&payload).ok())
-            .and_then(|claims| claims.get("exp").and_then(serde_json::Value::as_u64))
+            .ok_or_else(CheckFailure::invalid_identity_expiry)?;
+        let target = backend_audience.ok_or_else(CheckFailure::invalid_backend_audience)?;
+        let allowed = |audience: &str| audience == signer.gateway_audience || audience == target;
+        let valid = match claims.get("aud") {
+            Some(serde_json::Value::String(value)) => allowed(value),
+            Some(serde_json::Value::Array(values)) => {
+                values.iter().any(|v| v.as_str().is_some_and(allowed))
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(CheckFailure::invalid_backend_audience());
+        }
+        let expires_at = claims
+            .get("exp")
+            .and_then(serde_json::Value::as_u64)
             .ok_or_else(CheckFailure::invalid_identity_expiry)?;
         Ok(Some(expires_at))
+    }
+
+    fn request_audience(&self, request: &WorkloadRequest) -> Result<Option<String>, CheckFailure> {
+        self.resign
+            .as_ref()
+            .map(|signer| {
+                signer
+                    .application_audience(&request.host)
+                    .map(str::to_string)
+                    .ok_or_else(CheckFailure::invalid_backend_audience)
+            })
+            .transpose()
     }
 
     async fn evaluate_request(
@@ -753,7 +847,9 @@ impl DefaultAuthorizationHandler {
         request: &WorkloadRequest,
     ) -> Result<RequestEvaluation, CheckFailure> {
         let identity = self.request_identity(request)?;
-        let source_expires_at_epoch_seconds = self.source_token_expiry(request)?;
+        let backend_audience = self.request_audience(request)?;
+        let source_expires_at_epoch_seconds =
+            self.source_token_expiry(request, backend_audience.as_deref())?;
         let span = tracing::Span::current();
         let resolved = self
             .principals
@@ -844,6 +940,8 @@ impl DefaultAuthorizationHandler {
             policy_revision: catalog.policy().revision,
             identity,
             source_expires_at_epoch_seconds,
+            backend_audience,
+            forwarded_cookie: request.business_cookies(),
         })
     }
 
@@ -858,6 +956,7 @@ impl DefaultAuthorizationHandler {
         identity: &AuthenticatedPrincipalContext,
         principal_id: &str,
         source_expires_at_epoch_seconds: Option<u64>,
+        backend_audience: Option<&str>,
     ) -> Result<Option<String>, CheckFailure> {
         let Some(resign) = self.resign.as_ref() else {
             return Ok(None);
@@ -868,7 +967,8 @@ impl DefaultAuthorizationHandler {
             .filter(|remaining| *remaining > 0)
             .ok_or_else(CheckFailure::invalid_identity_expiry)?;
         let ttl = resign.max_ttl.min(std::time::Duration::from_secs(source_remaining));
-        let claims = Self::resign_token_claims(identity, principal_id, now, ttl);
+        let audience = backend_audience.ok_or_else(CheckFailure::invalid_backend_audience)?;
+        let claims = Self::resign_token_claims(identity, principal_id, audience, now, ttl);
         let payload = serde_json::to_vec(&claims)
             .map_err(|error| tracing::error!(%error, "failed to encode resign JWT claims"))
             .map_err(|()| CheckFailure::resign_unavailable())?;
@@ -888,6 +988,7 @@ impl DefaultAuthorizationHandler {
     pub(crate) fn resign_token_claims(
         identity: &AuthenticatedPrincipalContext,
         principal_id: &str,
+        audience: &str,
         now_epoch_seconds: u64,
         ttl: std::time::Duration,
     ) -> serde_json::Value {
@@ -897,6 +998,7 @@ impl DefaultAuthorizationHandler {
             .map(|(name, value)| (name.clone(), json!(value)))
             .collect::<serde_json::Map<_, _>>();
         claims.insert("iss".to_string(), json!("authguard-authz"));
+        claims.insert("aud".to_string(), json!(audience));
         claims.insert("sub".to_string(), json!(principal_id));
         claims.insert("principal_id".to_string(), json!(principal_id));
         claims.insert("principal_kind".to_string(), json!(identity.kind.as_str()));

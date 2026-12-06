@@ -1,0 +1,454 @@
+admin:
+  access_log_path: /dev/null
+  address:
+    socket_address: { address: 127.0.0.1, port_value: 19001 }
+
+static_resources:
+  listeners:
+    - name: customer_growth_edge
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 8082 }
+      filter_chains:
+        - transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              common_tls_context:
+                tls_certificates:
+                - certificate_chain:
+                    filename: /etc/envoy/tls/tls.crt
+                  private_key:
+                    filename: /etc/envoy/tls/tls.key
+          filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: customer_growth_edge
+                use_remote_address: true
+                xff_num_trusted_hops: 0
+                tracing:
+                  provider:
+                    name: envoy.tracers.opentelemetry
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.config.trace.v3.OpenTelemetryConfig
+                      grpc_service:
+                        envoy_grpc: { cluster_name: jaeger_otlp }
+                        timeout: 2s
+                      # Keep the deployment-neutral trace service identity
+                      # identical to Envoy Gateway's Kubernetes configuration.
+                      service_name: envoygateway
+                route_config:
+                  ignore_port_in_host_matching: true
+                  name: customer_growth_routes
+                  virtual_hosts:
+                    - name: authguard_public
+                      domains:
+                        - e2e-authguard-authn.customer-growth.local
+                        - localhost
+                        - customer-growth.local
+                        - customer-growth-default.local
+                        - authguard-api.local
+                      routes:
+                        - match:
+                            path: /workflows/logout-proof
+                            headers:
+                              - name: ":method"
+                                string_match: { exact: GET }
+                          route: { cluster: python_sqlalchemy }
+                          typed_per_filter_config: &public_filters
+                            envoy.filters.http.jwt_authn:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+                              disabled: true
+                            envoy.filters.http.ext_authz:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                              disabled: true
+                        - match:
+                            path: /auth/login
+                            headers:
+                              - name: ":method"
+                                string_match: { exact: GET }
+                          route: { cluster: web }
+                          typed_per_filter_config: *public_filters
+                        - match:
+                            path: /auth/register
+                            headers:
+                              - name: ":method"
+                                string_match: { exact: GET }
+                          route: { cluster: web }
+                          typed_per_filter_config: *public_filters
+                        - match:
+                            path: /auth/activate
+                            headers:
+                              - name: ":method"
+                                string_match: { exact: GET }
+                          route: { cluster: web }
+                          typed_per_filter_config: *public_filters
+                        - match:
+                            path: /auth/oidc/callback
+                            headers:
+                              - name: ":method"
+                                string_match: { exact: GET }
+                          route: { cluster: web }
+                          typed_per_filter_config: *public_filters
+                        - match:
+                            path: /auth/account/security
+                            headers:
+                              - name: ":method"
+                                string_match: { exact: GET }
+                          route: { cluster: web }
+                          typed_per_filter_config: *public_filters
+                        - match:
+                            prefix: /auth/assets/
+                            headers:
+                              - name: ":method"
+                                string_match: { exact: GET }
+                          route: { cluster: web }
+                          typed_per_filter_config: *public_filters
+                        - match: { prefix: /.well-known/ }
+                          route: { cluster: authn_http }
+                          typed_per_filter_config: *public_filters
+                        - match: { prefix: /auth/management/api/ }
+                          route: { cluster: authz_api, prefix_rewrite: /api/ }
+                          typed_per_filter_config: *public_filters
+                        - match: { prefix: /auth/ }
+                          route: { cluster: authn_http }
+                          typed_per_filter_config: *public_filters
+                        - match: { prefix: /api/ }
+                          route: { cluster: authz_api }
+                          typed_per_filter_config: *public_filters
+                        - match: { prefix: / }
+                          route: { cluster: web }
+                          typed_per_filter_config: *public_filters
+                    - name: go_sqlx
+                      domains: [e2e-authguard-go-sqlx.customer-growth.local]
+                      routes:
+                        - match: { prefix: /customer-growth/jobs }
+                          route: { cluster: go_sqlx }
+                    - name: rust_sqlx
+                      domains: [e2e-authguard-rust-sqlx.customer-growth.local]
+                      routes:
+                        - match: { prefix: /customer-growth/jobs }
+                          route: { cluster: rust_sqlx }
+                    - name: python_sqlalchemy
+                      domains: [e2e-authguard-python-sqlalchemy.customer-growth.local]
+                      routes:
+                        - match: { prefix: /customer-growth/jobs }
+                          route: { cluster: python_sqlalchemy }
+                    - name: spring_jdbc
+                      domains: [e2e-authguard-spring-jdbc.customer-growth.local]
+                      routes:
+                        - match: { prefix: /customer-growth/jobs }
+                          route: { cluster: spring_jdbc }
+                    - name: spring_jpa
+                      domains: [e2e-authguard-spring-jpa.customer-growth.local]
+                      routes:
+                        - match: { prefix: /customer-growth/jobs }
+                          route: { cluster: spring_jpa }
+                    - name: notification
+                      domains: [e2e-authguard-notification.customer-growth.local]
+                      routes:
+                        - match: { prefix: /notifications/ }
+                          route: { cluster: notification }
+                http_filters:
+                  - name: envoy.filters.http.jwt_authn
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
+                      providers:
+                        authguard_authn:
+                          issuer: https://e2e-authguard-authn.customer-growth.local:8082
+                          audiences: [customer-growth-analysis-platform]
+                          from_headers: [{ name: authorization, value_prefix: "Bearer " }]
+                          from_cookies: [authguard_token]
+                          forward: true
+                          remote_jwks:
+                            http_uri:
+                              uri: https://authn:8082/auth/oidc/jwks
+                              cluster: authn_http
+                              timeout: 2s
+                            cache_duration: 300s
+                      rules:
+                        - match: { prefix: / }
+                          requires: { provider_name: authguard_authn }
+                  - name: envoy.filters.http.ext_authz
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
+                      failure_mode_allow: false
+                      transport_api_version: V3
+                      allowed_headers:
+                        patterns:
+                          - { exact: authorization }
+                          - { exact: cookie }
+                          - { exact: x-request-id }
+                          - { exact: traceparent }
+                          - { exact: tracestate }
+                      grpc_service:
+                        envoy_grpc: { cluster_name: authz_grpc }
+                        timeout: 2s
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+
+    - name: http_redirect
+      address:
+        socket_address:
+          address: 0.0.0.0
+          port_value: 8080
+      filter_chains:
+      - filters:
+        - name: envoy.filters.network.http_connection_manager
+          typed_config:
+            '@type': type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+            stat_prefix: http_redirect
+            route_config:
+              name: http_redirect
+              virtual_hosts:
+              - name: all_hosts
+                domains:
+                - '*'
+                routes:
+                - match:
+                    prefix: /
+                  redirect:
+                    https_redirect: true
+                    port_redirect: 8082
+                    response_code: PERMANENT_REDIRECT
+            http_filters:
+            - name: envoy.filters.http.router
+              typed_config:
+                '@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+    # The native admin API stays process-local; only this TLS facade is exposed.
+    - name: admin_tls
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 19000 }
+      filter_chains:
+        - transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              common_tls_context:
+                tls_certificates:
+                  - certificate_chain: { filename: /etc/envoy/tls/tls.crt }
+                    private_key: { filename: /etc/envoy/tls/tls.key }
+          filters:
+            - name: envoy.filters.network.tcp_proxy
+              typed_config:
+                '@type': type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy
+                stat_prefix: admin_tls
+                cluster: envoy_admin
+  clusters:
+    - name: envoy_admin
+      type: STATIC
+      connect_timeout: 1s
+      load_assignment:
+        cluster_name: envoy_admin
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: 127.0.0.1, port_value: 19001 }
+    - name: authn_http
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: authn
+          common_tls_context:
+            validation_context:
+              trusted_ca:
+                filename: /etc/envoy/tls/ca.crt
+              match_typed_subject_alt_names:
+              - san_type: DNS
+                matcher:
+                  exact: authn
+      type: STRICT_DNS
+      connect_timeout: 2s
+      load_assignment:
+        cluster_name: authn_http
+        endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: authn, port_value: 8082 } } } }] }]
+    - name: authz_api
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: authz
+          common_tls_context:
+            validation_context:
+              trusted_ca:
+                filename: /etc/envoy/tls/ca.crt
+              match_typed_subject_alt_names:
+              - san_type: DNS
+                matcher:
+                  exact: authz
+      type: STRICT_DNS
+      connect_timeout: 2s
+      load_assignment:
+        cluster_name: authz_api
+        endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: authz, port_value: 9090 } } } }] }]
+    - name: authz_grpc
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: authz
+          common_tls_context:
+            validation_context:
+              trusted_ca:
+                filename: /etc/envoy/tls/ca.crt
+              match_typed_subject_alt_names:
+              - san_type: DNS
+                matcher:
+                  exact: authz
+            alpn_protocols:
+            - h2
+      type: STRICT_DNS
+      connect_timeout: 2s
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          explicit_http_config: { http2_protocol_options: {} }
+      load_assignment:
+        cluster_name: authz_grpc
+        endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: authz, port_value: 8080 } } } }] }]
+    - name: jaeger_otlp
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: jaeger
+          common_tls_context:
+            validation_context:
+              trusted_ca: { filename: /etc/envoy/tls/ca.crt }
+              match_typed_subject_alt_names:
+                - san_type: DNS
+                  matcher: { exact: jaeger }
+            alpn_protocols: [h2]
+      type: STRICT_DNS
+      connect_timeout: 2s
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          explicit_http_config: { http2_protocol_options: {} }
+      load_assignment:
+        cluster_name: jaeger_otlp
+        endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: jaeger, port_value: 4317 } } } }] }]
+    - name: web
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: web
+          common_tls_context:
+            validation_context:
+              trusted_ca:
+                filename: /etc/envoy/tls/ca.crt
+              match_typed_subject_alt_names:
+              - san_type: DNS
+                matcher:
+                  exact: web
+      type: STRICT_DNS
+      connect_timeout: 2s
+      load_assignment:
+        cluster_name: web
+        endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: web, port_value: 8080 } } } }] }]
+    - name: go_sqlx
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: go-sqlx
+          common_tls_context:
+            validation_context:
+              trusted_ca:
+                filename: /etc/envoy/tls/ca.crt
+              match_typed_subject_alt_names:
+              - san_type: DNS
+                matcher:
+                  exact: go-sqlx
+      type: STRICT_DNS
+      connect_timeout: 2s
+      load_assignment: { cluster_name: go_sqlx, endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: go-sqlx, port_value: 8080 } } } }] }] }
+    - name: rust_sqlx
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: rust-sqlx
+          common_tls_context:
+            validation_context:
+              trusted_ca:
+                filename: /etc/envoy/tls/ca.crt
+              match_typed_subject_alt_names:
+              - san_type: DNS
+                matcher:
+                  exact: rust-sqlx
+      type: STRICT_DNS
+      connect_timeout: 2s
+      load_assignment: { cluster_name: rust_sqlx, endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: rust-sqlx, port_value: 8080 } } } }] }] }
+    - name: python_sqlalchemy
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: python-sqlalchemy
+          common_tls_context:
+            validation_context:
+              trusted_ca:
+                filename: /etc/envoy/tls/ca.crt
+              match_typed_subject_alt_names:
+              - san_type: DNS
+                matcher:
+                  exact: python-sqlalchemy
+      type: STRICT_DNS
+      connect_timeout: 2s
+      load_assignment: { cluster_name: python_sqlalchemy, endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: python-sqlalchemy, port_value: 8080 } } } }] }] }
+    - name: spring_jdbc
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: spring-jdbc
+          common_tls_context:
+            validation_context:
+              trusted_ca:
+                filename: /etc/envoy/tls/ca.crt
+              match_typed_subject_alt_names:
+              - san_type: DNS
+                matcher:
+                  exact: spring-jdbc
+      type: STRICT_DNS
+      connect_timeout: 2s
+      load_assignment: { cluster_name: spring_jdbc, endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: spring-jdbc, port_value: 8080 } } } }] }] }
+    - name: spring_jpa
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: spring-jpa
+          common_tls_context:
+            validation_context:
+              trusted_ca:
+                filename: /etc/envoy/tls/ca.crt
+              match_typed_subject_alt_names:
+              - san_type: DNS
+                matcher:
+                  exact: spring-jpa
+      type: STRICT_DNS
+      connect_timeout: 2s
+      load_assignment: { cluster_name: spring_jpa, endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: spring-jpa, port_value: 8080 } } } }] }] }
+    - name: notification
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: notification
+          common_tls_context:
+            validation_context:
+              trusted_ca:
+                filename: /etc/envoy/tls/ca.crt
+              match_typed_subject_alt_names:
+              - san_type: DNS
+                matcher:
+                  exact: notification
+      type: STRICT_DNS
+      connect_timeout: 2s
+      load_assignment: { cluster_name: notification, endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: notification, port_value: 8080 } } } }] }] }

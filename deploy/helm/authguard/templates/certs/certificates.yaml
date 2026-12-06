@@ -1,0 +1,46 @@
+{{- $root := . -}}
+{{- $certificates := include "authguard.certs.specs" . | fromYaml -}}
+{{- $secretNames := dict -}}
+{{- if eq (include "authguard.certs.managedIssuer" .) "true" -}}
+{{- $_ := set $secretNames (printf "%s-ca" (include "authguard.fullname" .)) true -}}
+{{- end -}}
+{{- range $name, $certificate := $certificates }}
+{{- if hasKey $secretNames $certificate.secretName -}}{{- fail (printf "duplicate TLS Secret %s" $certificate.secretName) -}}{{- end -}}
+{{- $_ := set $secretNames $certificate.secretName true }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $certificate.secretName }}
+  labels:
+    {{- include "authguard.labels" $root | nindent 4 }}
+  annotations:
+    meta.helm.sh/release-name: {{ $root.Release.Name | quote }}
+    meta.helm.sh/release-namespace: {{ $root.Release.Namespace | quote }}
+spec:
+  secretName: {{ $certificate.secretName }}
+  {{- with $certificate.commonName }}
+  commonName: {{ . | quote }}
+  {{- end }}
+  dnsNames:
+    {{- toYaml (required (printf "%s.certs.dnsNames is required" $name) $certificate.dnsNames) | nindent 4 }}
+  {{- with $certificate.ipAddresses }}
+  ipAddresses:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  duration: {{ default "2160h" $certificate.duration }}
+  renewBefore: {{ default "360h" $certificate.renewBefore }}
+  privateKey:
+    algorithm: RSA
+    size: 2048
+    encoding: PKCS8
+    rotationPolicy: Always
+  usages:
+    {{- toYaml (default (list "digital signature" "key encipherment" "server auth") $certificate.usages) | nindent 4 }}
+  issuerRef:
+    {{- if $certificate.issuerRef }}
+    {{- toYaml $certificate.issuerRef | nindent 4 }}
+    {{- else }}
+    {{- include "authguard.certs.issuerRef" $root | nindent 4 }}
+    {{- end }}
+{{- end }}

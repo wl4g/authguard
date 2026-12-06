@@ -1,5 +1,7 @@
 {{- if .Values.authguard.authz.enabled }}
 {{- $provider := include "authguard.secretsProvider" . -}}
+{{- $apiPort := include "authguard.serverPort" (dict "root" . "role" "authz" "bind" "api_http_bind") -}}
+{{- $role := dict "root" . "role" "authz" -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -23,7 +25,7 @@ spec:
         checksum/config: {{ include "authguard.runtimeConfigChecksum" . }}
         checksum/secrets: {{ .Values.secrets | toJson | sha256sum }}
         {{- if eq $provider "vault" }}
-        {{- include "authguard.vaultAnnotations" . | nindent 8 }}
+        {{- include "authguard.vaultAnnotations" $role | nindent 8 }}
         {{- end }}
         {{- with .Values.authguard.authz.podAnnotations }}
         {{- toYaml . | nindent 8 }}
@@ -34,7 +36,7 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
-      serviceAccountName: {{ include "authguard.serviceAccountName" . }}
+      serviceAccountName: {{ include "authguard.serviceAccountName" $role }}
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 30
       securityContext:
@@ -43,7 +45,9 @@ spec:
         runAsGroup: 65532
         fsGroup: 65532
         seccompProfile: { type: RuntimeDefault }
-      {{- include "authguard.waitForPostgresql" . | nindent 6 }}
+      initContainers:
+        {{- include "authguard.roleSecretProjection" $role | nindent 8 }}
+        {{- include "authguard.waitForPostgresql" . | nindent 8 }}
       {{- with .Values.authguard.authz.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -58,25 +62,12 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
           env:
-            - name: AUTHGUARD__SERVER__DEPLOYMENT__REPLICA_COUNT
-              value: {{ .Values.authguard.authz.replicaCount | quote }}
-            {{- if or (eq $provider "gcp") (eq $provider "aws") }}
-            - name: AUTHGUARD__SECRETS__ENV_FILE
-              value: {{ include "authguard.csiSecretsMountPath" . }}/env
-            {{- else if eq $provider "vault" }}
-            - name: AUTHGUARD__SECRETS__ENV_FILE
-              value: /vault/secrets/env
-            {{- end }}
-          {{- if and (eq $provider "kubernetes") .Values.secrets.kubernetes.existingSecret }}
-          envFrom:
-            - secretRef:
-                name: {{ .Values.secrets.kubernetes.existingSecret }}
-          {{- end }}
+            {{- include "authguard.roleSecretEnv" $role | nindent 12 }}
           ports:
-            - { name: authz-grpc, containerPort: {{ .Values.authguard.authz.service.grpcPort }}, protocol: TCP }
-            - { name: scope-grpc, containerPort: {{ .Values.authguard.authz.service.scopeGrpcPort }}, protocol: TCP }
-            {{- if .Values.authguard.authz.api.enabled }}
-            - { name: api, containerPort: {{ .Values.authguard.authz.service.apiPort }}, protocol: TCP }
+            - { name: authz-grpc, containerPort: {{ include "authguard.serverPort" (dict "root" . "role" "authz" "bind" "ext_auth_grpc_bind") }}, protocol: TCP }
+            - { name: scope-grpc, containerPort: {{ include "authguard.serverPort" (dict "root" . "role" "authz" "bind" "scope_grpc_bind") }}, protocol: TCP }
+            {{- if $apiPort }}
+            - { name: api, containerPort: {{ $apiPort }}, protocol: TCP }
             {{- end }}
             {{- if .Values.authguard.mgmt.enabled }}
             - { name: mgmt, containerPort: {{ .Values.authguard.mgmt.port }}, protocol: TCP }
@@ -86,6 +77,7 @@ spec:
             httpGet:
               path: {{ .Values.authguard.mgmt.livenessPath }}
               port: mgmt
+              scheme: HTTPS
             periodSeconds: 10
             timeoutSeconds: 2
             failureThreshold: 3
@@ -93,6 +85,7 @@ spec:
             httpGet:
               path: {{ .Values.authguard.mgmt.readinessPath }}
               port: mgmt
+              scheme: HTTPS
             periodSeconds: 5
             timeoutSeconds: 2
             failureThreshold: 3
@@ -100,34 +93,24 @@ spec:
             httpGet:
               path: {{ .Values.authguard.mgmt.livenessPath }}
               port: mgmt
+              scheme: HTTPS
             periodSeconds: 2
             failureThreshold: 30
           {{- end }}
           resources:
             {{- toYaml .Values.authguard.authz.resources | nindent 12 }}
           volumeMounts:
+            {{- include "authguard.roleSecretMount" $role | nindent 12 }}
             - name: config
               mountPath: /etc/authguard
               readOnly: true
-            {{- if or (eq $provider "gcp") (eq $provider "aws") }}
-            - name: csi-secrets
-              mountPath: {{ include "authguard.csiSecretsMountPath" . }}
-              readOnly: true
-            {{- end }}
             - name: tmp
               mountPath: /tmp
       volumes:
+        {{- include "authguard.roleSecretVolumes" $role | nindent 8 }}
         - name: config
           configMap:
             name: {{ include "authguard.fullname" . }}-config
-        {{- if or (eq $provider "gcp") (eq $provider "aws") }}
-        - name: csi-secrets
-          csi:
-            driver: secrets-store.csi.k8s.io
-            readOnly: true
-            volumeAttributes:
-              secretProviderClass: {{ printf "%s-%s-secrets" (include "authguard.fullname" .) $provider }}
-        {{- end }}
         - name: tmp
           emptyDir: {}
       {{- with .Values.authguard.authz.nodeSelector }}

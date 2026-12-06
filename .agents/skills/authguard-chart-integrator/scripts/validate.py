@@ -21,13 +21,14 @@ class ValidationError(RuntimeError):
     """A business service Helm Chart violates the AuthGuard integration contract."""
 
 
-def command(arguments: list[str]) -> str:
+def command(arguments: list[str], *, input_text: str | None = None) -> str:
     completed = subprocess.run(
         arguments,
         check=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        input=input_text,
     )
     if completed.returncode != 0:
         raise ValidationError(
@@ -51,7 +52,9 @@ def latest_stable_version() -> str:
     metadata = command(["helm", "show", "chart", AUTHGUARD_OCI_REFERENCE])
     match = re.search(r"(?m)^version:\s*['\"]?([^'\"\s]+)['\"]?\s*$", metadata)
     if match is None:
-        raise ValidationError("GHCR AuthGuard Chart metadata does not declare a version")
+        raise ValidationError(
+            "GHCR AuthGuard Chart metadata does not declare a version"
+        )
     return match.group(1)
 
 
@@ -86,7 +89,9 @@ def validate_assets(theme_dir: Path, application_id: str | None) -> list[Path]:
         raise ValidationError("theme assets exceed the 900 KiB ConfigMap safety budget")
     basenames = [path.name for path in assets]
     if len(basenames) != len(set(basenames)):
-        raise ValidationError("theme asset basenames must be unique because ConfigMap keys are flat")
+        raise ValidationError(
+            "theme asset basenames must be unique because ConfigMap keys are flat"
+        )
 
     css_files = [path for path in assets if path.suffix.lower() == ".css"]
     if not css_files:
@@ -100,16 +105,23 @@ def validate_assets(theme_dir: Path, application_id: str | None) -> list[Path]:
             or "expression(" in lowered
             or re.search(r"url\(\s*['\"]?\s*(?:https?:)?//", lowered)
         ):
-            raise ValidationError(f"theme CSS must be self-contained and non-executable: {path}")
+            raise ValidationError(
+                f"theme CSS must be self-contained and non-executable: {path}"
+            )
         if application_id and not re.search(
             rf"data-application-theme\s*=\s*(['\"]){re.escape(application_id)}\1",
             source,
         ):
-            raise ValidationError(f"theme CSS is not scoped to application {application_id!r}: {path}")
+            raise ValidationError(
+                f"theme CSS is not scoped to application {application_id!r}: {path}"
+            )
     for path in (path for path in assets if path.suffix.lower() == ".svg"):
         lowered = path.read_text(encoding="utf-8").lower()
         if (
-            any(token in lowered for token in ("<script", "javascript:", "<foreignobject"))
+            any(
+                token in lowered
+                for token in ("<script", "javascript:", "<foreignobject")
+            )
             or re.search(r"\bon[a-z]+\s*=", lowered)
             or re.search(r"(?:href|xlink:href)\s*=\s*(['\"])\s*(?:https?:|//)", lowered)
         ):
@@ -123,15 +135,65 @@ def render(
     values_files: list[Path],
     set_values: list[str],
     enabled: bool | None,
+    *,
+    namespace: str | None = None,
 ) -> str:
     arguments = ["helm", "template", release, str(chart)]
+    if namespace:
+        arguments.extend(("--namespace", namespace))
     for values_file in values_files:
         arguments.extend(("--values", str(values_file)))
     for value in set_values:
         arguments.extend(("--set", value))
     if enabled is not None:
-        arguments.extend(("--set", f"{INTEGRATION_ROOT}.enabled={'true' if enabled else 'false'}"))
+        arguments.extend(
+            ("--set", f"{INTEGRATION_ROOT}.enabled={'true' if enabled else 'false'}")
+        )
     return command(arguments)
+
+
+def certificate_manifests(rendered: str) -> str:
+    """Select declarative PKI without applying workload or credential resources."""
+    selected = []
+    for document in re.split(r"(?m)^---\s*$", rendered):
+        if re.search(
+            r"(?m)^apiVersion:\s*cert-manager\.io/v1\s*$", document
+        ) and re.search(
+            r"(?m)^kind:\s*(?:Certificate|Issuer|ClusterIssuer)\s*$", document
+        ):
+            selected.append(document.strip())
+    return "\n---\n".join(selected)
+
+
+def prepare_certificates(
+    rendered: str, release: str, namespace: str, timeout: str
+) -> str:
+    manifests = certificate_manifests(rendered)
+    if not manifests:
+        return ""
+    command(["kubectl", "get", "crd", "certificates.cert-manager.io"])
+    namespace_manifest = command(
+        ["kubectl", "create", "namespace", namespace, "--dry-run=client", "-o", "yaml"]
+    )
+    command(["kubectl", "apply", "-f", "-"], input_text=namespace_manifest)
+    command(
+        ["kubectl", "apply", "--namespace", namespace, "-f", "-"], input_text=manifests
+    )
+    if re.search(r"(?m)^kind:\s*Certificate\s*$", manifests):
+        command(
+            [
+                "kubectl",
+                "wait",
+                "--namespace",
+                namespace,
+                "--for=condition=Ready",
+                "certificates",
+                "-l",
+                "app.kubernetes.io/instance=" + release,
+                "--timeout=" + timeout,
+            ]
+        )
+    return manifests
 
 
 def deploy(
@@ -164,7 +226,13 @@ def deploy(
     arguments.extend(("--set", f"{INTEGRATION_ROOT}.enabled=true"))
 
     installed = False
+    prepared = ""
     try:
+        rendered = render(
+            chart, release, values_files, set_values, True, namespace=namespace
+        )
+        prepared = certificate_manifests(rendered)
+        prepare_certificates(rendered, release, namespace, timeout)
         command(arguments)
         installed = True
         try:
@@ -184,10 +252,25 @@ def deploy(
         except json.JSONDecodeError as error:
             raise ValidationError("Helm status did not return valid JSON") from error
         if status.get("info", {}).get("status") != "deployed":
-            raise ValidationError("deployment smoke test did not reach Helm deployed status")
+            raise ValidationError(
+                "deployment smoke test did not reach Helm deployed status"
+            )
     finally:
         if cleanup and installed:
             command(["helm", "uninstall", release, "--namespace", namespace, "--wait"])
+        elif cleanup and prepared:
+            command(
+                [
+                    "kubectl",
+                    "delete",
+                    "--namespace",
+                    namespace,
+                    "--ignore-not-found",
+                    "-f",
+                    "-",
+                ],
+                input_text=prepared,
+            )
 
 
 def parse_args() -> argparse.Namespace:
@@ -236,11 +319,45 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def validate_tls_routes(rendered: str) -> None:
+    """Application routes bind HTTPS; HTTP parents may only redirect to HTTPS."""
+    documents = re.split(r"(?m)^---\s*$", rendered)
+    for document in documents:
+        if not re.search(r"(?m)^kind: HTTPRoute\s*$", document):
+            continue
+        parents = re.search(r"(?ms)^  parentRefs:(.*?)(?=^  \S|\Z)", document)
+        if parents is None:
+            raise ValidationError("HTTPRoute must explicitly select its HTTPS listener")
+        block = parents.group(1)
+        names = re.findall(r"\bname\s*:", block)
+        sections = re.findall(r"\bsectionName\s*:\s*['\"]?([\w-]+)", block)
+        if len(names) != len(sections) or not names:
+            raise ValidationError("every HTTPRoute parent must select its listener")
+        if all(section == "https" for section in sections):
+            continue
+        if (
+            not all(section == "http" for section in sections)
+            or "backendRefs:" in document
+        ):
+            raise ValidationError(
+                "HTTP listeners cannot forward application API requests"
+            )
+        for pattern in (
+            r"type:\s*RequestRedirect\b",
+            r"scheme:\s*https\b",
+            r"statusCode:\s*308\b",
+        ):
+            if not re.search(pattern, document):
+                raise ValidationError("HTTP routes must only issue 308 HTTPS redirects")
+
+
 def main() -> int:
     args = parse_args()
     validate_application_hosts(args.application_id, args.application_host)
     if bool(args.deploy_release) != bool(args.deploy_namespace):
-        raise ValidationError("--deploy-release and --deploy-namespace must be provided together")
+        raise ValidationError(
+            "--deploy-release and --deploy-namespace must be provided together"
+        )
     if args.cleanup_deployment and not args.deploy_release:
         raise ValidationError("--cleanup-deployment requires deployment arguments")
 
@@ -268,9 +385,7 @@ def main() -> int:
         )
     values_source = require_tokens(
         values_path,
-        (
-            "enabled: false",
-        ),
+        ("enabled: false",),
     )
     integration_roots = re.findall(
         rf"(?m)^{re.escape(INTEGRATION_ROOT)}:\s*(?:#.*)?$", values_source
@@ -280,7 +395,9 @@ def main() -> int:
             f"values.yaml must contain exactly one top-level {INTEGRATION_ROOT} map"
         )
     if re.search(r"(?m)^authguard:\s*(?:#.*)?$", values_source):
-        raise ValidationError("values.yaml must not contain a parallel AuthGuard values root")
+        raise ValidationError(
+            "values.yaml must not contain a parallel AuthGuard values root"
+        )
 
     theme_dir = chart / args.theme_dir
     theme_template = chart / "templates/authguard-theme.yaml"
@@ -297,7 +414,11 @@ def main() -> int:
         )
         require_tokens(
             theme_template,
-            ('index .Values "authguard-middleware"', ".Files.Glob", "authguard-login-theme"),
+            (
+                'index .Values "authguard-middleware"',
+                ".Files.Glob",
+                "authguard-login-theme",
+            ),
         )
         assets = validate_assets(theme_dir, args.application_id)
 
@@ -306,7 +427,9 @@ def main() -> int:
         r"(?mi)^authguard-charts\s+(\S+)\s+(\S+)\s+ok\s*$", dependency_output
     )
     if dependency is None:
-        raise ValidationError("the vendored AuthGuard dependency is missing or out of date")
+        raise ValidationError(
+            "the vendored AuthGuard dependency is missing or out of date"
+        )
     version, repository = dependency.groups()
     if not re.fullmatch(
         r"v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?",
@@ -321,7 +444,9 @@ def main() -> int:
             raise ValidationError(
                 f"AuthGuard {version} is pinned, but GHCR latest stable is {latest_version}"
             )
-    lock_source = require_tokens(chart / "Chart.lock", ("name: authguard-charts", "digest:"))
+    lock_source = require_tokens(
+        chart / "Chart.lock", ("name: authguard-charts", "digest:")
+    )
     del lock_source
     archives = list((chart / "charts").glob("authguard-charts-*.tgz"))
     expected_archive = chart / "charts" / f"authguard-charts-{version}.tgz"
@@ -337,37 +462,53 @@ def main() -> int:
         lint_arguments.extend(("--set", value))
     command(lint_arguments)
     normal = render(chart, f"{args.release}-app", args.values, args.set_values, None)
-    dependency_source = re.compile(
-        r"(?m)^# Source: .*/charts/authguard-middleware/"
-    )
+    dependency_source = re.compile(r"(?m)^# Source: .*/charts/authguard-middleware/")
     if dependency_source.search(normal):
-        raise ValidationError("normal business service render must keep AuthGuard disabled")
-    if theme_configured and "app.kubernetes.io/component: authguard-login-theme" in normal:
-        raise ValidationError("normal business service render must keep the theme disabled")
+        raise ValidationError(
+            "normal business service render must keep AuthGuard disabled"
+        )
+    if (
+        theme_configured
+        and "app.kubernetes.io/component: authguard-login-theme" in normal
+    ):
+        raise ValidationError(
+            "normal business service render must keep the theme disabled"
+        )
 
-    enabled = render(chart, f"{args.release}-authguard", args.values, args.set_values, True)
+    enabled = render(
+        chart, f"{args.release}-authguard", args.values, args.set_values, True
+    )
+    validate_tls_routes(enabled)
     if not dependency_source.search(enabled):
         raise ValidationError("opt-in render did not include the AuthGuard dependency")
     if theme_configured:
         if "app.kubernetes.io/component: authguard-login-theme" not in enabled:
-            raise ValidationError("opt-in render did not create the business theme ConfigMap")
+            raise ValidationError(
+                "opt-in render did not create the business theme ConfigMap"
+            )
         missing_assets = [
             path.name
             for path in assets
             if not re.search(rf"(?m)^  {re.escape(path.name)}:", enabled)
         ]
         if missing_assets:
-            raise ValidationError(f"rendered theme ConfigMap lacks assets: {missing_assets}")
+            raise ValidationError(
+                f"rendered theme ConfigMap lacks assets: {missing_assets}"
+            )
         mount = "/usr/share/nginx/html/assets/themes/custom"
         if enabled.count(mount) != 1:
-            raise ValidationError("custom theme must be mounted exactly once, in AuthGuard Web")
+            raise ValidationError(
+                "custom theme must be mounted exactly once, in AuthGuard Web"
+            )
     if "theme-pack-installer" in enabled:
         raise ValidationError("obsolete theme image/init-container delivery is present")
     if args.application_id and not re.search(
-        rf"(?m)^      applications:\s*$[\s\S]*?^        {re.escape(args.application_id)}:\s*$",
+        rf"(?m)^    authn:\s*$[\s\S]*?^      canonical:\s*$[\s\S]*?^        applications:\s*$[\s\S]*?^          {re.escape(args.application_id)}:\s*$",
         enabled,
     ):
-        raise ValidationError("rendered AuthGuard configuration lacks the requested application ID")
+        raise ValidationError(
+            "rendered AuthGuard configuration lacks the requested application ID"
+        )
     missing_hosts = [host for host in args.application_host if host not in enabled]
     if missing_hosts:
         raise ValidationError(

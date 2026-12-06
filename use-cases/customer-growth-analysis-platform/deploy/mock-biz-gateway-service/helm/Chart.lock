@@ -1,0 +1,42 @@
+dependencies:
+- name: authguard-charts
+  repository: file://../../../../../deploy/helm/authguard
+  version: 0.1.0
+- name: customer-growth-lib
+  repository: file://../../../util/helm
+  version: 0.1.0
+- name: keycloak
+  repository: file://../../keycloak/helm
+  version: 0.1.0
+- name: ldap
+  repository: file://../../ldap/helm
+  version: 0.1.0
+- name: mock-external-idp-service
+  repository: file://../../mock-external-idp-service/helm
+  version: 0.1.0
+- name: anvil
+  repository: file://../../anvil/helm
+  version: 0.1.0
+- name: solana
+  repository: file://../../solana/helm
+  version: 0.1.0
+- name: mock-biz-growth-job-service-golang
+  repository: file://../../mock-biz-growth-job-service-golang/helm
+  version: 0.1.0
+- name: mock-biz-growth-job-service-rust
+  repository: file://../../mock-biz-growth-job-service-rust/helm
+  version: 0.1.0
+- name: mock-biz-growth-job-service-python
+  repository: file://../../mock-biz-growth-job-service-python/helm
+  version: 0.1.0
+- name: mock-biz-growth-job-service-java
+  repository: file://../../mock-biz-growth-job-service-java/helm
+  version: 0.1.0
+- name: mock-notification-service
+  repository: file://../../mock-notification-service/helm
+  version: 0.1.0
+- name: mailpit
+  repository: file://../../mailpit/helm
+  version: 0.1.0
+digest: sha256:fd727309b7627336d9f9243377576bac4f4562bbd3b461bc91dcb447486d248a
+generated: "2026-12-06T18:26:06.322524+08:00"

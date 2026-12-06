@@ -1,0 +1,29 @@
+dn: CN=Authguard-Svc-Readonly,OU=Service-Account,${LDAP_INIT_ORG_DN}
+objectClass: inetOrgPerson
+cn: Authguard-Svc-Readonly
+sn: Authguard
+uid: Authguard-Svc-Readonly
+mail: svc-authguard@example-corp.example
+userPassword: ${LDAP_BIND_PASSWORD_HASH}
+
+dn: CN=LdapRetentionAnalyst,OU=People,${LDAP_INIT_ORG_DN}
+objectClass: inetOrgPerson
+objectClass: posixAccount
+cn: LdapRetentionAnalyst
+sn: Analyst
+uid: ldap-retention-analyst
+displayName: LDAP Retention Analyst
+mail: ldap-retention-analyst@example-corp.example
+employeeNumber: STAFF-1001
+uidNumber: 1001
+gidNumber: 5501
+homeDirectory: /home/ldap-retention-analyst
+userPassword: ${LDAP_USER_PASSWORD_HASH}
+
+dn: CN=CustomerGrowthAnalysts,OU=Groups,${LDAP_INIT_ORG_DN}
+objectClass: groupOfNames
+objectClass: posixGroup
+cn: CustomerGrowthAnalysts
+gidNumber: 5501
+description: Customer growth analytics team
+member: CN=LdapRetentionAnalyst,OU=People,${LDAP_INIT_ORG_DN}

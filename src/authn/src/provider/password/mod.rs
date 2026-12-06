@@ -1,3 +1,4 @@
+pub(crate) mod registration;
 pub(crate) mod totp;
 
 use argon2::password_hash::rand_core::OsRng;

@@ -16,6 +16,12 @@ pub use redis::RedisAuthorizationCache;
 
 #[async_trait]
 pub trait ICache: Send + Sync {
+    /// Reads unexpired protocol state without consuming its challenge.
+    async fn get(&self, key: &str) -> anyhow::Result<Option<Vec<u8>>>;
+
+    /// Atomically increments a counter whose window starts on the first attempt.
+    async fn increment(&self, key: &str, ttl: Duration) -> anyhow::Result<u64>;
+
     /// Stores a value only when the key does not already exist.
     async fn put_if_absent(&self, key: &str, value: &[u8], ttl: Duration) -> anyhow::Result<bool>;
 
@@ -72,7 +78,16 @@ pub async fn open() -> anyhow::Result<Arc<dyn IAuthorizationCache>> {
 /// Returns an error when the provider is unsupported or cannot be initialized.
 pub async fn open_cache() -> anyhow::Result<Arc<dyn ICache>> {
     let app_config = AppConfig::get();
-    let config = app_config.get_cache();
+    open_protocol_cache(app_config.get_cache()).await
+}
+
+/// Opens protocol state from an explicit service configuration snapshot.
+///
+/// # Errors
+/// Returns unsupported-provider or connection errors.
+pub async fn open_protocol_cache(
+    config: &crate::config::CacheProperties,
+) -> anyhow::Result<Arc<dyn ICache>> {
     match config.provider.to_ascii_lowercase().as_str() {
         "memory" => Ok(Arc::new(MemoryAuthorizationCache::new(&config.memory))),
         "redis" | "redis_cluster" => {

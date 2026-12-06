@@ -254,6 +254,26 @@ class PythonAdapterFilterTest(unittest.TestCase):
             ACCESS_CONTEXT_HMAC_KEY_ENV,
         )
 
+    def test_gateway_token_cannot_be_paired_with_another_principal_scope(self):
+        from pathlib import Path
+        from cryptography.hazmat.primitives import serialization
+        from sdk.authz.filter.gateway_token import GatewayTokenVerifier
+        vectors = json.loads((Path(__file__).resolve().parents[4] / "testdata/gateway-token-cases.json").read_text())
+        gateway = GatewayTokenVerifier(serialization.load_pem_public_key(base64.b64decode(vectors["public_key_base64"])), vectors["audience"])
+        access_filter = AccessFilter(HeaderAccessContextResolver(TEST_SIGNING_KEY), gateway=gateway)
+        for name in ["matching_receiver", "another_principal"]:
+            token = next(item["authorization"] for item in vectors["cases"] if item["name"] == name)
+            class Headers:
+                def header(self, key):
+                    return {"authorization": token, "x-authguard-context": signed_context()}.get(key)
+            if name == "matching_receiver":
+                with access_filter.enter(Headers()) as scope:
+                    self.assert_authenticated(scope.request_access)
+            else:
+                with self.assertRaisesRegex(PermissionError, "scope principal differ"):
+                    access_filter.enter(Headers())
+                self.assertIsNone(access.get_current_access())
+
     def assert_authenticated(
         self, request_access: RequestAccess | None, *, require_current: bool = True
     ) -> None:

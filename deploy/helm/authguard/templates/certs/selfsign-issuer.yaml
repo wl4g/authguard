@@ -1,0 +1,53 @@
+{{- $certs := .Values.certmanager.pki -}}
+{{- $issuer := include "authguard.certs.issuerRef" . | fromYaml -}}
+{{- if eq (include "authguard.certs.managedIssuer" .) "true" }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $issuer.name }}-selfsigned
+  labels:
+    {{- include "authguard.labels" . | nindent 4 }}
+  annotations:
+    meta.helm.sh/release-name: {{ .Release.Name | quote }}
+    meta.helm.sh/release-namespace: {{ .Release.Namespace | quote }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $issuer.name }}
+  labels:
+    {{- include "authguard.labels" . | nindent 4 }}
+  annotations:
+    meta.helm.sh/release-name: {{ .Release.Name | quote }}
+    meta.helm.sh/release-namespace: {{ .Release.Namespace | quote }}
+spec:
+  isCA: true
+  commonName: {{ printf "%s Root CA" .Release.Namespace | trunc 64 | quote }}
+  secretName: {{ $issuer.name }}
+  duration: 87600h
+  renewBefore: 8760h
+  privateKey:
+    algorithm: RSA
+    size: 2048
+    encoding: PKCS8
+    rotationPolicy: Never
+  issuerRef:
+    name: {{ $issuer.name }}-selfsigned
+    kind: Issuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $issuer.name }}
+  labels:
+    {{- include "authguard.labels" . | nindent 4 }}
+  annotations:
+    meta.helm.sh/release-name: {{ .Release.Name | quote }}
+    meta.helm.sh/release-namespace: {{ .Release.Namespace | quote }}
+spec:
+  ca:
+    secretName: {{ $issuer.name }}
+{{- end }}

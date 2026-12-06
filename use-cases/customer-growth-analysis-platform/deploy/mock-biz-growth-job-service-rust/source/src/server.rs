@@ -1,7 +1,9 @@
+use std::{net::SocketAddr, time::Duration};
+
+use axum_server::tls_rustls::RustlsConfig;
 use sqlx::any::AnyPoolOptions;
 
 use crate::{
-    authorization::resign_token::ResignTokenVerifier,
     config::{access_filter, AppProperties},
     controller::{http, CustomerGrowthJobController},
     job::CustomerGrowthAnalysisJob,
@@ -31,10 +33,22 @@ pub async fn run() -> anyhow::Result<()> {
         controller,
         repository,
         access_filter()?,
-        ResignTokenVerifier::from_env()?,
         CustomerGrowthAnalysisJob::new(NotificationClient::from_env()?),
     );
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", properties.port)).await?;
-    axum::serve(listener, app).await?;
+    let tls = RustlsConfig::from_pem_file(
+        std::env::var("TLS_CERTIFICATE_FILE")?,
+        std::env::var("TLS_PRIVATE_KEY_FILE")?,
+    )
+    .await?;
+    let handle = axum_server::Handle::new();
+    let shutdown = handle.clone();
+    tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        shutdown.graceful_shutdown(Some(Duration::from_secs(5)));
+    });
+    axum_server::bind_rustls(SocketAddr::from(([0, 0, 0, 0], properties.port)), tls)
+        .handle(handle)
+        .serve(app.into_make_service())
+        .await?;
     Ok(())
 }

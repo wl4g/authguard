@@ -1,6 +1,7 @@
 support:
   enabled: true
 keycloak:
+  authnClientSecret: e2e-authguard-principal-discovery-client-secret
   image: ''
   pullPolicy: IfNotPresent
   realm: ''
