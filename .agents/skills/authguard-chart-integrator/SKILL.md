@@ -13,7 +13,7 @@ Hosted Login theme customization as an optional extension, not the purpose of th
 When a business React UI exists, complete [references/federation.md](references/federation.md):
 install dependencies, configure the ESM remote, mount Access Management under the left first-level
 menu, compose the host profile dropdown from the independently exposed Language/Theme/Access
-Management items (respect any requested subset), synchronize language/theme, and verify return to workspace.
+Management/Profile items (respect any requested subset), mount the employee Profile in a host-owned route, synchronize language/theme, and verify return to workspace.
 This is part of the default integration, not an optional snippet or a replacement for Hosted Login.
 If no React UI exists, report that fact and complete the applicable Chart work.
 

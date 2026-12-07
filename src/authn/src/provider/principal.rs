@@ -242,6 +242,36 @@ impl PrincipalProvider {
             amr: authentication.amr.clone(),
         })
     }
+
+    /// Resolves directory-assigned group subjects to already managed Group Principals.
+    ///
+    /// # Errors
+    /// Returns identity storage failures; unknown groups grant no permissions.
+    pub(crate) async fn resolve_groups(
+        &self,
+        provider: &str,
+        issuer: &str,
+        subjects: &[String],
+    ) -> Result<Vec<String>, AuthenticationError> {
+        let mut ids = Vec::new();
+        for subject in subjects {
+            let identity = authguard_common::model::ExternalIdentityKey {
+                provider: provider.into(),
+                issuer: issuer.into(),
+                subject: format!("group:{subject}"),
+            };
+            if let Some(principal) = self.repository.find_principal_by_identity(&identity).await? {
+                if principal.kind == PrincipalKind::Group
+                    && principal.status == PrincipalStatus::Active
+                {
+                    ids.push(principal.id);
+                }
+            }
+        }
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
+    }
 }
 
 impl PrincipalProvider {

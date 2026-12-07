@@ -196,7 +196,7 @@ impl MetaHandler {
         State(oidc): State<std::sync::Arc<OidcIssuer>>,
         headers: HeaderMap,
     ) -> Result<impl IntoResponse, ApiError> {
-        let principal = oidc.authenticate_cookie(&headers).map_err(ApiError::token)?;
+        let principal = oidc.authenticate_user(&headers).map_err(ApiError::token)?;
         let mut response = Json(SessionMetadata { principal }).into_response();
         response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         Ok(response)

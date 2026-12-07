@@ -94,11 +94,13 @@ impl LdapProvider {
                 .map_err(|_| ProviderError::Unavailable("LDAP authentication is unavailable"))?
                 .success()
                 .map_err(|_| ProviderError::InvalidCredentials("invalid credentials"))?;
+            let groups = self.groups(&mut ldap, &entry.dn).await?;
             let name = Self::attribute(&entry, &config.display_name_attribute).unwrap_or(login);
             let mut claims = BTreeMap::from([
                 ("display_name".to_string(), json!(name)),
                 ("username".to_string(), json!(login)),
             ]);
+            claims.insert("authguard_external_group_ids".into(), json!(groups));
             for (name, attribute) in &config.attribute_mapping {
                 if let Some(value) = Self::attribute(&entry, attribute) {
                     claims.insert(name.clone(), json!(value));
@@ -114,6 +116,43 @@ impl LdapProvider {
         .await;
         let _ = ldap.unbind().await;
         result
+    }
+
+    async fn groups(&self, ldap: &mut ldap3::Ldap, dn: &str) -> Result<Vec<String>, ProviderError> {
+        let config = &self.config;
+        let mut groups = Vec::new();
+        if !config.group_filter.is_empty() {
+            ldap.simple_bind(&config.bind_dn, &config.bind_password)
+                .await
+                .and_then(ldap3::LdapResult::success)
+                .map_err(|_| ProviderError::Unavailable("LDAP group search is unavailable"))?;
+            let filter = config.group_filter.replace("{dn}", &ldap_escape(dn));
+            let base = if config.group_search_base.is_empty() {
+                &config.base_dn
+            } else {
+                &config.group_search_base
+            };
+            let ldap3::SearchResult(entries, status) = ldap
+                .with_search_options(SearchOptions::new().sizelimit(128))
+                .search(base, Scope::Subtree, &filter, vec![config.subject_attribute.as_str()])
+                .await
+                .map_err(|_| ProviderError::Unavailable("LDAP group search is unavailable"))?;
+            if !status.refs.is_empty() {
+                return Err(ProviderError::Unavailable("LDAP referrals are not supported"));
+            }
+            status
+                .success()
+                .map_err(|_| ProviderError::Unavailable("LDAP group search is incomplete"))?;
+            for group in entries {
+                let group = std::panic::catch_unwind(|| SearchEntry::construct(group))
+                    .map_err(|_| ProviderError::Unavailable("LDAP group response is invalid"))?;
+                groups
+                    .push(Self::subject(&group, &config.subject_attribute).ok_or(
+                        ProviderError::Unavailable("LDAP stable group ID is unavailable"),
+                    )?);
+            }
+        }
+        Ok(groups)
     }
 
     fn attribute<'a>(entry: &'a SearchEntry, name: &str) -> Option<&'a str> {

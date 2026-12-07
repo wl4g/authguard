@@ -5,6 +5,7 @@ Run through runner.py --scenario 42; all evidence uses BaseVerifier/report conve
 """
 from __future__ import annotations
 import json
+import re
 import mimetypes
 import os
 from pathlib import Path
@@ -178,9 +179,9 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
         if authguard_module == 'accountSecurity':
             expect(self.authguard_page.get_by_test_id('account-register-webauthn')).to_be_enabled()
 
-    def authguard_no_overflow(self):
+    def authguard_no_overflow(self, authguard_selector='.authguard-management'):
         assert self.authguard_page.evaluate('document.documentElement.scrollWidth <= innerWidth'), "self.assertTrue(self.authguard_page.evaluate('document.documentElement.scrollWidth <= innerWidth'))"
-        assert self.authguard_page.locator('.authguard-management').evaluate('authguard_element => authguard_element.scrollWidth <= authguard_element.clientWidth'), "self.assertTrue(self.authguard_page.locator('.authguard-management').evaluate('authguard_element => authguard_element.scrollWidth <= authguard_element.clientWidth'))"
+        assert self.authguard_page.locator(authguard_selector).evaluate('authguard_element => authguard_element.scrollWidth <= authguard_element.clientWidth'), "self.assertTrue(self.authguard_page.locator(authguard_selector).evaluate('authguard_element => authguard_element.scrollWidth <= authguard_element.clientWidth'))"
 
     def authguard_check_01_lazy_loading_round_trips_and_isolation(self):
         authguard_page = self.authguard_page
@@ -657,6 +658,7 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
 
     def authguard_check_16_independent_menu_imports(self):
         authguard_items = {
+            'profile': ('authguard-menu-profile', 'profile'),
             'language': ('authguard-menu-language', 'language'),
             'theme': ('authguard-menu-theme', 'theme'),
             'accessManagement': ('authguard-menu-access-management', 'access_management'),
@@ -684,7 +686,7 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
             self.authguard_page.keyboard.press('Escape')
             expect(self.authguard_page.get_by_test_id('authguard-host-profile')).to_be_focused()
         self.authguard_policy_no_errors()
-        self.details.append('Each of six menu exports, the three-item subset, empty/all selections and duplicate/unknown selection boundaries load only chosen menu entries, without management pages or session/API calls.')
+        self.details.append('Each of seven menu exports, the three-item subset, empty/all selections and duplicate/unknown selection boundaries load only chosen menu entries, without management pages or session/API calls.')
 
     def authguard_check_17_remote_menu_navigation_and_settings(self):
         for authguard_functions in (False, True):
@@ -740,7 +742,7 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
             authguard_style = self.authguard_page.get_by_test_id('authguard-host-sentinel').evaluate('authguard_element => ({font:getComputedStyle(authguard_element).font,color:getComputedStyle(authguard_element).backgroundColor})')
             self.authguard_preferences()
             expect(self.authguard_page.get_by_test_id('authguard-menu-api-token')).to_be_visible()
-            expect(self.authguard_page.locator('.authguard-menu-host')).to_have_count(6)
+            expect(self.authguard_page.locator('.authguard-menu-host')).to_have_count(7)
             assert authguard_style == self.authguard_page.get_by_test_id('authguard-host-sentinel').evaluate('authguard_element => ({font:getComputedStyle(authguard_element).font,color:getComputedStyle(authguard_element).backgroundColor})')
             for authguard_locale in ('en_US', 'zh_CN', 'zh_TW', 'ja_JP', 'ko_KR', 'de_DE', 'fr_FR'):
                 self.authguard_page.get_by_test_id('locale-' + authguard_locale).click()
@@ -765,7 +767,7 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
             self.authguard_page.locator('.authguard-business-brand').click()
             expect(self.authguard_page.locator('#authguard-business-menu')).to_have_count(0)
         self.authguard_policy_no_errors()
-        self.details.append('All six items fit compact single-level dropdowns at 390/900/1440/1920px in seven languages and both themes; shadow focus/dismissal, namespaces, host styles and document isolation pass.')
+        self.details.append('All seven items fit compact single-level dropdowns at 390/900/1440/1920px in seven languages and both themes; shadow focus/dismissal, namespaces, host styles and document isolation pass.')
 
     def authguard_check_19_remote_menu_credentials_and_logout(self):
         self.authguard_page.goto(self.authguard_origin + '/access-management?menu_items=all&policy_fixture=1')
@@ -953,3 +955,105 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
         authguard_page.get_by_test_id('login-id').fill('passkey-user')
         expect(authguard_page.get_by_test_id('login-webauthn')).to_be_enabled()
         self.details.append('Metadata v2 leaf flags independently control password, passkey and each federation provider; group and provider flags must both allow the method. LDAP-only TOTP and passkey-only identifiers render correctly.')
+
+    def authguard_check_24_profile_remote_and_self_service(self):
+        catalog = json.loads((authguard_root / 'etc/entitlements-urns.json').read_text())
+        for node in catalog['urns']:
+            node.setdefault('parent_urn', None)
+        history = []
+        grants = []
+        approver = {'enabled': False}
+        def employee_api(route):
+            # Only the employee HTTP contract is a fixture; the remote ESM and React UI are real.
+            path = urlparse(route.request.url).path.rsplit('/entitlements', 1)[-1]
+            assert 'authorization' not in route.request.headers, 'Profile must not send a management token'
+            if route.request.method == 'POST' and path == '/requests':
+                body = route.request.post_data_json
+                history.insert(0, {'id': '019c3a51-0000-7000-8000-000000000010', 'principal_id': 'authguard-browser-reviewer', **body, 'status': 'PENDING', 'reviewer_id': None, 'review_note': '', 'created_at': int(time.time()), 'decided_at': None})
+                route.fulfill(status=201, json=history[0]); return
+            if route.request.method == 'DELETE' and path.startswith('/requests/'):
+                history[0]['status'] = 'CANCELLED'
+                route.fulfill(status=204); return
+            result = {'/me': {'principal_id': 'authguard-browser-reviewer', 'display_name': 'Directory employee', 'is_approver': approver['enabled']}, '/catalog': catalog, '/grants': grants, '/managed-grants': [], '/approvals': {'items': [], 'next_cursor': None}, '/requests': {'items': history, 'next_cursor': None}}
+            route.fulfill(status=200, json=result[path])
+        self.authguard_page.route('**/auth/management/api/v1/entitlements/**', employee_api)
+        page = self.authguard_page
+        page.goto(self.authguard_origin + '/jobs?menu_items=profile,language,theme,returnToWorkspace')
+        page.get_by_test_id('authguard-business-draft').fill('Preserved during Profile')
+        before = page.get_by_test_id('authguard-host-header').bounding_box()
+        self.authguard_preferences()
+        page.get_by_test_id('authguard-menu-profile').click()
+        expect(page.get_by_test_id('profile-page')).to_be_visible()
+        expect(page.get_by_test_id('entitlement-submit')).to_be_visible()
+        expect(page.get_by_test_id('authguard-profile-trigger')).to_have_count(0)
+        expect(page.get_by_test_id('profile-approvals')).to_have_count(0)
+        page.get_by_test_id('entitlement-resource').first.check()
+        page.get_by_test_id('entitlement-reason').fill('Need approved retention data')
+        page.get_by_test_id('entitlement-submit').click()
+        expect(page.get_by_test_id('entitlement-history')).to_have_text(re.compile('Pending'))
+        page.get_by_role('button', name='Withdraw', exact=True).click()
+        expect(page.get_by_test_id('entitlement-history')).to_have_text(re.compile('Withdrawn'))
+        for width in (390, 1440, 1920):
+            page.set_viewport_size({'width': width, 'height': 1000})
+            self.authguard_no_overflow('.authguard-profile-page')
+            self.authguard_screenshot(f'profile-embedded-{width}')
+        page.set_viewport_size({'width': 1440, 'height': 1000})
+        for locale in ('zh_CN', 'zh_TW', 'ja_JP', 'ko_KR', 'de_DE', 'fr_FR', 'en_US'):
+            self.authguard_preferences()
+            page.get_by_test_id('locale-' + locale).click()
+            page.get_by_test_id('theme-dark').click()
+            self.authguard_preferences()
+            expect(page.locator('.authguard-profile-page')).to_be_visible()
+            self.authguard_no_overflow('.authguard-profile-page')
+        page.get_by_test_id('authguard-return').click()
+        expect(page.get_by_test_id('authguard-business-draft')).to_have_value('Preserved during Profile')
+        assert page.get_by_test_id('authguard-host-header').bounding_box() == before
+        assert any('authguard-remoteEntry' in request for request in self.authguard_requests)
+        approver['enabled'] = True
+        self.authguard_preferences()
+        page.get_by_test_id('authguard-menu-profile').click()
+        page.get_by_test_id('profile-approvals').click()
+        page.get_by_test_id('entitlement-grant-principal').fill('019c3a51-0000-7000-8000-000000000020')
+        page.get_by_test_id('entitlement-grant-resource').select_option(catalog['urns'][-1]['urn'])
+        expect(page.get_by_role('button', name='Grant access', exact=True)).to_be_enabled()
+        for width in (390, 1440, 1920):
+            page.set_viewport_size({'width': width, 'height': 1000})
+            self.authguard_no_overflow('.authguard-profile-page')
+            self.authguard_screenshot(f'profile-approver-{width}-dark')
+        self.authguard_preferences()
+        page.get_by_test_id('theme-light').click()
+        page.keyboard.press('Escape')
+        page.set_viewport_size({'width': 1440, 'height': 1000})
+        self.authguard_screenshot('profile-approver-1440-light')
+        assert not self.authguard_errors, self.authguard_errors
+        self.details.append('Profile remote and menu item use actual production Module Federation, keep the host header/draft, avoid management credentials, and synchronize seven languages and themes at 390–1920px; API responses in this case are fixtures.')
+
+    def authguard_check_25_profile_user_token_boundary(self):
+        page = self.authguard_page
+        canonical = 'fixture-canonical-user-token'
+        page.route('**/business/session', lambda route: route.fulfill(status=200, json={'accessToken': canonical}))
+        seen = []
+        def session(route):
+            assert route.request.headers.get('authorization') == 'Bearer ' + canonical
+            route.fulfill(status=200, json={'principal': {'principalId': 'authguard-browser-reviewer', 'kind': 'USER', 'stableGroupIds': [], 'trustedClaims': {}, 'amr': ['pwd']}})
+        def api(route):
+            assert route.request.headers.get('authorization') == 'Bearer ' + canonical
+            path = urlparse(route.request.url).path.rsplit('/entitlements', 1)[-1]
+            seen.append(path)
+            result = {'/me': {'principal_id': 'authguard-browser-reviewer', 'display_name': 'Business user', 'is_approver': False}, '/catalog': {'version': 1, 'urns': []}, '/grants': [], '/requests': {'items': [], 'next_cursor': None}}
+            route.fulfill(status=200, json=result[path])
+        page.route('**/auth/session', session)
+        page.route('**/auth/management/api/v1/entitlements/**', api)
+        with page.expect_response('**/business/session'):
+            page.goto(self.authguard_origin + '/jobs?menu_items=profile&user_fixture=1&policy_fixture=1')
+        expect(page.locator('.authguard-business-shell')).to_have_attribute('data-authguard-user-authenticated', 'true')
+        self.authguard_preferences()
+        page.get_by_test_id('authguard-menu-profile').click()
+        expect(page.get_by_role('heading', name='Business user')).to_be_visible()
+        expect(page.get_by_test_id('entitlement-submit')).to_be_visible()
+        assert set(seen) == {'/me', '/catalog', '/grants', '/requests'}
+        assert page.evaluate('!Object.values(localStorage).includes("' + canonical + '") && !Object.values(sessionStorage).includes("' + canonical + '")')
+        page.get_by_test_id('authguard-return').click()
+        expect(page.get_by_test_id('authguard-business-sidebar')).to_be_visible()
+        assert not self.authguard_errors, self.authguard_errors
+        self.details.append('A BFF-provided canonical user token stays in host memory and reaches both session verification and employee APIs; the separately supplied management fixture credential is never sent as employee identity.')

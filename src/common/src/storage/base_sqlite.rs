@@ -93,6 +93,10 @@ impl SqliteRepository {
             .execute(&mut *initialization)
             .await
             .context("initialize SQLite IAM schema")?;
+        sqlx::raw_sql(super::SQLITE_ENTITLEMENTS_SCHEMA_DDL)
+            .execute(&mut *initialization)
+            .await
+            .context("initialize SQLite entitlement schema")?;
         sqlx::raw_sql(SQLITE_IAM_BOOTSTRAP_DML)
             .execute(&mut *initialization)
             .await

@@ -9,7 +9,7 @@ import time
 import secrets
 import hashlib
 import base64
-from urllib import parse
+from urllib import parse, request
 from http.cookies import SimpleCookie
 from typing import Any
 from verifier.context import BaseVerifier
@@ -31,6 +31,25 @@ class AuthnProtocolVerifier(BaseVerifier):
 
     def init(self, context) -> None:
         """Protocol scenarios initialize their own identities and grants."""
+
+    def _password_token(self, port: int, username: str, password: str) -> str:
+        payload = parse.urlencode(
+            {
+                "grant_type": "password",
+                "client_id": "customer-growth-analysis-platform",
+                "username": username,
+                "password": password,
+                "scope": "openid profile email",
+            }
+        ).encode()
+        outgoing = request.Request(
+            f"https://127.0.0.1:{port}/realms/example-corp/protocol/openid-connect/token",
+            data=payload,
+            method="POST",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        with request.urlopen(outgoing, timeout=15, context=self.tls_context()) as response:
+            return json.loads(response.read())["access_token"]
 
     def post(
         self,

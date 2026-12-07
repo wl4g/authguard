@@ -390,6 +390,8 @@ pub struct LdapAuthnProperties {
     pub bind_dn: String,
     pub bind_password: String,
     pub user_filter: String,
+    pub group_search_base: String,
+    pub group_filter: String,
     pub subject_attribute: String,
     pub display_name_attribute: String,
     pub attribute_mapping: BTreeMap<String, String>,
@@ -419,6 +421,8 @@ impl Default for LdapAuthnProperties {
             bind_dn: String::new(),
             bind_password: String::new(),
             user_filter: "(uid={login})".to_string(),
+            group_search_base: String::new(),
+            group_filter: String::new(),
             subject_attribute: "entryUUID".to_string(),
             display_name_attribute: "displayName".to_string(),
             attribute_mapping: BTreeMap::from([("email".into(), "mail".into())]),
@@ -443,6 +447,9 @@ impl LdapAuthnProperties {
     pub fn validate(&self) -> anyhow::Result<()> {
         if !self.enabled {
             return Ok(());
+        }
+        if !self.group_filter.is_empty() && !self.group_filter.contains("{dn}") {
+            bail!("LDAP group_filter must include the verified user DN placeholder {{dn}}");
         }
         let url = reqwest::Url::parse(&self.url).context("authn.federation.ldap.url is invalid")?;
         if url.host_str().is_none()
@@ -688,6 +695,7 @@ pub enum LinkingStrategy {
 pub struct AuthzProperties {
     pub principal_discovery: PrincipalDiscoveryProperties,
     pub identity: IdentityProperties,
+    pub entitlements: super::EntitlementsProperties,
     pub scope_delivery: ScopeDeliveryProperties,
 }
 
@@ -1200,6 +1208,7 @@ impl AppConfigProperties {
         validate_scope_delivery(&self.authz.scope_delivery)?;
         validate_identity(&self.authz.identity)?;
         validate_principal_discovery(&self.authz.principal_discovery)?;
+        self.authz.entitlements.validate()?;
         validate_resign(&self.authn.resign)?;
         validate_storage(&self.storage)?;
         validate_cache(&self.cache)?;
@@ -1976,8 +1985,9 @@ impl AppConfigProperties {
         apply_environment_entries(&mut value, env_values.clone())?;
         apply_environment_overrides(&mut value)?;
         expand_authz_owned_env_refs(&mut value, &env_values)?;
-        let config: Self =
+        let mut config: Self =
             serde_yaml::from_value(value).context("decode AuthGuard configuration")?;
+        config.resolve_entitlements_path(path);
         config.validate()?;
         config.validate_deployment()?;
         Ok(config)
@@ -2007,12 +2017,25 @@ impl AppConfigProperties {
     ///
     /// Returns an error when the YAML cannot be read, decoded, or validated.
     pub fn from_file(path: impl AsRef<Path>) -> anyhow::Result<Self> {
-        let config = Config::builder()
+        let mut config = Config::builder()
             .add_source(File::from(path.as_ref()).required(true))
             .build()?
             .try_deserialize::<Self>()?;
+        config.resolve_entitlements_path(path.as_ref());
         config.validate()?;
         Ok(config)
+    }
+
+    fn resolve_entitlements_path(&mut self, configuration: &Path) {
+        let catalog = Path::new(&self.authz.entitlements.urns_config_file);
+        if catalog.is_relative() {
+            self.authz.entitlements.urns_config_file = configuration
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(catalog)
+                .to_string_lossy()
+                .into_owned();
+        }
     }
 }
 

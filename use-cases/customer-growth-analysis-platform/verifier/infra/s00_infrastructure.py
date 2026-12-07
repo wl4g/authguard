@@ -1161,6 +1161,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                     "AUTHGUARD_AUTHN_ENV_FILE": str(self.runtime_dir / "authn.env"),
                     "AUTHGUARD_AUTHZ_ENV_FILE": str(self.runtime_dir / "authz.env"),
                     "AUTHGUARD_CONFIG_FILE": str(self.runtime_dir / "authguard.yaml"),
+                    "AUTHGUARD_ENTITLEMENTS_URNS_FILE": str(self.runtime_dir / "entitlements-urns.json"),
                     "AUTHGUARD_TLS_DIR": str(self.runtime_dir / "tls"),
                     "AUTHGUARD_ENVOY_CONFIG_FILE": str(self.runtime_dir / "envoy.yaml"),
                     "AUTHGUARD_GATEWAY_BIND": "127.0.0.1:",
@@ -1333,6 +1334,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             (self.runtime_dir / "authguard.yaml").write_text(
                 "# rendered after support startup\n"
             )
+            (self.runtime_dir / "entitlements-urns.json").write_bytes((E2EOtherDefinitions.PROJECT_ROOT / "etc/entitlements-urns.json").read_bytes())
             self._write_gateway_tls()
             self._write_rpc_tls_proxies()
             self._write_authguard_environment()
@@ -1471,7 +1473,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 owned["AG_RUNTIME_TLS_CERTIFICATE_BASE64"] = base64.b64encode(identity.certificate_file.read_bytes()).decode()
                 owned["AG_RUNTIME_TLS_PRIVATE_KEY_BASE64"] = base64.b64encode(identity.private_key_file.read_bytes()).decode()
                 owned["AG_RUNTIME_TLS_CA_BASE64"] = base64.b64encode(identity.ca_file.read_bytes()).decode()
-                for protocol in (("REGISTRATION_SMTP", "LDAP", "OIDC", "SAML2", "OAUTH2_GITHUB", "OAUTH2_GOOGLE", "OAUTH2_WECHAT", "OAUTH2_WECOM", "OAUTH2_QQ", "OAUTH2_ENTRAID") if role == "authn" else ("LDAP", "SCIM", "KEYCLOAK", "CUSTOM")):
+                for protocol in (("REGISTRATION_SMTP", "LDAP", "OIDC", "SAML2", "OAUTH2_GITHUB", "OAUTH2_GOOGLE", "OAUTH2_WECHAT", "OAUTH2_WECOM", "OAUTH2_QQ", "OAUTH2_ENTRAID") if role == "authn" else ("LDAP", "SCIM", "KEYCLOAK", "CUSTOM", "ENTITLEMENTS")):
                     owned["AG_" + role.upper() + "_" + protocol + "_TLS_CA"] = base64.b64encode(identity.ca_file.read_bytes()).decode()
                 content = "".join(
                     f"{key}={value}\n" for key, value in (common | owned).items()
@@ -2412,8 +2414,8 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             {
                 "iam_table_count": (
                     "(SELECT count(*) FROM information_schema.tables WHERE table_schema='authguard' AND table_name LIKE 'iam_%')",
-                    7,
-                    7,
+                    10,
+                    10,
                 )
             },
         )

@@ -341,3 +341,9 @@ Managed peer discovery uses a headless Service with no ports or management endpo
 DNS membership is refreshed to follow Envoy Pod replacement; no Kubernetes API credentials
 or client certificates are required in AuthN. Configure any trusted HTTP load-balancer
 hops explicitly; the managed edge defaults to using the actual downstream peer.
+
+### Employee resource entitlements
+
+Keep `authz.entitlements.enabled: false` until the platform owns a reviewed resource catalog and approver list. Set the enabled runtime block in `authguard.authguard-config`, use canonical USER Principal IDs in `approvers`, and configure verified TLS trust for the existing AuthN `/auth/session` endpoint. Mount the catalog alongside the YAML with `--set-file authguard.entitlements-urns-config=etc/entitlements-urns.json`; `urns_config_file: entitlements-urns.json` resolves relative to that YAML. [The example JSON](../../../etc/entitlements-urns.json) defines version 1 URN prefix nodes and hierarchy, not business rows. Startup validates then upserts definitions; explicitly disable retired resources instead of relying on omission.
+
+The Web `/auth/profile` page and the independent `authguard/Profile` / `ProfileMenuItem` remotes provide employee requests and single-step approvals. Employee APIs use a canonical USER session; a management API key cannot impersonate an employee. Approvals grant no functional actions and preserve explicit denies. See the [architecture contract](../../../docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md) for directory ownership and scope lifetime boundaries.

@@ -75,7 +75,7 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
 export function authn<T>(path: string, init?: RequestInit) { return json<T>(`${authnBase}${path}`, init) }
 export function authnUrl(path: string) { return `${authnBase}${path}` }
 export function metadata() { return authn<AuthnMetadata>('/.well-known/authn.json') }
-export function browserSession() { return authn<BrowserSession>('/auth/session') }
+export function browserSession(token?: string) { return authn<BrowserSession>('/auth/session', token ? { headers: { authorization: `Bearer ${token}` } } : undefined) }
 export function logout() { return authn<void>('/auth/logout', { method: 'POST' }) }
 
 export function control<T>(path: string, token: string, init?: RequestInit) {
@@ -83,4 +83,9 @@ export function control<T>(path: string, token: string, init?: RequestInit) {
     ...init,
     headers: { authorization: `Bearer ${token}`, ...init?.headers },
   })
+}
+
+/** Employee APIs use the user session or a host-supplied user token, never a management key. */
+export function employee<T>(path: string, token: string, init?: RequestInit) {
+  return json<T>(`${authzBase}${path}`, { ...init, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...init?.headers } })
 }

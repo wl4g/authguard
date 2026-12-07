@@ -33,7 +33,7 @@ pub(crate) struct LdapLoginRequest {
 }
 
 impl LdapFederationHandler {
-    pub(crate) fn open(
+    pub(crate) async fn open(
         metrics: AuthnMetrics,
         server: &AuthnServer,
     ) -> anyhow::Result<Option<Self>> {
@@ -60,7 +60,19 @@ impl LdapFederationHandler {
             let return_to =
                 crate::router::appresolver::ApplicationResolver::new(&AppConfig::get(), &headers)
                     .validate_return_to(&request.return_to)?;
-            let identity = handler.provider.authenticate(&request.login, &request.password).await?;
+            let mut identity =
+                handler.provider.authenticate(&request.login, &request.password).await?;
+            let groups = identity
+                .claims
+                .remove("authguard_external_group_ids")
+                .and_then(|value| serde_json::from_value::<Vec<String>>(value).ok())
+                .unwrap_or_default();
+            let groups = handler
+                .principals
+                .resolve_groups(&identity.provider, &identity.issuer, &groups)
+                .await
+                .map_err(ApiError::authentication)?;
+            identity.claims.insert("authguard_group_ids".into(), serde_json::json!(groups));
             let mut authentication = AuthenticationResult::new(identity, ["pwd"], None, Utc::now());
             handler
                 .principals

@@ -667,6 +667,7 @@ class E2ES01StructureVerifier(BaseVerifier):
             "ldap.py",
             "tls.py",
             "certificates.py",
+            "authguard_config.py",
         }
         for utility in (root / "util").glob("*.py"):
             if utility.name not in allowed_utilities:

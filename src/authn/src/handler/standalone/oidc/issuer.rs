@@ -93,6 +93,19 @@ impl OidcIssuer {
         }
         Ok(session.principal.principal_id)
     }
+    pub(crate) fn authenticate_user(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<AuthenticatedPrincipalContext, TokenError> {
+        if !headers.contains_key(axum::http::header::AUTHORIZATION) {
+            return self.authenticate_cookie(headers);
+        }
+        let principal = self.bearer_session(headers)?.principal;
+        if principal.kind != authguard_common::model::PrincipalKind::User {
+            return Err(TokenError::InvalidToken);
+        }
+        Ok(principal)
+    }
     pub(crate) fn authenticate_request_principal(
         &self,
         headers: &HeaderMap,

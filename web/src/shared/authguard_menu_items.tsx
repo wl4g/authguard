@@ -41,3 +41,9 @@ export function authguard_sign_out_menu_item(authguard_props: authguard_sign_out
     {authguard_error && <div className="authguard-error-banner" role="alert">{authguard_error}</div>}
   </>
 }
+
+export type authguard_profile_menu_props = { authguard_on_profile: () => void; authguard_disabled?: boolean }
+export function authguard_profile_menu_item(props: authguard_profile_menu_props) {
+  const { t } = authguard_use_i18n()
+  return <button type="button" className="authguard-menu-item" data-testid="authguard-menu-profile" disabled={props.authguard_disabled} onClick={props.authguard_on_profile}><authguard_icons.UserRound size={16}/>{t('profile')}</button>
+}

@@ -10,18 +10,22 @@ type AuthValue = {
 
 const AuthContext = createContext<AuthValue | null>(null)
 
-export function AuthProvider({ children }: { children: ReactNode }) {
+export function AuthProvider({ children, authguard_access_token = '' }: { children: ReactNode; authguard_access_token?: string }) {
   // Browser authentication is delivered in the HttpOnly authguard_token
   // cookie. Keep only display state in memory; never persist a JWT in Web
   // storage or share it between SPAs.
   const [authentication, setAuthentication] = useState<LoginResponse | null>(null)
   const [ready, setReady] = useState(false)
   useEffect(() => {
-    browserSession()
-      .then(({ principal }) => setAuthentication({ accessToken: '', tokenType: 'Bearer', expiresIn: 0, returnUri: '', principal }))
+    let active = true
+    setReady(false)
+    setAuthentication(null)
+    browserSession(authguard_access_token)
+      .then(({ principal }) => { if (active) setAuthentication({ accessToken: authguard_access_token, tokenType: 'Bearer', expiresIn: 0, returnUri: '', principal }) })
       .catch(() => undefined)
-      .finally(() => setReady(true))
-  }, [])
+      .finally(() => { if (active) setReady(true) })
+    return () => { active = false }
+  }, [authguard_access_token])
   const value = useMemo<AuthValue>(() => ({
     authentication,
     ready,

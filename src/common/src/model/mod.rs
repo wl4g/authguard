@@ -1,6 +1,7 @@
 //! Protocol-neutral IAM domain model.
 
 pub mod credential;
+pub mod entitlement;
 pub mod identity;
 pub mod policy;
 pub mod principal;
@@ -15,6 +16,10 @@ pub use crate::utils::{
     ACCESS_CONTEXT_VERSION, SCOPE_TOKEN_HEADER,
 };
 pub use credential::{CredentialIdentity, CredentialKind, CredentialModelError, IamCredential};
+pub use entitlement::{
+    EntitlementCatalog, EntitlementGrant, EntitlementRequest, EntitlementRequestStatus,
+    EntitlementUrn,
+};
 pub use identity::{
     gateway_token, AuthenticatedPrincipalContext, AuthenticationResult, ExternalIdentity,
     ExternalIdentityKey, IdentityError, IdentityModelError,

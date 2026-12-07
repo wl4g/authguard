@@ -203,6 +203,8 @@ authn:
       bind_password: ${AG_AUTHN_LDAP_BIND_PASSWORD}
       user_filter: (&(objectClass=person)(|(uid={login})(email={login})))
       subject_attribute: entryUUID
+      group_search_base: OU=Groups,DC=Prod,DC=MyCoporate,DC=Com
+      group_filter: "(member={dn})"
       display_name_attribute: displayName
       attribute_mapping:
         email: mail
@@ -526,6 +528,14 @@ authz:
     principal_id_claim: principal_id
     principal_kind_claim: principal_kind
     groups_claim: authguard_group_ids
+  entitlements:
+    enabled: false
+    urns_config_file: entitlements-urns.json
+    approvers: [019c3a51-0000-7000-8000-000000000001]
+    tls:
+      enabled: true
+      trust_ca_cert_base64: "${AG_AUTHZ_ENTITLEMENTS_TLS_CA}"
+    request_timeout: 3s
   scope_delivery:
     direct_urn_limit: 32
     max_direct_header_bytes: 8192

@@ -103,6 +103,10 @@ impl PostgresRepository {
             .execute(&mut *initialization)
             .await
             .context("initialize PostgreSQL IAM schema")?;
+        sqlx::raw_sql(super::POSTGRES_ENTITLEMENTS_SCHEMA_DDL)
+            .execute(&mut *initialization)
+            .await
+            .context("initialize PostgreSQL entitlement schema")?;
         sqlx::raw_sql(POSTGRES_IAM_BOOTSTRAP_DML)
             .execute(&mut *initialization)
             .await

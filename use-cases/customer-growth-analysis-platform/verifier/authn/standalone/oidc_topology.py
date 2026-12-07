@@ -65,7 +65,7 @@ class WebHandler(BaseHTTPRequestHandler):
         path = parse.urlsplit(self.path).path
         if self.command == "GET" and (
             path
-            in ("/", "/auth/login", "/auth/oidc/callback", "/auth/account/security")
+            in ("/", "/auth/login", "/auth/oidc/callback", "/auth/account/security", "/auth/profile")
             or path.startswith("/auth/assets/")
         ):
             file = (

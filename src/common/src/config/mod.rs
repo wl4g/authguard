@@ -4,6 +4,7 @@
 mod config;
 pub mod constants;
 mod discovery;
+mod entitlements;
 mod oidc;
 mod registration;
 mod request;
@@ -13,6 +14,7 @@ mod tls;
 pub use config::*;
 pub use constants::*;
 pub use discovery::*;
+pub use entitlements::EntitlementsProperties;
 pub use oidc::*;
 pub use registration::*;
 pub use request::TrustedProxy;

@@ -645,3 +645,5 @@ expire activation links after one hour, and lock normalized email/IP registratio
 for 72 hours. All requests and browser flows run through the standard runner. Scenario 04
 uses explicitly provisioned legacy password fixtures to retain first-factor/TOTP migration
 coverage; registration is disabled there and tested independently by scenario 25.
+
+Scenario 33 exercises the enterprise permission lifecycle against real LDAPS, AuthN/AuthZ, PostgreSQL, Envoy and all five business stacks: immutable group projection, employee Profile requests, concurrent submissions/reviews, CSRF and identity boundaries, self-approval rejection, administrative grants, role/deny intersection, directory membership removal, catalog upsert/disable, restart persistence and revocation. Scenario 42 additionally renders actual production Profile/menu remotes with deterministic employee API fixtures to verify host-state, navigation, seven locales, themes and 390–1920px isolation. Both run only through `runner.py`; scenario 33 temporarily enables its reviewed catalog/approvers and restores exact configuration afterwards.

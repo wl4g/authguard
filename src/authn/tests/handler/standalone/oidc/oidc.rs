@@ -672,7 +672,7 @@ async fn rejects_unsupported_token_parameters_grants_endpoints_and_transport() {
     ] {
         let router =
             crate::router::standalone::oidc::OidcStandaloneRouter::router(fixture.server.clone())
-                .merge(crate::router::standalone::oidc::OidcStandaloneRouter::keys(
+                .merge(crate::router::standalone::oidc::OidcStandaloneRouter::jwks_router(
                     fixture.server.oidc.clone(),
                 ));
         let response =

@@ -34,6 +34,7 @@ export function authguard_profile_menu({ authguard_sign_out_id = 'sign-out', aut
     {authguard_open && <div className="authguard-profile-dropdown" id="authguard-system-settings" role="region" aria-label={authguard_t('authguard_settings')}>
       <b>{authguard_t('authguard_settings')}</b>
       <authguard_items.authguard_access_management_menu_item authguard_on_access_management={() => { authguard_set_open(false); authguard_navigate('/') }}/>
+      <authguard_items.authguard_profile_menu_item authguard_on_profile={() => { authguard_set_open(false); authguard_navigate('/auth/profile') }}/>
       <authguard_preferences.Preferences/>
       <authguard_items.authguard_api_token_menu_item authguard_api_token={authguard_token} authguard_on_api_token_change={authguard_set_token}/>
       <authguard_items.authguard_sign_out_menu_item authguard_sign_out_id={authguard_sign_out_id} authguard_on_sign_out={authguard_sign_out} authguard_after_sign_out={authguard_after_sign_out}/>

@@ -63,7 +63,7 @@ once inside that YAML or override it through `authguard.applications`.
 
 ## 3. Routing boundary
 
-Web owns GET `/auth/login`, `/auth/register`, `/auth/activate`, `/auth/oidc/callback`, `/auth/account/security`, and `/auth/assets/*` (including the federation entry); AuthN owns
+Web owns GET `/auth/login`, `/auth/register`, `/auth/activate`, `/auth/oidc/callback`, `/auth/account/security`, `/auth/profile`, and `/auth/assets/*` (including the federation entry); AuthN owns
 `/.well-known/*` and `/auth/*`. Web also publishes `/auth/assets/authguard-remoteEntry.js`. The dedicated `/auth/management/api/*` route rewrites to the AuthZ management API without claiming the business API namespace. The business service Helm Chart retains `/api/*` and `/*`. The
 browser-facing business Web route MUST use that same Gateway origin; a NodePort, port-forward, or
 direct Service URL bypasses Hosted Login routing and is not a valid integration endpoint. Protect
@@ -256,7 +256,7 @@ password/TOTP, OIDC, wallet and WebAuthn. Federation contains one LDAP/OIDC/SAML
 and the OAuth2 provider map at `authn.federation.oauth2.providers`. Configuration keys
 are snake_case; protocol attribute values and standard claims keep their wire spelling.
 
-AuthZ is ordered `principal_discovery`, `identity`, `scope_delivery`. Discovery LDAP,
+AuthZ is ordered `principal_discovery`, `identity`, `entitlements`, `scope_delivery`. Discovery LDAP,
 SCIM, Keycloak and custom entries are single configurations. Optional TLS uses
 `tls.enabled` / `trust_ca_cert_base64`; bearer `api_key` is the default HTTP
 authentication mode. `private_key_jwt` uses `token_endpoint`, `client_id`, `key_id`,
@@ -294,3 +294,9 @@ standard `X-Forwarded-For` is walked from the trusted boundary, and client-suppl
 prefixes from untrusted peers are ignored. Peer discovery exposes no API port. Verify SMTP TLS, bot rejection, invitation revocation and
 expiry, one-use/concurrency, disabled recipients, mandatory MFA and both switches through the
 unified runner (scenario 25), plus the real activation UI in scenario 40.
+
+## 9. Enterprise resource entitlements
+
+HR/ServiceNow owns corporate directory/group provisioning; AuthGuard maps stable identities and consumes trusted group functional grants. Fine data access belongs to the business platform. When enabled, configure `authz.entitlements` with canonical USER `approvers`, `urns_config_file`, verified AuthN-session TLS trust and timeout. Supply the catalog JSON using `--set-file authguard-middleware.authguard.entitlements-urns-config=<catalog.json>`; references relative to the YAML resolve beside it. Startup validates and upserts URN prefix nodes. Disable retired nodes explicitly, including their descendants; omission does not delete them.
+
+Mount `authguard/ProfileMenuItem` in the business header and navigate to a host-owned slot loading `authguard/Profile`. Cookie sessions work at the first-party Gateway origin; other hosts may pass their current canonical USER token in `authguard_access_token` in memory. Never supply a management key to employee requests. The profile includes request history, withdrawal, one-step approvals and administrator grant/revocation; self-approval and direct self-grants are denied. Approval only intersects current functional RoleBinding data scope, preserves denies and never grants an Action. Re-login refreshes LDAP groups; current grants apply on the next protected check, subject to already-issued scope TTLs. Preserve existing `scope_delivery` settings and verify scenario 33 plus real production remotes in 42 through the unified runner.

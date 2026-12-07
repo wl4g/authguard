@@ -381,6 +381,16 @@ The control plane MUST define explicit group-to-module gates, stable-ID crosswal
 
 Group membership MUST be trusted and revocable. Checking that a Group Principal named in a JWT is still ACTIVE does not prove that the user still belongs to that group. Saving SCIM `members` as JSON does not establish PDP consumption. Old JWTs, caches, scope TTLs, and replica propagation MUST be included in the revocation budget. Each domain/permission class must define and verify how long a last trusted projection remains usable during synchronization failure and when evaluation fails closed.
 
+#### Enterprise onboarding and resource requests
+
+HR/Central IAM creates the employee in the corporate directory; ServiceNow approval updates AD groups for login/module/function eligibility. Authguard does not replace that onboarding system. LDAP authentication binds the immutable directory subject to a canonical `principal_id`, reads current group membership, and projects only pre-materialized active GROUP Principal IDs. An LDAP password bind is not itself browser SSO: Authguard's OIDC Authorization Code + PKCE session supplies the application SSO boundary. Public registration and invitations remain available for non-enterprise deployments and can be independently disabled.
+
+The business header's **Profile** item opens the independently federated `authguard/Profile`. Employees choose a resource prefix from the business-owned URN tree and submit a reason. `authz.entitlements.approvers` lists canonical USER Principal IDs allowed to approve/reject requests or directly grant/revoke resources. One decision is sufficient; self-approval and direct self-grants are forbidden. Requests, decisions and grants persist atomically with audit IDs; there is no workflow engine. Employees use their authenticated session, never an administration API key.
+
+`authz.entitlements.urns_config_file` references versioned JSON containing `urn`, `name`, `parent_urn`, `requestable` and `enabled` definitions. Prefix nodes describe regions, workspaces, modules and resource types; they do not attempt to enumerate business rows. Startup validates the complete hierarchy and upserts by URN without deleting omitted definitions. Explicitly disable retired nodes; a disabled parent disables descendants. The Chart mounts JSON supplied through `authguard.entitlements-urns-config` alongside the runtime YAML.
+
+For USER requests beneath catalog roots, effective data scope is **functional RoleBinding scope ∩ active resource grants − explicit denies**. Approval cannot create an Action, Role or functional permission. WORKLOAD policy and resources outside catalog roots retain their existing behavior. AuthZ applies current grants on every protected check; login JWTs remain identity tokens. Existing direct/opaque scopes remain usable only until their bounded TTL. Re-login refreshes directory membership; LDAP removal cannot invalidate an already-issued identity JWT instantaneously. `scope_delivery` continues to control runtime scope transport and is separate from entitlement lifecycle.
+
 ### 7. HTTP and resource policy
 
 R denotes reads; CUD denotes create, update, and delete.

@@ -97,6 +97,51 @@ impl UrnPattern {
     pub fn matches_any<'a>(&self, urns: impl IntoIterator<Item = &'a ResourceUrn>) -> bool {
         urns.into_iter().any(|urn| self.matches(urn))
     }
+
+    /// Returns the resource scope shared by both patterns.
+    #[must_use]
+    pub fn intersection(&self, other: &Self) -> Option<Self> {
+        fn segment(left: &SegmentPattern, right: &SegmentPattern) -> Option<SegmentPattern> {
+            match (left, right) {
+                (SegmentPattern::Any, value) | (value, SegmentPattern::Any) => Some(value.clone()),
+                (left, right) if left == right => Some(left.clone()),
+                _ => None,
+            }
+        }
+        let mut path = Vec::new();
+        let mut index = 0;
+        loop {
+            match (self.path.get(index), other.path.get(index)) {
+                (Some(PathPattern::GlobStar), _) => {
+                    path.extend_from_slice(&other.path[index..]);
+                    break;
+                }
+                (_, Some(PathPattern::GlobStar)) => {
+                    path.extend_from_slice(&self.path[index..]);
+                    break;
+                }
+                (Some(PathPattern::Any), Some(value)) | (Some(value), Some(PathPattern::Any)) => {
+                    path.push(value.clone());
+                }
+                (Some(left), Some(right)) if left == right => path.push(left.clone()),
+                (None, None) => break,
+                _ => return None,
+            }
+            index += 1;
+        }
+        Some(Self {
+            partition: segment(&self.partition, &other.partition)?,
+            service: segment(&self.service, &other.service)?,
+            region: segment(&self.region, &other.region)?,
+            tenant: segment(&self.tenant, &other.tenant)?,
+            path,
+        })
+    }
+
+    #[must_use]
+    pub fn contains_pattern(&self, other: &Self) -> bool {
+        self.intersection(other).as_ref() == Some(other)
+    }
 }
 
 impl fmt::Display for UrnPattern {

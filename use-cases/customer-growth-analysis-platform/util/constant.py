@@ -135,6 +135,10 @@ class E2EOtherDefinitions:
             "Stable directory identities and explicit canonical Principal crosswalks",
             "verifier.authz.s32_identity_bindings",
         ),
+        "33": (
+            "Enterprise LDAP groups and self-service resource entitlements",
+            "verifier.authz.s33_resource_entitlements",
+        ),
         "31": (
             "AuthZ: gateway and all five business CRUD stacks",
             "verifier.authz.s31_gateway_authorization",
@@ -190,6 +194,7 @@ class E2EOtherDefinitions:
         "52",
         # Registration faults roll both services and reset process-local metrics.
         "25",
+        "33",
     )
     COMPONENTS = {
         "mailpit": "mailpit",

@@ -49,6 +49,7 @@ export function SecurityPage({ authguard_embedded = false }: { authguard_embedde
     finally { setBusy(false) }
   }
 
+  const Card = embedded ? 'section' : 'main'
   const brand = meta?.bizApp
   const principalId = authentication?.principal.principalId || ''
   const shortId = principalId.length > 18 ? `${principalId.slice(0, 10)}…${principalId.slice(-6)}` : principalId
@@ -61,7 +62,7 @@ export function SecurityPage({ authguard_embedded = false }: { authguard_embedde
       <div className="authguard-visual-brand">{brand?.logo ? <img src={brand.logo} alt=""/> : <Fingerprint/>}<b>{brand?.displayName || t('product')}</b></div>
       <div className="authguard-account-security-tools"><authguard_profile.authguard_profile_menu authguard_sign_out_id="account-sign-out" authguard_after_sign_out={() => window.location.assign('/auth/login')}/></div>
     </header>}
-    <main className="authguard-security-card">
+    <Card className="authguard-security-card">
       <span className="authguard-eyebrow"><ShieldCheck size={14}/> {t('accountSecurity')}</span>
       <h1>{t('manageCredentials')}</h1>
       <p>{t('stepUpHint')}</p>
@@ -75,6 +76,6 @@ export function SecurityPage({ authguard_embedded = false }: { authguard_embedde
       {completed && <div data-testid="account-security-result" className="authguard-success-banner">{t('passkeyAdded')} · {completed.amr.join(' + ')}</div>}
       {error && <div className="authguard-error-banner">{error}</div>}
       {!embedded && <button className="authguard-back-link" onClick={() => window.location.assign('/')}>{t('backToApplication')}</button>}
-    </main>
+    </Card>
   </div>
 }

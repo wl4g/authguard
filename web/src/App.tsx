@@ -1,4 +1,5 @@
 import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
+import { ProfilePage } from './account/ProfilePage'
 import { SecurityPage } from './account/SecurityPage'
 import { DashboardLayout } from './dashboard/DashboardLayout'
 import { OverviewPage } from './dashboard/OverviewPage'
@@ -30,7 +31,7 @@ export function App() {
     <Route path="/auth/activate" element={<RegistrationPage/>}/>
     <Route path="/auth/login" element={<LoginPage/>}/>
     <Route path="/auth/oidc/callback" element={<OidcCallback/>}/>
-    <Route element={<HostedProtected/>}><Route path="/auth/account/security" element={<SecurityPage/>}/></Route>
+    <Route element={<HostedProtected/>}><Route path="/auth/account/security" element={<SecurityPage/>}/><Route path="/auth/profile" element={<ProfilePage/>}/></Route>
     <Route path="/login" element={<LoginPage/>}/>
     <Route element={<Protected/>}><Route element={<DashboardLayout/>}>
       <Route index element={<OverviewPage/>}/>

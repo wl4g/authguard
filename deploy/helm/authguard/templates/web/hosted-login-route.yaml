@@ -36,6 +36,8 @@ spec:
     - matches:
         - path: { type: Exact, value: /auth/account/security }
           method: GET
+        - path: { type: Exact, value: /auth/profile }
+          method: GET
       backendRefs:
         - name: {{ include "authguard.fullname" . }}-web
           port: {{ $web.service.port }}
