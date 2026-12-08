@@ -101,8 +101,7 @@ impl EntitlementDefinitions {
     /// `resource` rather than an exact match.
     #[must_use]
     pub fn governs(&self, resource: &ResourceUrn) -> bool {
-        let mut path =
-            resource.path.iter().cloned().map(PathPattern::Exact).collect::<Vec<_>>();
+        let mut path = resource.path.iter().cloned().map(PathPattern::Exact).collect::<Vec<_>>();
         path.push(PathPattern::GlobStar);
         let region = UrnPattern {
             partition: SegmentPattern::Exact(resource.partition.clone()),

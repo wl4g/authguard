@@ -175,10 +175,9 @@ fn l0_schema_accepts_arn_style_paths_of_arbitrary_depth() {
         let definitions: EntitlementDefinitions = serde_json::from_value(instance).unwrap();
         definitions.validate().unwrap();
     }
-    for urn in [
-        "urn:iam:prod:growth:global:corp:",
-        "urn:iam:prod:growth:global:corp:dataset/**/partition",
-    ] {
+    for urn in
+        ["urn:iam:prod:growth:global:corp:", "urn:iam:prod:growth:global:corp:dataset/**/partition"]
+    {
         assert!(!validator.is_valid(&registration(urn)), "L0 accepted invalid path {urn}");
     }
 }
