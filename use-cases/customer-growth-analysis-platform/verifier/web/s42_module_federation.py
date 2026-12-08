@@ -39,11 +39,13 @@ class authguard_fixture_handler(BaseHTTPRequestHandler):
                 'version': '2', 'bizApp': None,
                 'federation': {protocol: {'enabled': False, 'providers': []} for protocol in ('ldap', 'oauth2', 'oidc', 'saml2')},
                 'standalone': {
-                    'oidc': {'enabled': False},
+                    'oidcServer': {'enabled': False},
                     'password': {'enabled': True, 'totp': {'enabled': False}, 'loginEndpoint': '/auth/password/verify', 'registrationEndpoint': '/auth/password/register', 'registration': {'public': {'enabled': False, 'siteKey': '', 'widgetScript': '', 'action': 'registration'}, 'invitation': {'enabled': True}, 'challengeTtlSeconds': 3600, 'activationInfoEndpoint': '/auth/password/activation/info', 'activationChallengeEndpoint': '/auth/password/activation/challenge', 'activationVerifyEndpoint': '/auth/password/activation/verify', 'linkEndpoint': '/auth/password/link'}},
                     'webauthn': {'enabled': True, 'registrationChallengeEndpoint': '/auth/webauthn/register/challenge', 'registrationVerifyEndpoint': '/auth/webauthn/register/verify', 'authenticationChallengeEndpoint': '/auth/webauthn/authenticate/challenge', 'authenticationVerifyEndpoint': '/auth/webauthn/authenticate/verify'},
-                    'wallet': {'enabled': False, 'chains': [], 'contractVerificationChains': []},
+                    'wallet': {'enabled': False, 'chains': [], 'contractVerificationChains': [], 'challengeEndpoint': '/auth/wallet/challenge', 'verifyEndpoint': '/auth/wallet/verify', 'linkEndpoint': '/auth/wallet/link'},
+                    'mobile': {'enabled': False, 'linkChallengeEndpoint': '/auth/mobile/link/challenge', 'linkVerifyEndpoint': '/auth/mobile/link/verify'},
                 },
+                'accountLinking': {'providers': []},
             }
         elif authguard_path.startswith('/auth/management/api/'):
             authguard_kind = authguard_path.rsplit('/', 1)[-1]
@@ -920,7 +922,7 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
 
         def authguard_empty():
             authguard_meta = json.loads(json.dumps(authguard_original))
-            for authguard_method in ('password', 'webauthn', 'wallet', 'oidc'):
+            for authguard_method in ('password', 'webauthn', 'wallet', 'oidcServer'):
                 authguard_meta['standalone'][authguard_method]['enabled'] = False
             return authguard_meta
 
@@ -958,8 +960,6 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
 
     def authguard_check_24_profile_remote_and_self_service(self):
         catalog = json.loads((authguard_root / 'etc/entitlements-urns.json').read_text())
-        for node in catalog['urns']:
-            node.setdefault('parent_urn', None)
         history = []
         grants = []
         approver = {'enabled': False}
@@ -1014,7 +1014,7 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
         page.get_by_test_id('authguard-menu-profile').click()
         page.get_by_test_id('profile-approvals').click()
         page.get_by_test_id('entitlement-grant-principal').fill('019c3a51-0000-7000-8000-000000000020')
-        page.get_by_test_id('entitlement-grant-resource').select_option(catalog['urns'][-1]['urn'])
+        page.get_by_test_id('entitlement-grant-resource').select_option(catalog['entitlements'][-1]['urn'])
         expect(page.get_by_role('button', name='Grant access', exact=True)).to_be_enabled()
         for width in (390, 1440, 1920):
             page.set_viewport_size({'width': width, 'height': 1000})
@@ -1040,7 +1040,7 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
             assert route.request.headers.get('authorization') == 'Bearer ' + canonical
             path = urlparse(route.request.url).path.rsplit('/entitlements', 1)[-1]
             seen.append(path)
-            result = {'/me': {'principal_id': 'authguard-browser-reviewer', 'display_name': 'Business user', 'is_approver': False}, '/catalog': {'version': 1, 'urns': []}, '/grants': [], '/requests': {'items': [], 'next_cursor': None}}
+            result = {'/me': {'principal_id': 'authguard-browser-reviewer', 'display_name': 'Business user', 'is_approver': False}, '/catalog': {'service': 'customer-growth', 'entitlements': [], 'condition_types': {}}, '/grants': [], '/requests': {'items': [], 'next_cursor': None}}
             route.fulfill(status=200, json=result[path])
         page.route('**/auth/session', session)
         page.route('**/auth/management/api/v1/entitlements/**', api)

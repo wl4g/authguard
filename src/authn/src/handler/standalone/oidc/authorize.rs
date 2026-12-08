@@ -259,7 +259,7 @@ impl OidcStandaloneHandler {
             "authguard-oidc-code:v1",
             &key,
             &AuthorizationCode { authorization, session },
-            self.oidc.config.standalone.oidc.code_ttl,
+            self.oidc.config.standalone.oidc_server.code_ttl,
         )
         .await
         .map_err(|_| OidcError::unavailable())?;

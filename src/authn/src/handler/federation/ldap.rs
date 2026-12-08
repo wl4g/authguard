@@ -32,8 +32,15 @@ pub(crate) struct LdapLoginRequest {
     return_to: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct LdapLinkRequest {
+    login: String,
+    password: String,
+}
+
 impl LdapFederationHandler {
-    pub(crate) async fn open(
+    pub(crate) fn init(
         metrics: AuthnMetrics,
         server: &AuthnServer,
     ) -> anyhow::Result<Option<Self>> {
@@ -50,6 +57,27 @@ impl LdapFederationHandler {
             totp: server.totp.clone(),
         }))
     }
+    /// Binds a directory identity to the authenticated Principal after a
+    /// search-and-user-bind proof; no directory password is persisted.
+    pub(crate) async fn link(
+        State(handler): State<Self>,
+        headers: HeaderMap,
+        Json(request): Json<LdapLinkRequest>,
+    ) -> Result<LoginResponse, ApiError> {
+        let principal_id =
+            handler.oidc.authenticate_request_principal(&headers).map_err(ApiError::token)?;
+        handler.principals.ensure_link_allowed("ldap").map_err(ApiError::authentication)?;
+        let mut identity = handler.provider.authenticate(&request.login, &request.password).await?;
+        identity.claims.remove("authguard_external_group_ids");
+        let authentication = AuthenticationResult::new(identity, ["pwd"], None, Utc::now());
+        let issued = handler
+            .principals
+            .link_identity(&principal_id, &authentication)
+            .await
+            .map_err(ApiError::authentication)?;
+        LoginResponse::new(&authentication, issued, &handler.oidc, String::new())
+    }
+
     pub(crate) async fn verify(
         State(handler): State<Self>,
         headers: HeaderMap,

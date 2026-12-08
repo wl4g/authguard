@@ -1,13 +1,12 @@
 //! Standalone password routes.
 
+use crate::handler::standalone::password::PasswordStandaloneHandler;
 use axum::routing::post;
 use axum::Router;
-use crate::handler::standalone::password::PasswordStandaloneHandler;
 
 pub(crate) struct PasswordStandaloneRouter;
 
 impl PasswordStandaloneRouter {
-
     pub(crate) fn router(handler: PasswordStandaloneHandler) -> Router {
         if !handler.config.password.enabled {
             return Router::new();

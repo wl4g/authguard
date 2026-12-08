@@ -1,4 +1,4 @@
-//! Platform-owned resource catalog and single-decision approval configuration.
+//! Two-layer entitlement definitions and single-decision approval configuration.
 
 use std::{collections::BTreeSet, time::Duration};
 
@@ -10,8 +10,13 @@ use super::ClientTlsProperties;
 #[serde(default, deny_unknown_fields)]
 pub struct EntitlementsProperties {
     pub enabled: bool,
-    pub approvers: Vec<String>,
-    pub urns_config_file: String,
+    /// System bootstrap approvers seeded by deployment. Additional approvers
+    /// are managed at runtime through `/api/v1/entitlements/approvers`.
+    pub bootstrap_approvers: Vec<String>,
+    /// L0: platform-owned standard JSON Schema used to validate every L1 file.
+    pub schema_file: String,
+    /// L1: business-owned complete entitlement definitions for one service.
+    pub definitions_file: String,
     pub tls: ClientTlsProperties,
     #[serde(with = "humantime_serde")]
     pub request_timeout: Duration,
@@ -21,8 +26,9 @@ impl Default for EntitlementsProperties {
     fn default() -> Self {
         Self {
             enabled: false,
-            approvers: Vec::new(),
-            urns_config_file: "entitlements-urns.json".into(),
+            bootstrap_approvers: Vec::new(),
+            schema_file: "entitlements-schema.json".into(),
+            definitions_file: "entitlements-urns.json".into(),
             tls: ClientTlsProperties::default(),
             request_timeout: Duration::from_secs(3),
         }
@@ -39,16 +45,17 @@ impl EntitlementsProperties {
             return Ok(());
         }
         anyhow::ensure!(
-            !self.approvers.is_empty()
-                && !self.urns_config_file.trim().is_empty()
+            !self.bootstrap_approvers.is_empty()
+                && !self.schema_file.trim().is_empty()
+                && !self.definitions_file.trim().is_empty()
                 && self.tls.enabled
                 && !self.request_timeout.is_zero(),
-            "authz.entitlements requires approvers, urns_config_file and verified TLS"
+            "authz.entitlements requires bootstrap_approvers, schema_file, definitions_file and verified TLS"
         );
         let mut unique = BTreeSet::new();
-        for id in &self.approvers {
+        for id in &self.bootstrap_approvers {
             crate::utils::parse_id(id)?;
-            anyhow::ensure!(unique.insert(id), "entitlement approvers must be unique");
+            anyhow::ensure!(unique.insert(id), "bootstrap approvers must be unique");
         }
         self.tls.cert_bytes()?;
         Ok(())

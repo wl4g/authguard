@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use super::*;
@@ -8,46 +8,19 @@ use chrono::Utc;
 
 #[derive(Default)]
 struct MemoryRepository {
-    state: Mutex<State>,
-}
-
-#[derive(Default)]
-struct State {
-    bindings: BTreeMap<ExternalIdentityKey, IamPrincipalInfo>,
-    profiles: BTreeMap<ExternalIdentityKey, BTreeMap<String, serde_json::Value>>,
-    providers: BTreeMap<String, BTreeSet<String>>,
+    bindings: Mutex<BTreeMap<ExternalIdentityKey, IamPrincipalInfo>>,
 }
 
 #[async_trait]
 impl IdentityBindingRepository for MemoryRepository {
-    async fn find_principals_by_attribute(
-        &self,
-        attribute: &str,
-        value: &str,
-    ) -> Result<Vec<IamPrincipalInfo>, IdentityRepositoryError> {
-        let state = self.state.lock().unwrap();
-        let found = state
-            .bindings
-            .iter()
-            .filter_map(|(key, principal)| {
-                let profile = state.profiles.get(key)?.get("authguard_binding_attributes")?;
-                (principal.kind == PrincipalKind::User
-                    && profile.get(attribute)?.as_str() == Some(value))
-                .then(|| (principal.id.clone(), principal.clone()))
-            })
-            .collect::<BTreeMap<_, _>>();
-        Ok(found.into_values().collect())
-    }
-
     async fn find_principal(
         &self,
         id: &str,
     ) -> Result<Option<IamPrincipalInfo>, IdentityRepositoryError> {
         Ok(self
-            .state
+            .bindings
             .lock()
             .expect("state")
-            .bindings
             .values()
             .find(|principal| principal.id == id)
             .cloned())
@@ -56,7 +29,7 @@ impl IdentityBindingRepository for MemoryRepository {
         &self,
         identity: &ExternalIdentityKey,
     ) -> Result<Option<IamPrincipalInfo>, IdentityRepositoryError> {
-        Ok(self.state.lock().expect("state").bindings.get(identity).cloned())
+        Ok(self.bindings.lock().expect("state").get(identity).cloned())
     }
 
     async fn create_principal_and_bind(
@@ -64,12 +37,10 @@ impl IdentityBindingRepository for MemoryRepository {
         principal: &IamPrincipalInfo,
         identity: &ExternalIdentity,
     ) -> Result<IamPrincipalInfo, IdentityRepositoryError> {
-        let mut state = self.state.lock().expect("state");
+        let mut bindings = self.bindings.lock().expect("state");
         let key =
             identity.key().map_err(|error| IdentityRepositoryError::Backend(error.to_string()))?;
-        state.profiles.insert(key.clone(), identity.claims.clone());
-        state.bindings.insert(key, principal.clone());
-        state.providers.entry(principal.id.clone()).or_default().insert(identity.provider.clone());
+        bindings.insert(key, principal.clone());
         Ok(principal.clone())
     }
 
@@ -78,21 +49,43 @@ impl IdentityBindingRepository for MemoryRepository {
         principal_id: &str,
         identity: &ExternalIdentity,
     ) -> Result<IamPrincipalInfo, IdentityRepositoryError> {
-        let mut state = self.state.lock().expect("state");
+        let mut bindings = self.bindings.lock().expect("state");
         let key =
             identity.key().map_err(|error| IdentityRepositoryError::Backend(error.to_string()))?;
-        if state.bindings.contains_key(&key) {
+        if bindings.contains_key(&key) {
             return Err(IdentityRepositoryError::IdentityAlreadyBound);
         }
-        let principal = state
-            .bindings
+        let principal =
+            bindings
+                .values()
+                .find(|principal| principal.id == principal_id)
+                .cloned()
+                .ok_or_else(|| IdentityRepositoryError::Backend("missing principal".into()))?;
+        bindings.insert(key, principal.clone());
+        Ok(principal)
+    }
+
+    async fn transfer_identity(
+        &self,
+        from_principal_id: &str,
+        to_principal_id: &str,
+        identity: &ExternalIdentity,
+    ) -> Result<IamPrincipalInfo, IdentityRepositoryError> {
+        let mut bindings = self.bindings.lock().expect("state");
+        let key =
+            identity.key().map_err(|error| IdentityRepositoryError::Backend(error.to_string()))?;
+        let Some(existing) = bindings.get(&key).cloned() else {
+            return Err(IdentityRepositoryError::IdentityAlreadyBound);
+        };
+        if existing.id != from_principal_id {
+            return Err(IdentityRepositoryError::IdentityAlreadyBound);
+        }
+        let principal = bindings
             .values()
-            .find(|principal| principal.id == principal_id)
+            .find(|principal| principal.id == to_principal_id)
             .cloned()
             .ok_or_else(|| IdentityRepositoryError::Backend("missing principal".into()))?;
-        state.profiles.insert(key.clone(), identity.claims.clone());
-        state.bindings.insert(key, principal.clone());
-        state.providers.entry(principal.id.clone()).or_default().insert(identity.provider.clone());
+        bindings.insert(key, principal.clone());
         Ok(principal)
     }
 
@@ -102,12 +95,29 @@ impl IdentityBindingRepository for MemoryRepository {
         provider: &str,
     ) -> Result<bool, IdentityRepositoryError> {
         Ok(self
-            .state
+            .bindings
             .lock()
             .expect("state")
-            .providers
-            .get(principal_id)
-            .is_some_and(|providers| providers.contains(provider)))
+            .iter()
+            .any(|(key, principal)| principal.id == principal_id && key.provider == provider))
+    }
+
+    async fn list_identities(
+        &self,
+        principal_id: &str,
+    ) -> Result<Vec<crate::model::BoundIdentity>, IdentityRepositoryError> {
+        Ok(self
+            .bindings
+            .lock()
+            .expect("state")
+            .iter()
+            .filter(|(_, principal)| principal.id == principal_id)
+            .map(|(key, _)| crate::model::BoundIdentity {
+                provider: key.provider.clone(),
+                issuer: key.issuer.clone(),
+                subject: key.subject.clone(),
+            })
+            .collect())
     }
 }
 
@@ -125,141 +135,78 @@ fn authentication(provider: &str, subject: &str) -> AuthenticationResult {
 }
 
 fn correlated(provider: &str, subject: &str, email: &str) -> AuthenticationResult {
-    let mut value = authentication(provider, subject);
-    value.external_identity.claims.insert("email".into(), serde_json::json!(email));
-    value.external_identity.claims.insert("email_verified".into(), serde_json::json!(true));
-    value
+    let mut identity = identity(provider, subject);
+    identity.claims.insert("email".into(), serde_json::json!(email));
+    AuthenticationResult::new(identity, ["test"], None, Utc::now())
 }
 
-fn automatic(repository: std::sync::Arc<MemoryRepository>) -> PrincipalProvider {
-    PrincipalProvider::new(
-        AccountLinkingProperties {
-            strategy: LinkingStrategy::FirstLogin,
-            auto_binding_attribute: "email".into(),
-            authoritative_providers: BTreeSet::from(["oidc".into(), "ldap".into()]),
-            ..Default::default()
-        },
-        repository,
-    )
-}
-
-#[tokio::test]
-async fn automatic_binding_reuses_unique_principal_and_keeps_changed_email_bound() {
-    let service = automatic(std::sync::Arc::new(MemoryRepository::default()));
-    let primary = service
-        .resolve_login(&correlated("oidc", "subject-a", "Alice@Example.com"), PrincipalKind::User)
-        .await
-        .unwrap();
-    let linked = service
-        .resolve_login(
-            &correlated("ldap", "entry-uuid", " alice@example.com "),
-            PrincipalKind::User,
-        )
-        .await
-        .unwrap();
-    assert_eq!(primary.principal_id, linked.principal_id);
-    let again = service
-        .resolve_login(
-            &correlated("ldap", "entry-uuid", "someone-else@example.com"),
-            PrincipalKind::User,
-        )
-        .await
-        .unwrap();
-    assert_eq!(primary.principal_id, again.principal_id);
-}
-
-#[tokio::test]
-async fn automatic_binding_rejects_missing_unverified_and_untrusted_attributes() {
-    let service = automatic(std::sync::Arc::new(MemoryRepository::default()));
-    assert!(service
-        .resolve_login(&authentication("ldap", "missing"), PrincipalKind::User)
-        .await
-        .is_err());
-    let mut unverified = correlated("ldap", "unverified", "alice@example.com");
-    unverified.external_identity.claims.insert("email_verified".into(), serde_json::json!(false));
-    assert!(service.resolve_login(&unverified, PrincipalKind::User).await.is_err());
-    assert!(service
-        .resolve_login(
-            &correlated("oauth2:untrusted", "subject", "alice@example.com"),
-            PrincipalKind::User
-        )
-        .await
-        .is_err());
-}
-
-#[tokio::test]
-async fn automatic_binding_rejects_ambiguous_and_disabled_targets() {
+fn service(support_providers: &[&str]) -> (PrincipalProvider, std::sync::Arc<MemoryRepository>) {
     let repository = std::sync::Arc::new(MemoryRepository::default());
-    let explicit = PrincipalProvider::new(
+    let provider = PrincipalProvider::new(
         AccountLinkingProperties {
-            authoritative_providers: BTreeSet::from(["oidc".into()]),
-            ..Default::default()
+            support_providers: support_providers.iter().map(|value| (*value).to_string()).collect(),
         },
         repository.clone(),
     );
-    explicit
-        .resolve_login(&correlated("oidc", "one", "duplicate@example.com"), PrincipalKind::User)
-        .await
-        .unwrap();
-    explicit
-        .resolve_login(&correlated("oidc", "two", "duplicate@example.com"), PrincipalKind::User)
-        .await
-        .unwrap();
-    assert!(automatic(repository.clone())
-        .resolve_login(&correlated("ldap", "entry", "duplicate@example.com"), PrincipalKind::User)
-        .await
-        .is_err());
-    let disabled = explicit
-        .resolve_login(&correlated("oidc", "disabled", "disabled@example.com"), PrincipalKind::User)
-        .await
-        .unwrap();
-    for principal in repository.state.lock().unwrap().bindings.values_mut() {
-        if principal.id == disabled.principal_id {
-            principal.status = PrincipalStatus::Disabled;
-        }
-    }
-    assert!(automatic(repository)
-        .resolve_login(
-            &correlated("ldap", "disabled-entry", "disabled@example.com"),
-            PrincipalKind::User
-        )
-        .await
-        .is_err());
+    (provider, repository)
 }
 
-fn service() -> PrincipalProvider {
-    PrincipalProvider::new(
-        AccountLinkingProperties {
-            strategy: LinkingStrategy::Explicit,
-            auto_binding_attribute: "email".into(),
-            authoritative_providers: BTreeSet::from(["oidc".to_string()]),
-            allow_link: BTreeMap::from([(
-                "oidc".to_string(),
-                BTreeSet::from(["oauth2:github".to_string(), "oauth2:wechat".to_string()]),
-            )]),
-        },
-        std::sync::Arc::new(MemoryRepository::default()),
-    )
+async fn register_primary(
+    repository: &MemoryRepository,
+    provider: &str,
+    subject: &str,
+    kind: PrincipalKind,
+) -> IamPrincipalInfo {
+    let principal = IamPrincipalInfo {
+        id: authguard_common::utils::new_id(),
+        kind,
+        display_name: "primary".into(),
+        status: PrincipalStatus::Active,
+        authorization_state: BTreeMap::default(),
+    };
+    repository
+        .create_principal_and_bind(&principal, &identity(provider, subject))
+        .await
+        .expect("primary binding");
+    principal
 }
 
 #[tokio::test]
-async fn explicit_strategy_rejects_unbound_secondary_login() {
-    let service = service();
-    let result = service
-        .resolve_login(&authentication("oauth2:github", "987654"), PrincipalKind::User)
-        .await;
-    assert!(matches!(result, Err(AuthenticationError::AuthoritativeLoginRequired { .. })));
+async fn first_login_provisions_independent_accounts_without_email_merging() {
+    let (service, repository) = service(&["oidc", "ldap"]);
+    let oidc = service
+        .resolve_login(&correlated("oidc", "subject-1", "alice@example.com"), PrincipalKind::User)
+        .await
+        .expect("OIDC first login");
+    let ldap = service
+        .resolve_login(&correlated("ldap", "entry-1", "alice@example.com"), PrincipalKind::User)
+        .await
+        .expect("LDAP first login");
+    let repeated = service
+        .resolve_login(&correlated("oidc", "subject-1", "changed@example.com"), PrincipalKind::User)
+        .await
+        .expect("repeated OIDC login");
+    assert_ne!(oidc.principal_id, ldap.principal_id);
+    assert_eq!(oidc.principal_id, repeated.principal_id);
+    assert_eq!(repository.bindings.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn existing_binding_resolves_the_canonical_principal() {
+    let (service, repository) = service(&["oidc"]);
+    let primary = register_primary(&repository, "standalone", "user-1", PrincipalKind::User).await;
+    let resolved =
+        service.resolve_login(&authentication("standalone", "user-1"), PrincipalKind::User).await;
+    assert_eq!(resolved.expect("bound login").principal_id, primary.id);
 }
 
 #[tokio::test]
 async fn explicit_link_converges_two_identities_on_one_principal() {
-    let service = service();
-    let corporate = service
-        .resolve_login(&authentication("oidc", "EMP00123"), PrincipalKind::User)
-        .await
-        .expect("authoritative login");
+    let (service, repository) = service(&["oauth2:github"]);
+    let primary = register_primary(&repository, "standalone", "user-1", PrincipalKind::User).await;
+    service.ensure_link_allowed("oauth2:github").expect("supported link provider");
     let github = service
-        .link_identity(&corporate.principal_id, &authentication("oauth2:github", "987654"))
+        .link_identity(&primary.id, &authentication("oauth2:github", "987654"))
         .await
         .expect("link GitHub");
     let later_login = service
@@ -267,55 +214,75 @@ async fn explicit_link_converges_two_identities_on_one_principal() {
         .await
         .expect("GitHub login");
 
-    assert_eq!(github.principal_id, corporate.principal_id);
-    assert_eq!(later_login.principal_id, corporate.principal_id);
+    assert_eq!(github.principal_id, primary.id);
+    assert_eq!(later_login.principal_id, primary.id);
 }
 
 #[tokio::test]
-async fn explicit_authoritative_sources_do_not_merge_by_email() {
-    let service = PrincipalProvider::new(
-        AccountLinkingProperties {
-            strategy: LinkingStrategy::Explicit,
-            authoritative_providers: BTreeSet::from([
-                "oauth2:github".into(),
-                "oauth2:wechat".into(),
-            ]),
-            ..AccountLinkingProperties::default()
-        },
-        std::sync::Arc::new(MemoryRepository::default()),
+async fn unsupported_link_providers_are_rejected() {
+    let (service, _) = service(&["oauth2:github"]);
+    service.ensure_link_allowed("oauth2:github").expect("supported provider");
+    assert_eq!(
+        service.ensure_link_allowed("oauth2:wechat"),
+        Err(AuthenticationError::LinkNotAllowed { provider: "oauth2:wechat".into() })
     );
-    let mut github = authentication("oauth2:github", "987654");
-    github
-        .external_identity
-        .claims
-        .insert("email".to_string(), serde_json::json!("alice@example.com"));
-    let mut wechat = authentication("oauth2:wechat", "openid-123");
-    wechat
-        .external_identity
-        .claims
-        .insert("email".to_string(), serde_json::json!("alice@example.com"));
+}
 
-    let first =
-        service.resolve_login(&github, PrincipalKind::User).await.expect("first GitHub login");
-    let repeated =
-        service.resolve_login(&github, PrincipalKind::User).await.expect("repeated GitHub login");
-    let other_provider =
-        service.resolve_login(&wechat, PrincipalKind::User).await.expect("first WeChat login");
+#[tokio::test]
+async fn explicit_link_is_idempotent_and_merges_only_unclaimed_jit_accounts() {
+    let (service, repository) = service(&["oauth2:github"]);
+    let primary = register_primary(&repository, "standalone", "user-1", PrincipalKind::User).await;
+    let other = register_primary(&repository, "standalone", "user-2", PrincipalKind::User).await;
+    service
+        .link_identity(&primary.id, &authentication("oauth2:github", "1"))
+        .await
+        .expect("explicit link");
+    service
+        .link_identity(&primary.id, &authentication("oauth2:github", "1"))
+        .await
+        .expect("repeated link is idempotent");
+    assert_eq!(
+        service.link_identity(&other.id, &authentication("oauth2:github", "1")).await,
+        Err(AuthenticationError::IdentityAlreadyBound)
+    );
 
-    assert_eq!(repeated.principal_id, first.principal_id);
-    assert_ne!(other_provider.principal_id, first.principal_id);
+    let jit = service
+        .resolve_login(&authentication("oauth2:github", "2"), PrincipalKind::User)
+        .await
+        .expect("JIT first login");
+    assert_ne!(jit.principal_id, primary.id);
+    let merged = service
+        .link_identity(&primary.id, &authentication("oauth2:github", "2"))
+        .await
+        .expect("unclaimed JIT account merges into the claimed primary");
+    assert_eq!(merged.principal_id, primary.id);
+}
+
+#[tokio::test]
+async fn resolve_login_rejects_disabled_and_kind_mismatched_principals() {
+    let (service, repository) = service(&["oidc"]);
+    let user = register_primary(&repository, "standalone", "user-1", PrincipalKind::User).await;
+    assert!(matches!(
+        service
+            .resolve_login(&authentication("standalone", "user-1"), PrincipalKind::Workload)
+            .await,
+        Err(AuthenticationError::PrincipalKindMismatch)
+    ));
+    repository.bindings.lock().unwrap().values_mut().for_each(|principal| {
+        if principal.id == user.id {
+            principal.status = PrincipalStatus::Disabled;
+        }
+    });
+    assert!(matches!(
+        service.resolve_login(&authentication("standalone", "user-1"), PrincipalKind::User).await,
+        Err(AuthenticationError::PrincipalDisabled(_))
+    ));
 }
 
 #[tokio::test]
 async fn linking_preserves_protocol_supplied_authentication_metadata() {
-    let service = PrincipalProvider::new(
-        AccountLinkingProperties {
-            strategy: LinkingStrategy::Explicit,
-            authoritative_providers: BTreeSet::from(["wallet".into()]),
-            ..AccountLinkingProperties::default()
-        },
-        std::sync::Arc::new(MemoryRepository::default()),
-    );
+    let (service, repository) = service(&["wallet"]);
+    let primary = register_primary(&repository, "standalone", "user-1", PrincipalKind::User).await;
     let authentication = AuthenticationResult::new(
         identity("wallet", "eip155:1:0x0000000000000000000000000000000000000001"),
         ["wallet", "siwx", "eoa"],
@@ -323,9 +290,12 @@ async fn linking_preserves_protocol_supplied_authentication_metadata() {
         Utc::now(),
     );
 
-    let context =
+    let context = service.link_identity(&primary.id, &authentication).await.expect("wallet link");
+    let resolved =
         service.resolve_login(&authentication, PrincipalKind::User).await.expect("wallet login");
 
-    assert_eq!(context.amr, ["wallet", "siwx", "eoa"]);
-    assert_eq!(context.acr.as_deref(), Some("urn:authguard:loa:wallet"));
+    assert_eq!(resolved.principal_id, primary.id);
+    assert_eq!(resolved.amr, ["wallet", "siwx", "eoa"]);
+    assert_eq!(resolved.acr.as_deref(), Some("urn:authguard:loa:wallet"));
+    assert_eq!(context.principal_id, primary.id);
 }

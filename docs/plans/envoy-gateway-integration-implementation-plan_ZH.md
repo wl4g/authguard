@@ -81,7 +81,7 @@ AuthN 与 AuthZ 共用的唯一主配置为 `etc/authguard.yaml`，容器使用
 `AUTHGUARD__<SECTION>__<KEY>` 环境变量覆盖。当前可配置边界为：
 
 - `authn.providers`：只描述如何认证并获得稳定 ExternalIdentity；
-- `authn.accountLinking`：集中定义 explicit/first-login 策略、authoritative provider 与允许绑定关系；
+- `authn.canonical.account_linking.support_providers`：只选择 Profile -> Account and Security 暴露的显式绑定 provider，不做自动绑定；
 - `server`：Envoy Check 与 workload ResolveScope 两个 gRPC listener、request/response
   大小、timeout、并发和 worker 数。
 - `mgmt`：management 监听、health、Prometheus 与 OTLP tracing。

@@ -365,7 +365,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
 
     def protocol(self):
         assert (
-            self.http("/.well-known/authn.json")[1]["standalone"]["oidc"]["clientId"]
+            self.http("/.well-known/authn.json")[1]["standalone"]["oidcServer"]["clientId"]
             == "biz-app"
         )
         status, metadata, _ = self.http("/.well-known/openid-configuration")
@@ -919,6 +919,9 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                         expect(
                             page.get_by_test_id("account-security-page")
                         ).to_be_visible()
+                        expect(
+                            page.get_by_test_id("account-profile-completion")
+                        ).to_have_count(0)
                         assert [
                             "authorization_code"
                         ] in grants, "UI bypassed the standard token endpoint"
@@ -1041,6 +1044,9 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                 page.locator("#kc-login").click()
                 page.wait_for_url(self.origin + "/auth/account/security", timeout=30000)
                 expect(page.get_by_test_id("account-security-page")).to_be_visible()
+                expect(
+                    page.get_by_test_id("account-profile-completion")
+                ).to_be_visible()
                 session = page.request.get(self.origin + "/auth/session").json()
                 assert (
                     session["principal"]["kind"] == "USER"
@@ -1210,6 +1216,9 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                             expect(
                                 page.get_by_test_id("account-security-page")
                             ).to_be_visible()
+                            expect(
+                                page.get_by_test_id("account-profile-completion")
+                            ).to_be_visible()
                             assert tokens and tokens[-1].get("id_token")
                             claims = self.claims(tokens[-1]["access_token"])
                             assert claims["principal_kind"] == "USER" and claims[
@@ -1287,7 +1296,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
         old = self.signing_key
         next_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         config = yaml.safe_load(self.config_path.read_text())
-        config["authn"]["standalone"]["oidc"]["clients"]["browser"]["jwks"][
+        config["authn"]["standalone"]["oidc_server"]["clients"]["browser"]["jwks"][
             "keys"
         ].append(self.jwk(next_key, "next"))
         self.config_path.write_text(yaml.safe_dump(config))
@@ -1307,7 +1316,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
             ]
             == 200
         )
-        config["authn"]["standalone"]["oidc"]["clients"]["browser"]["jwks"]["keys"] = [
+        config["authn"]["standalone"]["oidc_server"]["clients"]["browser"]["jwks"]["keys"] = [
             self.jwk(next_key, "next")
         ]
         self.config_path.write_text(yaml.safe_dump(config))

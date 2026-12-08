@@ -48,7 +48,7 @@ pub(crate) struct Saml2Provider {
 }
 
 impl Saml2Provider {
-    pub(crate) async fn open(
+    pub(crate) async fn init(
         id: &str,
         config: Saml2ProviderProperties,
         cache: Arc<dyn ICache>,

@@ -15,6 +15,7 @@ from string import Template
 from util.docker import E2EDockerDeployer
 from util.kubernetes import E2EKubernetesDeployer
 from urllib import request, parse
+from urllib.error import URLError
 from typing import Iterator
 from pathlib import Path
 from contextlib import contextmanager
@@ -44,7 +45,19 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
 
         def solana_chain_reference(self) -> str:
             """Derive the CAIP-2 reference from the live local validator genesis."""
-            genesis_hash = self.json_rpc(self.solana_service, 8899, "getGenesisHash")
+            deadline = time.monotonic() + 600
+            while True:
+                try:
+                    genesis_hash = self.json_rpc(
+                        self.solana_service, 8899, "getGenesisHash"
+                    )
+                    break
+                except (OSError, URLError, ValueError):
+                    # The TLS proxy is ready before the validator finishes
+                    # genesis initialization; retry instead of racing startup.
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(1)
             if not isinstance(genesis_hash, str) or len(genesis_hash) < 32:
                 raise RuntimeError(
                     f"local Solana validator returned invalid genesis: {genesis_hash!r}"
@@ -226,7 +239,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 "certificate_base64": "${AG_RUNTIME_TLS_CERTIFICATE_BASE64}",
                 "private_key_base64": "${AG_RUNTIME_TLS_PRIVATE_KEY_BASE64}",
             }
-            clients = config["authn"]["standalone"]["oidc"]["clients"]
+            clients = config["authn"]["standalone"]["oidc_server"]["clients"]
             for component, identity in self.workload_credentials().items():
                 clients[identity["clientId"]] = {
                     "grant_types": ["client_credentials"],
@@ -287,6 +300,8 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 build_args += (
                     "--build-arg",
                     "DEBIAN_MIRROR=http://mirrors.aliyun.com",
+                    "--build-arg",
+                    "CARGO_MIRROR=sparse+https://mirrors.aliyun.com/crates.io-index/",
                     "--build-arg",
                     "GOPROXY=https://goproxy.cn,direct",
                     "--build-arg",
@@ -1161,6 +1176,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                     "AUTHGUARD_AUTHN_ENV_FILE": str(self.runtime_dir / "authn.env"),
                     "AUTHGUARD_AUTHZ_ENV_FILE": str(self.runtime_dir / "authz.env"),
                     "AUTHGUARD_CONFIG_FILE": str(self.runtime_dir / "authguard.yaml"),
+                    "AUTHGUARD_ENTITLEMENTS_SCHEMA_FILE": str(self.runtime_dir / "entitlements-schema.json"),
                     "AUTHGUARD_ENTITLEMENTS_URNS_FILE": str(self.runtime_dir / "entitlements-urns.json"),
                     "AUTHGUARD_TLS_DIR": str(self.runtime_dir / "tls"),
                     "AUTHGUARD_ENVOY_CONFIG_FILE": str(self.runtime_dir / "envoy.yaml"),
@@ -1334,6 +1350,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             (self.runtime_dir / "authguard.yaml").write_text(
                 "# rendered after support startup\n"
             )
+            (self.runtime_dir / "entitlements-schema.json").write_bytes((E2EOtherDefinitions.PROJECT_ROOT / "etc/entitlements-schema.json").read_bytes())
             (self.runtime_dir / "entitlements-urns.json").write_bytes((E2EOtherDefinitions.PROJECT_ROOT / "etc/entitlements-urns.json").read_bytes())
             self._write_gateway_tls()
             self._write_rpc_tls_proxies()
@@ -1473,7 +1490,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 owned["AG_RUNTIME_TLS_CERTIFICATE_BASE64"] = base64.b64encode(identity.certificate_file.read_bytes()).decode()
                 owned["AG_RUNTIME_TLS_PRIVATE_KEY_BASE64"] = base64.b64encode(identity.private_key_file.read_bytes()).decode()
                 owned["AG_RUNTIME_TLS_CA_BASE64"] = base64.b64encode(identity.ca_file.read_bytes()).decode()
-                for protocol in (("REGISTRATION_SMTP", "LDAP", "OIDC", "SAML2", "OAUTH2_GITHUB", "OAUTH2_GOOGLE", "OAUTH2_WECHAT", "OAUTH2_WECOM", "OAUTH2_QQ", "OAUTH2_ENTRAID") if role == "authn" else ("LDAP", "SCIM", "KEYCLOAK", "CUSTOM", "ENTITLEMENTS")):
+                for protocol in (("REGISTRATION_SMTP", "LDAP", "OIDC", "SAML2", "OAUTH2_GITHUB", "OAUTH2_GOOGLE", "OAUTH2_WECHAT", "OAUTH2_WECOM", "OAUTH2_QQ", "OAUTH2_ENTRAID", "MOBILE_SMS") if role == "authn" else ("LDAP", "SCIM", "KEYCLOAK", "CUSTOM", "ENTITLEMENTS")):
                     owned["AG_" + role.upper() + "_" + protocol + "_TLS_CA"] = base64.b64encode(identity.ca_file.read_bytes()).decode()
                 content = "".join(
                     f"{key}={value}\n" for key, value in (common | owned).items()
@@ -2414,8 +2431,8 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             {
                 "iam_table_count": (
                     "(SELECT count(*) FROM information_schema.tables WHERE table_schema='authguard' AND table_name LIKE 'iam_%')",
-                    10,
-                    10,
+                    11,
+                    11,
                 )
             },
         )

@@ -82,7 +82,7 @@ impl AuthguardServer {
             authguard.management.enabled = config.mgmt.enabled,
             "starting Authguard runtime"
         );
-        let runtime = RuntimeComponents::open(metrics).await?;
+        let runtime = RuntimeComponents::init(metrics).await?;
         if config.server.authz.api_http_bind.is_some() && config.server.authz.api_key.is_empty() {
             tracing::warn!(
                 "AuthGuard API requests are disabled because server.authz.api_key is empty"
@@ -393,9 +393,9 @@ impl RuntimeComponents {
     /// themselves, principal discovery is assembled by
     /// [`PrincipalDiscoveryComponent`], and the policy runtime opens against
     /// the shared repositories.
-    async fn open(metrics: AuthzMetrics) -> anyhow::Result<Self> {
+    async fn init(metrics: AuthzMetrics) -> anyhow::Result<Self> {
         let config = AppConfig::get();
-        let cache = cache::open().await?;
+        let cache = cache::init().await?;
         tracing::info!(
             authguard.cache.provider = %config.cache.provider,
             "authorization scope cache is ready"
@@ -424,7 +424,7 @@ impl RuntimeComponents {
             "authorization storage is ready"
         );
         let principals = PrincipalDiscoveryComponent::new(principal_repository.clone())?.handler();
-        let entitlements = crate::handler::entitlements::Entitlements::open(
+        let entitlements = crate::handler::entitlements::Entitlements::init(
             &config.authz.entitlements,
             entitlement_repository,
             principal_repository.clone(),
@@ -434,7 +434,7 @@ impl RuntimeComponents {
             .clone()
             .map(|service| crate::router::EntitlementRoutes::router(service, &config))
             .transpose()?;
-        let policy = PolicyHandler::open(
+        let policy = PolicyHandler::init(
             policy_repository,
             principal_repository,
             metrics.clone(),

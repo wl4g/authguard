@@ -1,10 +1,10 @@
 import { Fingerprint, RefreshCw, UserRound } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useAuth } from '../core/AuthContext'
 import { useI18n, type MessageKey } from '../shared/i18n'
 import * as profileMenu from '../shared/authguard_profile_menu'
 import { SecurityPage } from './SecurityPage'
-import { entitlement, type Employee, type EntitlementGrant, type EntitlementRequest, type EntitlementUrn, type RequestPage } from './entitlements'
+import { entitlement, type Employee, type EntitlementCatalog, type EntitlementDefinition, type EntitlementGrant, type EntitlementRequest, type RequestPage } from './entitlements'
 
 export function ProfilePage({ authguard_embedded = false }: { authguard_embedded?: boolean }) {
   const { authentication } = useAuth()
@@ -12,7 +12,7 @@ export function ProfilePage({ authguard_embedded = false }: { authguard_embedded
   const token = authentication?.accessToken || ''
   const [tab, setTab] = useState<'resources' | 'security' | 'approvals'>('resources')
   const [me, setMe] = useState<Employee | null>(null)
-  const [nodes, setNodes] = useState<EntitlementUrn[]>([])
+  const [definitions, setDefinitions] = useState<EntitlementDefinition[]>([])
   const [grants, setGrants] = useState<EntitlementGrant[]>([])
   const [managedGrants, setManagedGrants] = useState<EntitlementGrant[]>([])
   const [requests, setRequests] = useState<RequestPage>({ items: [], next_cursor: null })
@@ -33,14 +33,14 @@ export function ProfilePage({ authguard_embedded = false }: { authguard_embedded
     try {
       const employee = await entitlement<Employee>('/me', token)
       const [catalog, currentGrants, history, pending, allGrants] = await Promise.all([
-        entitlement<{ urns: EntitlementUrn[] }>('/catalog', token),
+        entitlement<EntitlementCatalog>('/catalog', token),
         entitlement<EntitlementGrant[]>('/grants', token),
         entitlement<RequestPage>('/requests', token),
         employee.is_approver ? entitlement<RequestPage>('/approvals', token) : { items: [], next_cursor: null },
         employee.is_approver ? entitlement<EntitlementGrant[]>('/managed-grants', token) : [],
       ])
       if (current !== generation.current) return
-      setMe(employee); setNodes(catalog.urns); setGrants(currentGrants); setRequests(history)
+      setMe(employee); setDefinitions(catalog.entitlements); setGrants(currentGrants); setRequests(history)
       setApprovals(pending); setManagedGrants(allGrants); setLoaded(true)
     } catch (cause) { if (current === generation.current) setError(cause instanceof Error ? cause.message : t('apiError')) }
   }, [token, t])
@@ -63,13 +63,13 @@ export function ProfilePage({ authguard_embedded = false }: { authguard_embedded
     } catch (cause) { setError(cause instanceof Error ? cause.message : t('apiError')) }
     finally { setBusy(false) }
   }
-  function name(urn: string) { return nodes.find(node => node.urn === urn)?.name || urn }
-  function tree(parent: string | null): ReactNode {
-    return <ul className="authguard-resource-tree">{nodes.filter(node => node.parent_urn === parent).map(node => <li key={node.urn}>
-      <label className={node.enabled ? '' : 'authguard-resource-disabled'} title={node.urn}>
-        {node.requestable ? <input type="radio" name="authguard-resource" data-testid="entitlement-resource" value={node.urn} checked={selected === node.urn} disabled={!node.enabled || busy} onChange={() => setSelected(node.urn)}/> : <span className="authguard-resource-branch" aria-hidden="true"/>}
-        <span>{node.name}</span>
-      </label>{tree(node.urn)}
+  function name(urn: string) { return definitions.find(definition => definition.urn === urn)?.urn || urn }
+  function resources() {
+    return <ul className="authguard-resource-tree">{definitions.map(definition => <li key={definition.urn}>
+      <label title={definition.urn}>
+        <input type="radio" name="authguard-resource" data-testid="entitlement-resource" value={definition.urn} checked={selected === definition.urn} disabled={busy} onChange={() => setSelected(definition.urn)}/>
+        <span>{definition.urn}</span>
+      </label>
     </li>)}</ul>
   }
   const status = (request: EntitlementRequest) => t(`entitlement${request.status}` as MessageKey)
@@ -86,7 +86,7 @@ export function ProfilePage({ authguard_embedded = false }: { authguard_embedded
         <div className="authguard-profile-columns">
           <section className="authguard-panel"><h2>{t('requestResources')}</h2>
             <form onSubmit={(event: FormEvent) => { event.preventDefault(); void mutate('/requests', 'POST', { resource_urn: selected, reason }) }}>
-              <fieldset className="authguard-resource-fieldset"><legend>{t('resourceCatalog')}</legend>{tree(null)}</fieldset>
+              <fieldset className="authguard-resource-fieldset"><legend>{t('resourceCatalog')}</legend>{resources()}</fieldset>
               <label>{t('requestReason')}<textarea data-testid="entitlement-reason" maxLength={1024} value={reason} onChange={event => setReason(event.target.value)} required/></label>
               <button type="submit" className="authguard-primary" data-testid="entitlement-submit" disabled={busy || !selected || !reason.trim()}>{t('submitRequest')}</button>
             </form>
@@ -96,7 +96,7 @@ export function ProfilePage({ authguard_embedded = false }: { authguard_embedded
         <section className="authguard-panel"><h2>{t('requestHistory')}</h2>{requests.items.length ? <ul className="authguard-entitlement-list">{requests.items.map(request => <li key={request.id} data-testid="entitlement-history"><div><b>{name(request.resource_urn)}</b><span className="authguard-status-pill">{status(request)}</span></div><p>{request.reason}</p>{request.review_note && <p>{request.review_note}</p>}<small>{new Date(request.created_at * 1000).toLocaleString()}</small>{request.status === 'PENDING' && <button type="button" disabled={busy} onClick={() => void mutate(`/requests/${request.id}`, 'DELETE')}>{t('withdrawRequest')}</button>}</li>)}</ul> : <p>{t('noRequests')}</p>}{requests.next_cursor && <button disabled={busy} onClick={() => void more('requests')}>{t('loadMore')}</button>}</section>
       </> : <>
         <section className="authguard-panel"><h2>{t('accessApprovals')}</h2>{approvals.items.length ? <ul className="authguard-entitlement-list">{approvals.items.map(request => <li key={request.id} data-testid="entitlement-approval"><b>{name(request.resource_urn)}</b><span>{request.principal_name || request.principal_id}</span><code>{request.principal_id}</code><p>{request.reason}</p><label>{t('reviewNote')}<input data-testid="entitlement-review-note" maxLength={1024} value={notes[request.id] || ''} onChange={event => setNotes(previous => ({ ...previous, [request.id]: event.target.value }))}/></label><div className="authguard-entitlement-actions"><button className="authguard-primary" disabled={busy || request.principal_id === me?.principal_id} onClick={() => void mutate(`/requests/${request.id}/decision`, 'POST', { approved: true, note: notes[request.id] || '' })}>{t('approveRequest')}</button><button disabled={busy || !notes[request.id]?.trim() || request.principal_id === me?.principal_id} onClick={() => void mutate(`/requests/${request.id}/decision`, 'POST', { approved: false, note: notes[request.id] || '' })}>{t('rejectRequest')}</button></div></li>)}</ul> : <p>{t('noPendingApprovals')}</p>}{approvals.next_cursor && <button disabled={busy} onClick={() => void more('approvals')}>{t('loadMore')}</button>}</section>
-        <section className="authguard-panel"><h2>{t('manageResourceGrants')}</h2><form className="authguard-entitlement-grant-form" onSubmit={event => { event.preventDefault(); void mutate('/grants', 'POST', { principal_id: target, resource_urn: grantUrn }) }}><label>{t('principalId')}<input data-testid="entitlement-grant-principal" value={target} onChange={event => setTarget(event.target.value)} required/></label><label>{t('resourceCatalog')}<select data-testid="entitlement-grant-resource" value={grantUrn} onChange={event => setGrantUrn(event.target.value)} required><option value="">{t('selectResource')}</option>{nodes.filter(node => node.enabled).map(node => <option key={node.urn} value={node.urn}>{node.name}</option>)}</select></label><button type="submit" className="authguard-primary" disabled={busy || !target || !grantUrn}>{t('grantResource')}</button></form><ul className="authguard-entitlement-list">{managedGrants.map(grant => <li key={grant.id} data-testid="entitlement-managed-grant"><b>{name(grant.resource_urn)}</b><code>{grant.principal_id}</code><button type="button" disabled={busy} onClick={() => void mutate(`/grants/${grant.id}`, 'DELETE')}>{t('revokeResource')}</button></li>)}</ul></section>
+        <section className="authguard-panel"><h2>{t('manageResourceGrants')}</h2><form className="authguard-entitlement-grant-form" onSubmit={event => { event.preventDefault(); void mutate('/grants', 'POST', { principal_id: target, resource_urn: grantUrn }) }}><label>{t('principalId')}<input data-testid="entitlement-grant-principal" value={target} onChange={event => setTarget(event.target.value)} required/></label><label>{t('resourceCatalog')}<select data-testid="entitlement-grant-resource" value={grantUrn} onChange={event => setGrantUrn(event.target.value)} required><option value="">{t('selectResource')}</option>{definitions.map(definition => <option key={definition.urn} value={definition.urn}>{definition.urn}</option>)}</select></label><button type="submit" className="authguard-primary" disabled={busy || !target || !grantUrn}>{t('grantResource')}</button></form><ul className="authguard-entitlement-list">{managedGrants.map(grant => <li key={grant.id} data-testid="entitlement-managed-grant"><b>{name(grant.resource_urn)}</b><code>{grant.principal_id}</code><button type="button" disabled={busy} onClick={() => void mutate(`/grants/${grant.id}`, 'DELETE')}>{t('revokeResource')}</button></li>)}</ul></section>
       </>}
     </main>
   </div>

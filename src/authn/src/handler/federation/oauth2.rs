@@ -33,13 +33,13 @@ pub(crate) struct OAuth2LikeFederationHandler {
 }
 
 impl OAuth2LikeFederationHandler {
-    pub(crate) async fn open(
+    pub(crate) async fn init(
         metrics: AuthnMetrics,
         server: &AuthnServer,
     ) -> anyhow::Result<Option<Self>> {
         let application = authguard_common::config::AppConfig::get();
         let config = application.get_authn();
-        let providers = ProviderRegistration::open(config, ProviderProtocol::OAuth2).await?;
+        let providers = ProviderRegistration::init(config, ProviderProtocol::OAuth2).await?;
         if providers.is_empty() {
             return Ok(None);
         }
@@ -81,7 +81,12 @@ impl OAuth2LikeFederationHandler {
         State(state): State<OAuth2LikeFederationHandler>,
         headers: HeaderMap,
     ) -> Result<Response, ApiError> {
-        let principal_id = state.oidc.authenticate_token(&headers).map_err(ApiError::token)?;
+        let principal_id =
+            state.oidc.authenticate_request_principal(&headers).map_err(ApiError::token)?;
+        state
+            .principals
+            .ensure_link_allowed(&format!("oauth2:{provider}"))
+            .map_err(ApiError::authentication)?;
         OAuth2LikeFederationHandler::prepare_authorization(
             &state,
             &provider,

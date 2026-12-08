@@ -11,15 +11,15 @@ pub(crate) struct OidcStandaloneHandler {
 }
 
 impl OidcStandaloneHandler {
-    pub(crate) fn open(
+    pub(crate) fn init(
         server: &AuthnServer,
         metrics: authguard_common::apm::AuthnMetrics,
     ) -> anyhow::Result<Option<Arc<Self>>> {
         let config = authguard_common::config::AppConfig::get().get_authn().clone();
-        if !config.standalone.oidc.enabled {
+        if !config.standalone.oidc_server.enabled {
             return Ok(None);
         }
-        config.standalone.oidc.validate(&config.canonical.token)?;
+        config.standalone.oidc_server.validate(&config.canonical.token)?;
         Ok(Some(Arc::new(Self {
             metrics,
             capacity: tokio::sync::Semaphore::new(8),

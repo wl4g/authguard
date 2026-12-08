@@ -106,7 +106,8 @@ class E2ES33ResourceEntitlementsVerifier(AuthnProtocolVerifier):
 
     def chart_catalog(self):
         chart = E2EOtherDefinitions.PROJECT_ROOT / "deploy/helm/authguard"
-        catalog = E2EOtherDefinitions.PROJECT_ROOT / "etc/entitlements-urns.json"
+        schema = E2EOtherDefinitions.PROJECT_ROOT / "etc/entitlements-schema.json"
+        definitions = E2EOtherDefinitions.PROJECT_ROOT / "etc/entitlements-urns.json"
 
         def render(arguments):
             output = self._run(
@@ -120,7 +121,12 @@ class E2ES33ResourceEntitlementsVerifier(AuthnProtocolVerifier):
 
         first = render(())
         second = render(
-            ("--set-file", "authguard.entitlements-urns-config=" + str(catalog))
+            (
+                "--set-file",
+                "authguard.entitlements-schema-config=" + str(schema),
+                "--set-file",
+                "authguard.entitlements-urns-config=" + str(definitions),
+            )
         )
         for role in ("authn", "authz"):
             name = next(
@@ -140,11 +146,13 @@ class E2ES33ResourceEntitlementsVerifier(AuthnProtocolVerifier):
             if role == "authz":
                 assert before["checksum/entitlements"] != after["checksum/entitlements"]
             else:
-                assert before == after, "A data-catalog change must not roll AuthN"
+                assert before == after, "A schema/definition change must not roll AuthN"
         assert any(
             resource["kind"] == "ConfigMap"
+            and resource.get("data", {}).get("entitlements-schema.json", "").strip()
+            == schema.read_text().strip()
             and resource.get("data", {}).get("entitlements-urns.json", "").strip()
-            == catalog.read_text().strip()
+            == definitions.read_text().strip()
             for resource in second.values()
         )
 
@@ -169,31 +177,39 @@ class E2ES33ResourceEntitlementsVerifier(AuthnProtocolVerifier):
                     "ENT-01: materialize immutable LDAP group and assign coarse functional access",
                     self.group,
                 )
-                catalog = json.loads(
+                schema = (
+                    E2EOtherDefinitions.PROJECT_ROOT
+                    / "etc/entitlements-schema.json"
+                ).read_text()
+                definitions = json.loads(
                     (
                         E2EOtherDefinitions.PROJECT_ROOT / "etc/entitlements-urns.json"
                     ).read_text()
                 )
-                catalog["urns"].append(
+                definitions["entitlements"].append(
                     {
                         "urn": self.LEAF,
-                        "name": "Daily churn analysis",
-                        "parent_urn": self.PROJECT[:-3] + "/job/**",
-                        "enabled": True,
-                        "requestable": True,
+                        "scopes": ["read", "execute"],
+                        "conditions": {"environment": "prod"},
                     }
                 )
                 config = {
                     "authz": {
                         "entitlements": {
                             "enabled": True,
-                            "approvers": [self.approver_id],
-                            "urns_config_file": "entitlements-urns.json",
+                            "bootstrap_approvers": [self.approver_id],
+                            "schema_file": "entitlements-schema.json",
+                            "definitions_file": "entitlements-urns.json",
                         }
                     }
                 }
                 with E2EAuthguardConfig.temporary(
-                    self, config, files={"entitlements-urns.json": json.dumps(catalog)}
+                    self,
+                    config,
+                    files={
+                        "entitlements-schema.json": schema,
+                        "entitlements-urns.json": json.dumps(definitions),
+                    },
                 ):
                     self.await_api()
                     self.step(
@@ -205,6 +221,10 @@ class E2ES33ResourceEntitlementsVerifier(AuthnProtocolVerifier):
                         self.lifecycle,
                     )
                     self.step(
+                        "ENT-30..34: bootstrap/runtime approver administration and privilege revocation",
+                        self.manage_approvers,
+                    )
+                    self.step(
                         "ENT-14..17: real Profile resource tree, administrator approval and five-stack row access",
                         self.browser,
                     )
@@ -213,12 +233,12 @@ class E2ES33ResourceEntitlementsVerifier(AuthnProtocolVerifier):
                         self.bounds,
                     )
                     self.step(
-                        "ENT-23..25: catalog upsert and approval persistence across AuthZ restart",
-                        lambda: self.persistence(config, catalog),
+                        "ENT-23..25: L0-validated definitions and approval persistence across AuthZ restart",
+                        lambda: self.persistence(config, schema, definitions),
                     )
                     self.step(
-                        "ENT-26..28: disable resources and revoke grants without expanding stale tokens",
-                        lambda: self.retirement(config, catalog),
+                        "ENT-26..28: retire definitions and revoke grants without expanding stale tokens",
+                        lambda: self.retirement(config, schema, definitions),
                     )
                     self.step(
                         "ENT-29: reject disabled users and retain audit history",
@@ -232,7 +252,7 @@ class E2ES33ResourceEntitlementsVerifier(AuthnProtocolVerifier):
                     self.other.principal_id,
                 ):
                     self.postgresql_query(
-                        f"DELETE FROM iam_entitlement_request WHERE principal_id='{principal}'; DELETE FROM iam_entitlement_grant WHERE principal_id='{principal}';"
+                        f"DELETE FROM iam_entitlement_request WHERE principal_id='{principal}'; DELETE FROM iam_entitlement_grant WHERE principal_id='{principal}'; DELETE FROM iam_entitlement_approver WHERE principal_id='{principal}';"
                     )
                 if self.created_group:
                     assert (
@@ -510,6 +530,79 @@ class E2ES33ResourceEntitlementsVerifier(AuthnProtocolVerifier):
             == 204
         )
 
+    def manage_approvers(self):
+        assert self.request("/approvers", self.employee.access_token)[0] == 403
+        assert (
+            self.request(
+                "/approvers",
+                self.employee.access_token,
+                "POST",
+                {"principal_id": self.other.principal_id},
+            )[0]
+            == 403
+        )
+        status, listed, _ = self.request("/approvers", self.approver.access_token)
+        assert status == 200
+        assert any(
+            approver["principal_id"] == self.approver_id and approver["bootstrap"]
+            for approver in listed
+        )
+        status, added, _ = self.request(
+            "/approvers",
+            self.approver.access_token,
+            "POST",
+            {"principal_id": self.other.principal_id},
+        )
+        assert status == 201 and added["principal_id"] == self.other.principal_id, (status, added)
+        assert (
+            self.request(
+                "/approvers",
+                self.approver.access_token,
+                "POST",
+                {"principal_id": self.other.principal_id},
+            )[0]
+            == 409
+        )
+        assert self.request("/approvals", self.other.access_token)[0] == 200
+        assert (
+            self.request(
+                "/approvers/" + self.approver_id,
+                self.approver.access_token,
+                "DELETE",
+            )[0]
+            == 400
+        )
+        assert (
+            self.request(
+                "/approvers/" + "019c3a51-0000-7000-8000-0000000000ff",
+                self.approver.access_token,
+                "DELETE",
+            )[0]
+            == 404
+        )
+        assert (
+            self.request(
+                "/approvers/" + self.other.principal_id,
+                self.approver.access_token,
+                "DELETE",
+            )[0]
+            == 204
+        )
+        assert self.request("/approvals", self.other.access_token)[0] == 403
+        assert (
+            self.request(
+                "/approvers/" + self.other.principal_id,
+                self.approver.access_token,
+                "DELETE",
+            )[0]
+            == 404
+        )
+        listed = self.request("/approvers", self.approver.access_token)[1]
+        assert all(approver["principal_id"] != self.other.principal_id for approver in listed)
+        self.details.append(
+            "Deployment-level bootstrap_approvers seed the system authority; runtime approver add/remove APIs require an existing approver, persist beyond restarts, and cannot remove bootstrap entries."
+        )
+
     def screenshot(self, page, title):
         path = self.evidence_path(self._active_case_id, title, "png")
         page.screenshot(path=str(path), full_page=True)
@@ -681,27 +774,39 @@ class E2ES33ResourceEntitlementsVerifier(AuthnProtocolVerifier):
             "Data approval adds no IAM role/action. LDAP group removal takes effect on re-login; retained canonical tokens remain bounded by their existing lifetime."
         )
 
-    def persistence(self, config, catalog):
+    def persistence(self, config, schema, definitions):
         before = self.request("/grants", self.employee.access_token)[1]
         assert len(before) == 1
         with E2EAuthguardConfig.temporary(
-            self, config, files={"entitlements-urns.json": json.dumps(catalog)}
+            self,
+            config,
+            files={
+                "entitlements-schema.json": schema,
+                "entitlements-urns.json": json.dumps(definitions),
+            },
         ):
             self.await_api()
             assert self.request("/grants", self.employee.access_token)[1] == before
             assert len(
-                self.request("/catalog", self.employee.access_token)[1]["urns"]
-            ) == len(catalog["urns"])
+                self.request("/catalog", self.employee.access_token)[1]["entitlements"]
+            ) == len(definitions["entitlements"])
             self.rows([1])
         self.await_api()
 
-    def retirement(self, config, catalog):
-        changed = copy.deepcopy(catalog)
-        next(node for node in changed["urns"] if node["urn"] == self.PROJECT)[
-            "enabled"
-        ] = False
+    def retirement(self, config, schema, definitions):
+        changed = copy.deepcopy(definitions)
+        changed["entitlements"] = [
+            definition
+            for definition in changed["entitlements"]
+            if definition["urn"] != self.LEAF
+        ]
         with E2EAuthguardConfig.temporary(
-            self, config, files={"entitlements-urns.json": json.dumps(changed)}
+            self,
+            config,
+            files={
+                "entitlements-schema.json": schema,
+                "entitlements-urns.json": json.dumps(changed),
+            },
         ):
             self.await_api()
             assert self.request("/grants", self.employee.access_token)[1] == []

@@ -1,12 +1,12 @@
-//! URN catalog initialization and data grants, separate from functional roles.
+//! L0-validated entitlement definitions and data grants, separate from functional roles.
 use std::{collections::BTreeMap, str::FromStr as _, sync::Arc};
 
 use authguard_common::{
     config::EntitlementsProperties,
     model::{
-        AuthorizationScope, EntitlementCatalog, EntitlementGrant, EntitlementRequest,
-        EntitlementRequestStatus, EntitlementUrn, PrincipalKind, PrincipalStatus, ResourceUrn,
-        UrnPattern,
+        AuthorizationScope, EntitlementApprover, EntitlementConditionType, EntitlementDefinition,
+        EntitlementDefinitions, EntitlementGrant, EntitlementRequest, EntitlementRequestStatus,
+        PrincipalKind, PrincipalStatus, ResourceUrn, UrnPattern,
     },
     storage::{EntitlementConflict, EntitlementRepository, PrincipalRepository},
 };
@@ -14,7 +14,8 @@ use authguard_common::{
 #[derive(Clone)]
 pub struct Entitlements {
     pub config: EntitlementsProperties,
-    pub catalog: Arc<EntitlementCatalog>,
+    pub definitions: Arc<EntitlementDefinitions>,
+    pub condition_types: Arc<BTreeMap<String, EntitlementConditionType>>,
     pub repository: Arc<dyn EntitlementRepository>,
     pub principals: Arc<dyn PrincipalRepository>,
 }
@@ -34,11 +35,12 @@ pub enum EntitlementError {
 }
 
 impl Entitlements {
-    /// Loads one complete JSON definition and idempotently updates its URNs.
+    /// Loads the L0 standard JSON Schema, validates the L1 registration with it,
+    /// then publishes the definitions. No definition bypasses L0 validation.
     ///
     /// # Errors
-    /// Rejects invalid files before publishing any catalog changes.
-    pub async fn open(
+    /// Rejects invalid schema/definition files with a concrete instance path.
+    pub async fn init(
         config: &EntitlementsProperties,
         repository: Arc<dyn EntitlementRepository>,
         principals: Arc<dyn PrincipalRepository>,
@@ -47,43 +49,167 @@ impl Entitlements {
             return Ok(None);
         }
         config.validate()?;
-        let bytes = std::fs::read(&config.urns_config_file)?;
-        anyhow::ensure!(bytes.len() <= 1_048_576, "entitlement catalog exceeds 1 MiB");
-        let incoming: EntitlementCatalog = serde_json::from_slice(&bytes)?;
-        incoming.validate()?;
-        let mut merged = repository
-            .catalog()
-            .await?
-            .into_iter()
-            .map(|node| (node.urn.clone(), node))
-            .collect::<BTreeMap<_, _>>();
-        for node in incoming.urns {
-            merged.insert(node.urn.clone(), node);
+        let schema_bytes = std::fs::read(&config.schema_file)?;
+        anyhow::ensure!(schema_bytes.len() <= 1_048_576, "entitlement L0 schema exceeds 1 MiB");
+        let schema: serde_json::Value = serde_json::from_slice(&schema_bytes)?;
+        let validator = jsonschema::validator_for(&schema)
+            .map_err(|error| anyhow::anyhow!("invalid entitlement L0 schema: {error}"))?;
+        let condition_types = Self::condition_types(&schema)?;
+        let bytes = std::fs::read(&config.definitions_file)?;
+        anyhow::ensure!(bytes.len() <= 1_048_576, "entitlement L1 definitions exceed 1 MiB");
+        let instance: serde_json::Value = serde_json::from_slice(&bytes)?;
+        if let Some(error) = validator.iter_errors(&instance).next() {
+            anyhow::bail!(
+                "entitlement L1 registration rejected at {}: {error}",
+                error.instance_path
+            );
         }
-        let catalog = EntitlementCatalog { version: 1, urns: merged.into_values().collect() };
-        catalog.validate()?;
-        repository.upsert_catalog(&catalog.urns).await?;
+        let definitions: EntitlementDefinitions = serde_json::from_value(instance)?;
+        definitions.validate()?;
+        repository.upsert_definitions(&definitions.service, &definitions.entitlements).await?;
         Ok(Some(Arc::new(Self {
             config: config.clone(),
-            catalog: Arc::new(catalog),
+            definitions: Arc::new(definitions),
+            condition_types: Arc::new(condition_types),
             repository,
             principals,
         })))
     }
 
-    #[must_use]
-    pub fn approver(&self, principal_id: &str) -> bool {
-        self.config.approvers.iter().any(|id| id == principal_id)
+    fn condition_types(
+        schema: &serde_json::Value,
+    ) -> anyhow::Result<BTreeMap<String, EntitlementConditionType>> {
+        let empty = serde_json::Map::new();
+        let properties = schema
+            .pointer("/properties/entitlements/items/properties/conditions/properties")
+            .and_then(serde_json::Value::as_object)
+            .unwrap_or(&empty);
+        let mut types = BTreeMap::new();
+        for (name, spec) in properties {
+            let kind = if spec.get("enum").is_some() {
+                EntitlementConditionType::Equality
+            } else if spec.get("type").and_then(serde_json::Value::as_str) == Some("array")
+                && spec.pointer("/items/format").and_then(serde_json::Value::as_str) == Some("cidr")
+            {
+                EntitlementConditionType::CidrList
+            } else if spec.get("type").and_then(serde_json::Value::as_str) == Some("object")
+                && spec.pointer("/properties/start").is_some()
+                && spec.pointer("/properties/end").is_some()
+            {
+                EntitlementConditionType::TimeWindow
+            } else {
+                anyhow::bail!("L0 condition `{name}` has no supported runtime type");
+            };
+            types.insert(name.clone(), kind);
+        }
+        Ok(types)
     }
 
-    fn node(&self, urn: &str, requestable: bool) -> Result<&EntitlementUrn, EntitlementError> {
-        self.catalog
-            .urns
-            .iter()
-            .find(|node| {
-                node.urn == urn && (!requestable || node.requestable) && self.catalog.enabled(urn)
-            })
-            .ok_or(EntitlementError::Invalid("resource is not available in the URN catalog"))
+    /// A Principal is an approver when it is a bootstrap approver or was added
+    /// through the runtime approver API.
+    ///
+    /// # Errors
+    /// Returns a storage error rather than granting on a failed lookup.
+    pub async fn is_approver(&self, principal_id: &str) -> Result<bool, EntitlementError> {
+        if self.config.bootstrap_approvers.iter().any(|id| id == principal_id) {
+            return Ok(true);
+        }
+        self.repository.is_approver(principal_id).await.map_err(Self::storage)
+    }
+
+    /// Lists bootstrap and runtime approvers in stable order.
+    ///
+    /// # Errors
+    /// Returns a storage error when runtime approvers cannot be read.
+    pub async fn approvers(&self) -> Result<Vec<(EntitlementApprover, bool)>, EntitlementError> {
+        let mut listed = Vec::new();
+        for id in &self.config.bootstrap_approvers {
+            listed.push((
+                EntitlementApprover {
+                    principal_id: id.clone(),
+                    granted_by: String::new(),
+                    created_at: 0,
+                },
+                true,
+            ));
+        }
+        listed.extend(
+            self.repository
+                .approvers()
+                .await
+                .map_err(Self::storage)?
+                .into_iter()
+                .map(|approver| (approver, false)),
+        );
+        Ok(listed)
+    }
+
+    /// Adds one active USER Principal as a runtime approver.
+    ///
+    /// # Errors
+    /// Rejects unauthorized actors, non-user targets and duplicates.
+    pub async fn add_approver(
+        &self,
+        actor: &str,
+        principal_id: &str,
+    ) -> Result<EntitlementApprover, EntitlementError> {
+        if !self.is_approver(actor).await? {
+            return Err(EntitlementError::Forbidden);
+        }
+        let target = self.require_user(principal_id).await?;
+        if self.is_approver(&target.id).await? {
+            return Err(EntitlementError::Conflict);
+        }
+        let approver = EntitlementApprover {
+            principal_id: target.id,
+            granted_by: actor.into(),
+            created_at: now(),
+        };
+        if !self.repository.add_approver(&approver).await.map_err(Self::storage)? {
+            return Err(EntitlementError::Conflict);
+        }
+        tracing::info!(
+            event = "authguard.audit.entitlement_approver_added",
+            actor,
+            principal_id = %approver.principal_id,
+            "entitlement approver added"
+        );
+        Ok(approver)
+    }
+
+    /// Removes a runtime approver; bootstrap approvers are immutable.
+    ///
+    /// # Errors
+    /// Rejects unauthorized actors, bootstrap removal and missing approvers.
+    pub async fn remove_approver(
+        &self,
+        actor: &str,
+        principal_id: &str,
+    ) -> Result<(), EntitlementError> {
+        if !self.is_approver(actor).await? {
+            return Err(EntitlementError::Forbidden);
+        }
+        if self.config.bootstrap_approvers.iter().any(|id| id == principal_id) {
+            return Err(EntitlementError::Invalid(
+                "bootstrap approvers cannot be removed at runtime",
+            ));
+        }
+        if !self.repository.remove_approver(principal_id).await.map_err(Self::storage)? {
+            return Err(EntitlementError::NotFound);
+        }
+        tracing::info!(
+            event = "authguard.audit.entitlement_approver_removed",
+            actor,
+            principal_id,
+            "entitlement approver removed"
+        );
+        Ok(())
+    }
+
+    fn definition(&self, urn: &str) -> Result<&EntitlementDefinition, EntitlementError> {
+        self.definitions
+            .definition(urn)
+            .ok_or(EntitlementError::Invalid("resource is not registered by an L1 definition"))
     }
 
     /// # Errors
@@ -110,7 +236,7 @@ impl Entitlements {
         urn: &str,
         reason: &str,
     ) -> Result<EntitlementRequest, EntitlementError> {
-        self.node(urn, true)?;
+        self.definition(urn)?;
         if reason.trim().is_empty() || reason.len() > 1024 {
             return Err(EntitlementError::Invalid("a reason of at most 1024 bytes is required"));
         }
@@ -151,7 +277,7 @@ impl Entitlements {
         approved: bool,
         note: &str,
     ) -> Result<EntitlementRequest, EntitlementError> {
-        if !self.approver(actor) {
+        if !self.is_approver(actor).await? {
             return Err(EntitlementError::Forbidden);
         }
         if note.len() > 1024 || (!approved && note.trim().is_empty()) {
@@ -170,7 +296,7 @@ impl Entitlements {
         }
         if approved {
             self.require_user(&request.principal_id).await?;
-            self.node(&request.resource_urn, true)?;
+            self.definition(&request.resource_urn)?;
         }
         let result = self
             .repository
@@ -206,14 +332,14 @@ impl Entitlements {
         principal_id: &str,
         urn: &str,
     ) -> Result<EntitlementGrant, EntitlementError> {
-        if !self.approver(actor) {
+        if !self.is_approver(actor).await? {
             return Err(EntitlementError::Forbidden);
         }
         let recipient = self.require_user(principal_id).await?;
         if recipient.id == actor {
             return Err(EntitlementError::Forbidden);
         }
-        self.node(urn, false)?;
+        self.definition(urn)?;
         let grant = EntitlementGrant {
             id: authguard_common::utils::new_id(),
             principal_id: recipient.id,
@@ -237,7 +363,10 @@ impl Entitlements {
         principal_id: &str,
     ) -> Result<Vec<EntitlementGrant>, EntitlementError> {
         let grants = self.repository.grants(Some(principal_id)).await.map_err(Self::storage)?;
-        Ok(grants.into_iter().filter(|grant| self.catalog.enabled(&grant.resource_urn)).collect())
+        Ok(grants
+            .into_iter()
+            .filter(|grant| self.definitions.definition(&grant.resource_urn).is_some())
+            .collect())
     }
 
     /// Narrows a functional role's scope; an entitlement never adds an action.
@@ -250,11 +379,7 @@ impl Entitlements {
         resource: &ResourceUrn,
         scope: &mut AuthorizationScope,
     ) -> Result<(), EntitlementError> {
-        let governed =
-            self.catalog.urns.iter().filter(|node| node.parent_urn.is_none()).any(|node| {
-                UrnPattern::from_str(&node.urn).is_ok_and(|pattern| pattern.matches(resource))
-            });
-        if !governed {
+        if !self.definitions.governs(resource) {
             return Ok(());
         }
         let grants = self.repository.grants(Some(principal_id)).await.map_err(Self::storage)?;
@@ -263,7 +388,7 @@ impl Entitlements {
             let binding =
                 UrnPattern::from_str(binding).map_err(|_| EntitlementError::Unavailable)?;
             for grant in &grants {
-                if self.catalog.enabled(&grant.resource_urn) {
+                if self.definitions.definition(&grant.resource_urn).is_some() {
                     let granted = UrnPattern::from_str(&grant.resource_urn)
                         .map_err(|_| EntitlementError::Unavailable)?;
                     if let Some(intersection) = binding.intersection(&granted) {

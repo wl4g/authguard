@@ -131,6 +131,10 @@ class E2EOtherDefinitions:
             "Public registration (official Cloudflare test keys), TLS SMTP, invitations and MFA",
             "verifier.authn.standalone.s25_account_registration",
         ),
+        "26": (
+            "AuthN: mobile-number OTP account linking",
+            "verifier.authn.standalone.s26_mobile_linking",
+        ),
         "32": (
             "Stable directory identities and explicit canonical Principal crosswalks",
             "verifier.authz.s32_identity_bindings",
@@ -194,6 +198,7 @@ class E2EOtherDefinitions:
         "52",
         # Registration faults roll both services and reset process-local metrics.
         "25",
+        "26",
         "33",
     )
     COMPONENTS = {

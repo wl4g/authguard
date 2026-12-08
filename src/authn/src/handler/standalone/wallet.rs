@@ -55,7 +55,7 @@ pub(crate) struct WalletVerifyRequest {
 }
 
 impl WalletStandaloneHandler {
-    pub(crate) fn open(server: &AuthnServer) -> anyhow::Result<Option<Self>> {
+    pub(crate) fn init(server: &AuthnServer) -> anyhow::Result<Option<Self>> {
         let application = authguard_common::config::AppConfig::get();
         let authn = application.get_authn();
         if !authn.standalone.wallet.enabled {

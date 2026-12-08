@@ -54,7 +54,7 @@ impl Fixture {
             },
             ..AuthnProperties::default()
         };
-        authn.canonical.account_linking.authoritative_providers.insert("ldap".into());
+        authn.canonical.account_linking.support_providers.insert("ldap".into());
         authn.canonical.token.private_key_base64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
             "/../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/jwt-keys/resign-jwt-key.pem")));
         let principals = Arc::new(PrincipalProvider::new(
@@ -134,9 +134,29 @@ async fn rejects_empty_credentials_before_directory_access() {
 
 #[tokio::test]
 #[ignore = "requires disposable AUTHGUARD_TEST_LDAP_URL (glauth example.com fixture)"]
-async fn real_directory_password_login_uses_jit_and_never_falls_back_to_local_credentials() {
+async fn real_directory_password_login_uses_prebound_identity_and_never_falls_back_to_local_credentials(
+) {
     let config = Fixture::directory_config();
-    let handler = Fixture::handler(config.clone()).await;
+    let (handler, repository) = Fixture::setup(config.clone()).await;
+    let owner = crate::IamPrincipalInfo {
+        id: "01a2347d-6763-7a2b-a7b4-36ebbb3fe097".into(),
+        kind: PrincipalKind::User,
+        display_name: "Alice".into(),
+        status: crate::PrincipalStatus::Active,
+        authorization_state: BTreeMap::new(),
+    };
+    repository
+        .create_principal_and_bind(
+            &owner,
+            &ExternalIdentity {
+                provider: "ldap".into(),
+                issuer: config.issuer().to_string(),
+                subject: "1001".into(),
+                claims: BTreeMap::new(),
+            },
+        )
+        .await
+        .unwrap();
     for (login, password) in
         [("alice", "wrong"), ("absent", "alice-password"), ("alice*)(uid=*)", "alice-password")]
     {

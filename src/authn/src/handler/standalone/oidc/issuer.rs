@@ -132,7 +132,7 @@ impl OidcIssuer {
             .context("canonical private key must be UTF-8 PEM")?
             .unwrap_or_default();
         let authn_enabled = !config.provider_configs().is_empty()
-            || config.standalone.oidc.enabled
+            || config.standalone.oidc_server.enabled
             || config.standalone.password.enabled
             || config.federation.ldap.enabled
             || config.standalone.wallet.enabled;
@@ -275,7 +275,7 @@ impl OidcIssuer {
     pub(crate) fn sso_token(&self, session: &TokenSession) -> Result<String, TokenError> {
         let deadline = session
             .auth_time
-            .saturating_add(self.config.standalone.oidc.session_ttl.as_secs())
+            .saturating_add(self.config.standalone.oidc_server.session_ttl.as_secs())
             .min(session.expires_at);
         let remaining = deadline.saturating_sub(OidcIssuer::epoch_seconds());
         if remaining == 0 {
@@ -304,10 +304,10 @@ impl OidcIssuer {
     }
 
     pub(crate) fn session_ttl(&self) -> std::time::Duration {
-        self.config.standalone.oidc.session_ttl
+        self.config.standalone.oidc_server.session_ttl
     }
     pub(crate) fn oidc_properties(&self) -> &authguard_common::config::OidcAuthnProperties {
-        &self.config.standalone.oidc
+        &self.config.standalone.oidc_server
     }
     pub(crate) fn is_federated(&self, authentication: &AuthenticationResult) -> bool {
         self.federated_providers.contains(&authentication.external_identity.provider)
@@ -389,7 +389,7 @@ impl OidcIssuer {
                 OidcIssuer::audience_matches(
                     claims.get("aud"),
                     &self.config.canonical.token.audience,
-                ) || self.config.standalone.oidc.clients.values().any(|client| {
+                ) || self.config.standalone.oidc_server.clients.values().any(|client| {
                     !client.audience.is_empty()
                         && OidcIssuer::audience_matches(claims.get("aud"), &client.audience)
                 })
@@ -600,7 +600,12 @@ impl OidcIssuer {
     }
 
     pub(crate) fn client(&self, id: &str) -> Result<&OidcClientProperties, ProviderError> {
-        self.config.standalone.oidc.clients.get(id).ok_or(ProviderError::InvalidIdentityToken)
+        self.config
+            .standalone
+            .oidc_server
+            .clients
+            .get(id)
+            .ok_or(ProviderError::InvalidIdentityToken)
     }
 
     pub(crate) fn scopes(client: &OidcClientProperties, requested: Option<&str>) -> Option<String> {
@@ -624,7 +629,7 @@ impl OidcIssuer {
         let (id, client) = self
             .config
             .standalone
-            .oidc
+            .oidc_server
             .clients
             .get_key_value(id)
             .ok_or(ProviderError::InvalidIdentityToken)?;

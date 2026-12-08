@@ -365,9 +365,10 @@ pub struct ApplicationThemeProperties {
 #[serde(default, deny_unknown_fields)]
 pub struct StandaloneAuthnProperties {
     pub password: PasswordAuthnProperties,
-    pub oidc: super::OidcAuthnProperties,
+    pub oidc_server: super::OidcAuthnProperties,
     pub wallet: WalletAuthnProperties,
     pub webauthn: WebauthnProperties,
+    pub mobile: super::MobileAuthnProperties,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -673,21 +674,16 @@ pub struct IdentityMappingProperties {
     pub trusted_claims: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Explicit account linking only: a federation identity attaches to an
+/// existing canonical Principal after the authenticated user (or an
+/// administrator) proves control of that identity.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AccountLinkingProperties {
-    pub strategy: LinkingStrategy,
-    pub auto_binding_attribute: String,
-    pub authoritative_providers: BTreeSet<String>,
-    pub allow_link: BTreeMap<String, BTreeSet<String>>,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum LinkingStrategy {
-    #[default]
-    Explicit,
-    FirstLogin,
+    /// Federation providers offered as binding options on the Account and
+    /// Security page: `ldap`, `oidc`, `saml2`, or `oauth2:<provider>`.
+    /// Listing a provider never authorizes login by itself.
+    pub support_providers: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1026,17 +1022,6 @@ impl Default for TokenEndpointProperties {
             query: BTreeMap::new(),
             body: BTreeMap::new(),
             access_token: "$.access_token".to_string(),
-        }
-    }
-}
-
-impl Default for AccountLinkingProperties {
-    fn default() -> Self {
-        Self {
-            strategy: LinkingStrategy::Explicit,
-            auto_binding_attribute: "email".into(),
-            authoritative_providers: BTreeSet::new(),
-            allow_link: BTreeMap::new(),
         }
     }
 }
@@ -1391,14 +1376,8 @@ fn validate_cache(cache: &CacheProperties) -> anyhow::Result<()> {
 fn validate_authn(authn: &AuthnProperties, cache: &CacheProperties) -> anyhow::Result<()> {
     if authn.standalone.password.enabled {
         let registration = &authn.standalone.password.registration;
-        let linking = authn
-            .canonical
-            .account_linking
-            .allow_link
-            .values()
-            .any(|providers| providers.contains("standalone"));
-        registration.validate(linking)?;
-        if registration.public.enabled || registration.invitation.enabled || linking {
+        registration.validate()?;
+        if registration.public.enabled || registration.invitation.enabled {
             anyhow::ensure!(
                 authn.standalone.password.totp.enabled,
                 "account activation requires password.totp.enabled"
@@ -1411,20 +1390,7 @@ fn validate_authn(authn: &AuthnProperties, cache: &CacheProperties) -> anyhow::R
             );
         }
     }
-    let linking = &authn.canonical.account_linking;
-    if linking.strategy == LinkingStrategy::FirstLogin
-        && (linking.authoritative_providers.is_empty()
-            || linking.auto_binding_attribute.is_empty()
-            || linking.auto_binding_attribute.len() > 64
-            || !linking
-                .auto_binding_attribute
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'_'))
-    {
-        bail!(
-            "first-login requires authoritative_providers and a normalized auto_binding_attribute"
-        );
-    }
+    validate_support_providers(&authn.canonical.account_linking, &authn.federation)?;
     validate_federation_authn(&authn.federation)?;
     for (name, ttl) in [
         ("canonical", authn.canonical.challenge_ttl),
@@ -1445,7 +1411,8 @@ fn validate_authn(authn: &AuthnProperties, cache: &CacheProperties) -> anyhow::R
             "authn.standalone.password.totp requires an encryption key and valid RFC 6238 policy"
         );
     }
-    authn.standalone.oidc.validate(&authn.canonical.token)?;
+    authn.standalone.oidc_server.validate(&authn.canonical.token)?;
+    authn.standalone.mobile.validate()?;
     if authn.canonical.challenge_ttl.is_zero()
         || authn.canonical.challenge_ttl > Duration::from_mins(15)
     {
@@ -1453,7 +1420,8 @@ fn validate_authn(authn: &AuthnProperties, cache: &CacheProperties) -> anyhow::R
     }
     let needs_challenge_store = !authn.provider_configs().is_empty()
         || authn.standalone.wallet.enabled
-        || authn.standalone.webauthn.enabled;
+        || authn.standalone.webauthn.enabled
+        || authn.standalone.mobile.enabled;
     let loopback_cache = cache.provider.eq_ignore_ascii_case("memory")
         && reqwest::Url::parse(&authn.canonical.token.issuer).is_ok_and(|issuer| {
             issuer.host_str().is_some_and(|host| {
@@ -1464,7 +1432,8 @@ fn validate_authn(authn: &AuthnProperties, cache: &CacheProperties) -> anyhow::R
                         .is_ok_and(|address| address.is_loopback())
             })
         });
-    let native_challenges = authn.standalone.oidc.enabled || authn.standalone.password.totp.enabled;
+    let native_challenges =
+        authn.standalone.oidc_server.enabled || authn.standalone.password.totp.enabled;
     if (needs_challenge_store || native_challenges) && !loopback_cache {
         if !matches!(cache.provider.to_ascii_lowercase().as_str(), "redis" | "redis_cluster") {
             bail!("interactive AuthN flows require cache.provider=Redis for one-time challenges");
@@ -1475,6 +1444,27 @@ fn validate_authn(authn: &AuthnProperties, cache: &CacheProperties) -> anyhow::R
     validate_standalone_authn(&authn.standalone)?;
     authn.federation.ldap.validate()?;
     validate_wallet_authn(&authn.standalone.wallet)?;
+    Ok(())
+}
+
+fn validate_support_providers(
+    linking: &AccountLinkingProperties,
+    federation: &FederationAuthnProperties,
+) -> anyhow::Result<()> {
+    for provider in &linking.support_providers {
+        let configured = match provider.as_str() {
+            "ldap" => federation.ldap.enabled,
+            "oidc" => federation.oidc.enabled,
+            "saml2" => federation.saml2.enabled,
+            _ => provider.strip_prefix("oauth2:").is_some_and(|name| {
+                federation.oauth2.enabled && federation.oauth2.providers.contains_key(name)
+            }),
+        };
+        anyhow::ensure!(
+            configured,
+            "account_linking.support_providers entry `{provider}` is not a configured federation provider"
+        );
+    }
     Ok(())
 }
 
@@ -2027,14 +2017,15 @@ impl AppConfigProperties {
     }
 
     fn resolve_entitlements_path(&mut self, configuration: &Path) {
-        let catalog = Path::new(&self.authz.entitlements.urns_config_file);
-        if catalog.is_relative() {
-            self.authz.entitlements.urns_config_file = configuration
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join(catalog)
-                .to_string_lossy()
-                .into_owned();
+        let parent = configuration.parent().unwrap_or_else(|| Path::new("."));
+        for path in [
+            &mut self.authz.entitlements.schema_file,
+            &mut self.authz.entitlements.definitions_file,
+        ] {
+            let relative = Path::new(path.as_str());
+            if relative.is_relative() {
+                *path = parent.join(relative).to_string_lossy().into_owned();
+            }
         }
     }
 }

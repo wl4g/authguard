@@ -43,7 +43,7 @@ impl AuthnServer {
                 "authn.standalone.wallet.enabled=true requires the AuthN `web3` build feature"
             );
         }
-        let server = Arc::new(Self::open().await?);
+        let server = Arc::new(Self::init().await?);
         let app = crate::router::AuthnRoutes::router(&server, metrics.clone()).await?;
         if config.mgmt.enabled && bind == config.mgmt_addr() {
             anyhow::bail!("AuthN API and mgmt must use different listener addresses");
@@ -113,7 +113,7 @@ impl AuthnServer {
 }
 
 impl AuthnServer {
-    pub(crate) async fn open() -> anyhow::Result<Self> {
+    pub(crate) async fn init() -> anyhow::Result<Self> {
         let config = AppConfig::get();
         let authn = config.get_authn();
         let (identities, credentials) = Self::open_repositories(config.get_storage()).await?;
@@ -123,17 +123,12 @@ impl AuthnServer {
         let required = !authn.provider_configs().is_empty()
             || (authn.standalone.password.enabled
                 && (authn.standalone.password.registration.public.enabled
-                    || authn.standalone.password.registration.invitation.enabled
-                    || authn
-                        .canonical
-                        .account_linking
-                        .allow_link
-                        .values()
-                        .any(|providers| providers.contains("standalone"))))
+                    || authn.standalone.password.registration.invitation.enabled))
             || authn.standalone.password.totp.enabled
-            || authn.standalone.oidc.enabled
+            || authn.standalone.oidc_server.enabled
             || authn.standalone.wallet.enabled
-            || authn.standalone.webauthn.enabled;
+            || authn.standalone.webauthn.enabled
+            || authn.standalone.mobile.enabled;
         let challenges =
             if required { Some(authguard_common::cache::open_cache().await?) } else { None };
         let totp = authn

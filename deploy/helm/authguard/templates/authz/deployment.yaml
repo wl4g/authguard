@@ -23,7 +23,7 @@ spec:
     metadata:
       annotations:
         checksum/config: {{ include "authguard.runtimeConfigChecksum" . }}
-        checksum/entitlements: {{ index .Values.authguard "entitlements-urns-config" | default "" | sha256sum }}
+        checksum/entitlements: {{ printf "%s%s" (index .Values.authguard "entitlements-schema-config" | default "") (index .Values.authguard "entitlements-urns-config" | default "") | sha256sum }}
         checksum/secrets: {{ .Values.secrets | toJson | sha256sum }}
         {{- if eq $provider "vault" }}
         {{- include "authguard.vaultAnnotations" $role | nindent 8 }}

@@ -737,7 +737,6 @@ class OidcTopology:
         registration["public"]["enabled"] = False
         registration["invitation"]["enabled"] = False
         registration["smtp"] = {"enabled": False}
-        config["authn"]["canonical"]["account_linking"]["allow_link"] = {"standalone": ["wallet"]}
 
         config["authn"]["federation"]["oidc"] = {
             "enabled": True,
@@ -777,14 +776,11 @@ class OidcTopology:
             allow_insecure=False,
             tls={"enabled": True, "trust_ca_cert_base64": base64.b64encode(self.ca.read_bytes()).decode()},
         )
-        config["authn"]["canonical"]["account_linking"].update(
-            strategy="explicit", authoritative_providers=["standalone", "oidc", "saml2", "ldap"],
-        )
         config["authn"]["standalone"]["password"]["totp"]["enabled"] = True
         config["authn"]["standalone"]["password"]["totp"][
             "credential_encryption_key_base64"
         ] = self.totp_key
-        config["authn"]["standalone"]["oidc"].update(
+        config["authn"]["standalone"]["oidc_server"].update(
             enabled=True,
             clients={
                 "biz-app": {

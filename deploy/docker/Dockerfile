@@ -3,10 +3,25 @@ ARG DEBIAN_IMAGE=debian:trixie-slim
 
 FROM ${RUST_BUILDER_IMAGE} AS builder
 ARG DEBIAN_MIRROR=http://deb.debian.org
+# Optional Cargo source replacement (for example an internal or regional mirror).
+# Empty keeps the official crates.io registry for general-purpose builds.
+ARG CARGO_MIRROR=""
+# Consume the proxy bypass list forwarded by the build runner so Cargo reaches
+# the configured mirror directly instead of the (often slower) HTTP proxy.
+ARG NO_PROXY=""
+ARG no_proxy=""
+ENV CARGO_HTTP_TIMEOUT=120 \
+    CARGO_NET_RETRY=10 \
+    CARGO_HTTP_MULTIPLEXING=false
 RUN sed -i "s|http://deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
     && apt-get install -y --no-install-recommends build-essential libssl-dev pkg-config \
     && rm -rf /var/lib/apt/lists/*
+RUN if [ -n "${CARGO_MIRROR}" ]; then \
+      cargo_home="${CARGO_HOME:-/usr/local/cargo}"; \
+      mkdir -p "${cargo_home}" \
+      && printf '[source.crates-io]\nreplace-with = "mirror"\n[source.mirror]\nregistry = "%s"\n' "${CARGO_MIRROR}" > "${cargo_home}/config.toml"; \
+    fi
 WORKDIR /workspace
 COPY rust-toolchain.toml ./
 RUN cargo --version

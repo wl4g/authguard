@@ -257,6 +257,29 @@ def healthz():
     )
 
 
+SMS_CODES: dict[str, str] = {}
+
+
+@app.post("/sms/send")
+def sms_send():
+    """Bounded Authguard SMS webhook fixture used only for mobile OTP linking."""
+    payload = request.get_json(silent=True) or {}
+    phone, code = str(payload.get("to", "")), str(payload.get("code", ""))
+    if not phone or not code:
+        return jsonify(error="invalid_sms"), 400
+    SMS_CODES[phone] = code
+    return jsonify(ok=True)
+
+
+@app.get("/sms/code")
+def sms_code():
+    """Test-only retrieval of the last delivered code; consumers never call this."""
+    code = SMS_CODES.pop(request.args.get("phone", ""), None)
+    if code is None:
+        return jsonify(error="missing_sms"), 404
+    return jsonify(code=code)
+
+
 @app.post("/fault/ethereum/<chain_id>/timeout")
 def ethereum_rpc_timeout(chain_id: str):
     """RPC fault injection only; successful wallet cases use the real local Anvil."""

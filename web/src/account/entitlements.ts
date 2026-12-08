@@ -1,6 +1,7 @@
 import { employee } from '../core/api'
 
-export type EntitlementUrn = { urn: string; name: string; parent_urn: string | null; requestable: boolean; enabled: boolean }
+export type EntitlementDefinition = { urn: string; scopes: string[]; conditions?: Record<string, unknown> }
+export type EntitlementCatalog = { service: string; entitlements: EntitlementDefinition[] }
 export type EntitlementRequest = { id: string; principal_id: string; principal_name?: string; resource_urn: string; reason: string; status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'; reviewer_id: string | null; review_note: string; created_at: number; decided_at: number | null }
 export type EntitlementGrant = { id: string; principal_id: string; resource_urn: string; granted_by: string; created_at: number }
 export type RequestPage = { items: EntitlementRequest[]; next_cursor: string | null }

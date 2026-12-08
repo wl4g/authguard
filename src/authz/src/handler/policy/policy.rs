@@ -119,7 +119,7 @@ impl PolicyHandler {
     /// # Errors
     ///
     /// Returns a storage or policy-validation error.
-    pub async fn open(
+    pub async fn init(
         repository: Arc<dyn PolicyRepository>,
         principals: Arc<dyn PrincipalRepository>,
         metrics: AuthzMetrics,

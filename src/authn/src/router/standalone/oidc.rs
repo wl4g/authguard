@@ -10,14 +10,20 @@ use std::sync::Arc;
 pub(crate) struct OidcStandaloneRouter;
 
 impl OidcStandaloneRouter {
-
     pub(crate) fn router(handler: Arc<OidcStandaloneHandler>) -> Router {
-        let cors = OidcStandaloneHandler::cors_layer(&handler.oidc.config.standalone.oidc);
+        let cors = OidcStandaloneHandler::cors_layer(&handler.oidc.config.standalone.oidc_server);
         Router::new()
             .route("/.well-known/openid-configuration", get(OidcStandaloneHandler::discovery))
             .route("/auth/oidc/{operation}", any(OidcStandaloneHandler::unsupported))
-            .route("/auth/oidc/token", post(OidcStandaloneHandler::token).layer(axum::extract::DefaultBodyLimit::max(16_384)))
-            .route("/auth/oidc/userinfo", get(OidcStandaloneHandler::userinfo).post(OidcStandaloneHandler::userinfo))
+            .route(
+                "/auth/oidc/token",
+                post(OidcStandaloneHandler::token)
+                    .layer(axum::extract::DefaultBodyLimit::max(16_384)),
+            )
+            .route(
+                "/auth/oidc/userinfo",
+                get(OidcStandaloneHandler::userinfo).post(OidcStandaloneHandler::userinfo),
+            )
             .layer(cors)
             .merge(
                 Router::new().route("/auth/oidc/authorize", get(OidcStandaloneHandler::authorize)),

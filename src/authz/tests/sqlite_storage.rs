@@ -86,9 +86,10 @@ fn sqlite_schema_contains_the_unified_iam_tables() {
         BTreeSet::from([
             "iam_action".to_string(),
             "iam_credential".to_string(),
+            "iam_entitlement_approver".to_string(),
+            "iam_entitlement_definition".to_string(),
             "iam_entitlement_grant".to_string(),
             "iam_entitlement_request".to_string(),
-            "iam_entitlement_urn".to_string(),
             "iam_principal".to_string(),
             "iam_principal_identity".to_string(),
             "iam_role".to_string(),

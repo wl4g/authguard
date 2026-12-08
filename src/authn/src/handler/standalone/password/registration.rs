@@ -183,11 +183,9 @@ impl PasswordStandaloneHandler {
     ) -> Result<Response, ApiError> {
         let principal_id =
             state.oidc.authenticate_request_principal(&headers).map_err(ApiError::token)?;
-        state
-            .principals
-            .ensure_link_allowed(&principal_id, "standalone")
-            .await
-            .map_err(ApiError::authentication)?;
+        if !state.config.password.registration.public.enabled {
+            return Err(ApiError::not_found("password linking is disabled"));
+        }
         let email =
             ActivationGrant::normalize_email(&input.email).map_err(ApiError::bad_request)?;
         state
@@ -435,13 +433,6 @@ impl PasswordStandaloneHandler {
         state.ensure_activation_mode(&grant)?;
         let (totp, verified_totp_id) =
             state.verify_activation_totp(&grant, pending.totp, &input.totp).await?;
-        if grant.source == ActivationSource::Link {
-            state
-                .principals
-                .ensure_link_allowed(&grant.principal_id, "standalone")
-                .await
-                .map_err(ApiError::authentication)?;
-        }
         store
             .consume(&pending.grant_digest)
             .await
@@ -457,8 +448,7 @@ impl PasswordStandaloneHandler {
                 ("email_verified".into(), serde_json::json!(true)),
                 ("display_name".into(), serde_json::json!(pending.display_name)),
             ]),
-        }
-        .with_binding_profile();
+        };
         state
             .credentials
             .activate_account(&AccountActivation {

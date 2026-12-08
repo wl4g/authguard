@@ -4,8 +4,8 @@
 {{- $runtime := include "authguard.runtimeConfig" . | fromYaml -}}
 {{- $token := $runtime.authn.canonical.token -}}
 {{- $audiences := list $token.audience -}}
-{{- if $runtime.authn.standalone.oidc.enabled -}}
-{{- range $client := $runtime.authn.standalone.oidc.clients -}}
+{{- if $runtime.authn.standalone.oidc_server.enabled -}}
+{{- range $client := $runtime.authn.standalone.oidc_server.clients -}}
 {{- if $client.audience -}}{{- $audiences = append $audiences $client.audience -}}{{- end -}}
 {{- end -}}
 {{- end -}}

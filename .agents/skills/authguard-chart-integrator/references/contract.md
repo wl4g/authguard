@@ -180,7 +180,7 @@ React applications also complete the default [federation integration](federation
 
 ## 6. Unified OIDC user/workload authentication
 
-Enable `authn.standalone.oidc` in the Authguard runtime configuration only after registering its clients.
+Enable `authn.standalone.oidc_server` in the Authguard runtime configuration only after registering its clients.
 Set `authn.canonical.token.issuer` to the actual public HTTPS Gateway origin. Register the UI application
 with `grant_types: [authorization_code]`, `token_endpoint_auth_method: none`, exact HTTPS
 `redirect_uris`, and scopes `openid`, `profile`, `api`. The shipped first-party UI can use
@@ -233,8 +233,8 @@ codes, SDK TLS/cache/rotation, disabled Principals and absence of browser cookie
 responses through the unified E2E runner (scenario 04); retain the deployed workload/notification (24) and user row-policy (31) cases as well.
 
 Capability discovery uses metadata v2: `bizApp`, `federation.{ldap,oauth2,oidc,saml2}.{enabled,providers}`,
-and the leaf `enabled` flags in `standalone.{password,webauthn,wallet,oidc}`. UI integrations must
-honor both protocol and provider flags. Native RP settings live in `standalone.oidc`; no flat
+and the leaf `enabled` flags in `standalone.{password,webauthn,wallet,oidc_server,mobile}`. UI integrations must
+honor both protocol and provider flags. Native RP settings live in `standalone.oidc_server`; no flat
 `methods` or provider aliases exist. Service CLI accepts only `--config` / `-c` for configuration;
 AuthN's socket comes from `server.authn.api_http_bind`.
 
@@ -297,6 +297,6 @@ unified runner (scenario 25), plus the real activation UI in scenario 40.
 
 ## 9. Enterprise resource entitlements
 
-HR/ServiceNow owns corporate directory/group provisioning; AuthGuard maps stable identities and consumes trusted group functional grants. Fine data access belongs to the business platform. When enabled, configure `authz.entitlements` with canonical USER `approvers`, `urns_config_file`, verified AuthN-session TLS trust and timeout. Supply the catalog JSON using `--set-file authguard-middleware.authguard.entitlements-urns-config=<catalog.json>`; references relative to the YAML resolve beside it. Startup validates and upserts URN prefix nodes. Disable retired nodes explicitly, including their descendants; omission does not delete them.
+HR/ServiceNow owns corporate directory/group provisioning; AuthGuard maps stable identities and consumes trusted group functional grants. Fine data access belongs to the business platform. When enabled, configure `authz.entitlements` with canonical USER `bootstrap_approvers` (deployment root approvers), `schema_file`, `definitions_file`, verified AuthN-session TLS trust and timeout. Additional approvers are managed at runtime via `/api/v1/entitlements/approvers`. L0 is a standard JSON Schema maintained by platform architects; L1 is the business definitions file. Supply them using `--set-file authguard-middleware.authguard.entitlements-schema-config=<schema.json>` and `--set-file authguard-middleware.authguard.entitlements-urns-config=<definitions.json>`; references relative to the YAML resolve beside it. Startup compiles L0, validates L1 and upserts only accepted definitions; a schema violation rejects registration with the failing instance path.
 
 Mount `authguard/ProfileMenuItem` in the business header and navigate to a host-owned slot loading `authguard/Profile`. Cookie sessions work at the first-party Gateway origin; other hosts may pass their current canonical USER token in `authguard_access_token` in memory. Never supply a management key to employee requests. The profile includes request history, withdrawal, one-step approvals and administrator grant/revocation; self-approval and direct self-grants are denied. Approval only intersects current functional RoleBinding data scope, preserves denies and never grants an Action. Re-login refreshes LDAP groups; current grants apply on the next protected check, subject to already-issued scope TTLs. Preserve existing `scope_delivery` settings and verify scenario 33 plus real production remotes in 42 through the unified runner.

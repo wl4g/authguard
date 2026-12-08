@@ -3,7 +3,8 @@
 use async_trait::async_trait;
 
 use crate::model::{
-    EntitlementGrant, EntitlementRequest, EntitlementRequestStatus, EntitlementUrn,
+    EntitlementApprover, EntitlementDefinition, EntitlementGrant, EntitlementRequest,
+    EntitlementRequestStatus,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -20,8 +21,11 @@ pub(super) fn operation_error(error: sqlx::Error) -> anyhow::Error {
 
 #[async_trait]
 pub trait EntitlementRepository: Send + Sync {
-    async fn catalog(&self) -> anyhow::Result<Vec<EntitlementUrn>>;
-    async fn upsert_catalog(&self, urns: &[EntitlementUrn]) -> anyhow::Result<()>;
+    async fn upsert_definitions(
+        &self,
+        service: &str,
+        definitions: &[EntitlementDefinition],
+    ) -> anyhow::Result<()>;
     async fn request(&self, id: &str) -> anyhow::Result<Option<EntitlementRequest>>;
     async fn requests(
         &self,
@@ -43,6 +47,10 @@ pub trait EntitlementRepository: Send + Sync {
     async fn grants(&self, principal_id: Option<&str>) -> anyhow::Result<Vec<EntitlementGrant>>;
     async fn grant(&self, grant: &EntitlementGrant) -> anyhow::Result<bool>;
     async fn revoke(&self, id: &str, actor_id: &str, now: i64) -> anyhow::Result<bool>;
+    async fn approvers(&self) -> anyhow::Result<Vec<EntitlementApprover>>;
+    async fn is_approver(&self, principal_id: &str) -> anyhow::Result<bool>;
+    async fn add_approver(&self, approver: &EntitlementApprover) -> anyhow::Result<bool>;
+    async fn remove_approver(&self, principal_id: &str) -> anyhow::Result<bool>;
 }
 
 #[derive(sqlx::FromRow)]
@@ -96,6 +104,23 @@ impl From<StoredGrant> for EntitlementGrant {
             created_at: value.created_at,
             revoked_by: value.revoked_by.map(|id| id.to_string()),
             revoked_at: value.revoked_at,
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+pub(super) struct StoredApprover {
+    principal_id: uuid::Uuid,
+    granted_by: uuid::Uuid,
+    created_at: i64,
+}
+
+impl From<StoredApprover> for EntitlementApprover {
+    fn from(value: StoredApprover) -> Self {
+        Self {
+            principal_id: value.principal_id.to_string(),
+            granted_by: value.granted_by.to_string(),
+            created_at: value.created_at,
         }
     }
 }

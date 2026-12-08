@@ -1,10 +1,13 @@
 //! Self-service resource access uses verified employee identity, never the management key.
 #![allow(clippy::unused_async, clippy::unused_async_trait_impl)] // Axum handlers return futures.
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use authguard_common::{
     config::AppConfigProperties,
-    model::{AuthenticatedPrincipalContext, EntitlementGrant, EntitlementRequest},
+    model::{
+        AuthenticatedPrincipalContext, EntitlementConditionType, EntitlementDefinition,
+        EntitlementGrant, EntitlementRequest,
+    },
     utils::{parse_id, tls::client_trust},
 };
 use axum::{
@@ -93,6 +96,28 @@ struct RequestSummary {
     principal_name: String,
 }
 
+#[derive(Serialize)]
+struct CatalogResponse {
+    service: String,
+    entitlements: Vec<EntitlementDefinition>,
+    condition_types: BTreeMap<String, EntitlementConditionType>,
+}
+
+#[derive(Serialize)]
+struct ApproverSummary {
+    principal_id: String,
+    display_name: String,
+    bootstrap: bool,
+    granted_by: String,
+    created_at: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApproverRequest {
+    principal_id: String,
+}
+
 pub struct EntitlementRoutes;
 impl EntitlementRoutes {
     /// Composes the employee APIs against `AuthN`'s existing session endpoint.
@@ -125,6 +150,11 @@ impl EntitlementRoutes {
             .route("/api/v1/entitlements/grants", get(Self::grants).post(Self::grant))
             .route("/api/v1/entitlements/grants/{id}", axum::routing::delete(Self::revoke))
             .route("/api/v1/entitlements/managed-grants", get(Self::managed_grants))
+            .route("/api/v1/entitlements/approvers", get(Self::approvers).post(Self::add_approver))
+            .route(
+                "/api/v1/entitlements/approvers/{principal_id}",
+                axum::routing::delete(Self::remove_approver),
+            )
             .with_state(service)
             .route_layer(middleware::from_fn_with_state(verifier, IdentityVerifier::authenticate)))
     }
@@ -135,14 +165,12 @@ impl EntitlementRoutes {
         )
     }
 
-    async fn catalog(
-        State(service): State<Arc<Entitlements>>,
-    ) -> Json<authguard_common::model::EntitlementCatalog> {
-        let mut catalog = (*service.catalog).clone();
-        for node in &mut catalog.urns {
-            node.enabled = service.catalog.enabled(&node.urn);
-        }
-        Json(catalog)
+    async fn catalog(State(service): State<Arc<Entitlements>>) -> Json<CatalogResponse> {
+        Json(CatalogResponse {
+            service: service.definitions.service.clone(),
+            entitlements: service.definitions.entitlements.clone(),
+            condition_types: (*service.condition_types).clone(),
+        })
     }
 
     async fn grants(
@@ -158,6 +186,56 @@ impl EntitlementRoutes {
     ) -> Result<Json<Vec<EntitlementGrant>>, EntitlementError> {
         require_approver(&actor)?;
         Ok(Json(service.repository.grants(None).await.map_err(Entitlements::storage)?))
+    }
+
+    async fn approvers(
+        State(service): State<Arc<Entitlements>>,
+        Extension(actor): Extension<Actor>,
+    ) -> Result<Json<Vec<ApproverSummary>>, EntitlementError> {
+        require_approver(&actor)?;
+        let listed = service.approvers().await?;
+        let ids =
+            listed.iter().map(|(approver, _)| approver.principal_id.clone()).collect::<Vec<_>>();
+        let principals =
+            service.principals.find_by_ids(&ids).await.map_err(Entitlements::storage)?;
+        Ok(Json(
+            listed
+                .into_iter()
+                .map(|(approver, bootstrap)| ApproverSummary {
+                    display_name: principals
+                        .iter()
+                        .find(|principal| principal.id == approver.principal_id)
+                        .map(|principal| principal.display_name.clone())
+                        .unwrap_or_default(),
+                    principal_id: approver.principal_id,
+                    bootstrap,
+                    granted_by: approver.granted_by,
+                    created_at: approver.created_at,
+                })
+                .collect(),
+        ))
+    }
+
+    async fn add_approver(
+        State(service): State<Arc<Entitlements>>,
+        Extension(actor): Extension<Actor>,
+        Json(body): Json<ApproverRequest>,
+    ) -> Result<impl IntoResponse, EntitlementError> {
+        require_approver(&actor)?;
+        valid_id(&body.principal_id)?;
+        let approver = service.add_approver(&actor.id, &body.principal_id).await?;
+        Ok((StatusCode::CREATED, Json(approver)))
+    }
+
+    async fn remove_approver(
+        State(service): State<Arc<Entitlements>>,
+        Extension(actor): Extension<Actor>,
+        Path(principal_id): Path<String>,
+    ) -> Result<StatusCode, EntitlementError> {
+        require_approver(&actor)?;
+        valid_id(&principal_id)?;
+        service.remove_approver(&actor.id, &principal_id).await?;
+        Ok(StatusCode::NO_CONTENT)
     }
 
     async fn requests(
@@ -330,8 +408,12 @@ impl IdentityVerifier {
             Ok(principal) => principal,
             Err(error) => return error.into_response(),
         };
+        let approver = match verifier.service.is_approver(&principal.id).await {
+            Ok(approver) => approver,
+            Err(error) => return error.into_response(),
+        };
         request.extensions_mut().insert(Actor {
-            approver: verifier.service.approver(&principal.id),
+            approver,
             id: principal.id,
             name: principal.display_name,
         });

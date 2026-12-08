@@ -63,7 +63,7 @@
       printf '%s' "$TLS_CA" > /tmp/authguard-ca.crt
       ca=$(printf '%s' "$TLS_CA" | base64 | tr -d '\n')
       printf 'AG_RUNTIME_TLS_CA_BASE64=%s\n' "$ca" >> "$target"
-      for domain in {{ if eq .role "authn" }}REGISTRATION_SMTP LDAP OIDC SAML2 OAUTH2_GITHUB OAUTH2_GOOGLE OAUTH2_WECHAT OAUTH2_WECOM OAUTH2_QQ OAUTH2_ENTRAID{{ else }}LDAP SCIM KEYCLOAK CUSTOM ENTITLEMENTS{{ end }}; do
+      for domain in {{ if eq .role "authn" }}REGISTRATION_SMTP MOBILE_SMS LDAP OIDC SAML2 OAUTH2_GITHUB OAUTH2_GOOGLE OAUTH2_WECHAT OAUTH2_WECOM OAUTH2_QQ OAUTH2_ENTRAID{{ else }}LDAP SCIM KEYCLOAK CUSTOM ENTITLEMENTS{{ end }}; do
         key=AG_{{ upper .role }}_${domain}_TLS_CA
         grep -q "^${key}=" "$target" || printf '%s=%s\n' "$key" "$ca" >> "$target"
       done

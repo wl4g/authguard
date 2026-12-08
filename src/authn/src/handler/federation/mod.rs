@@ -72,7 +72,7 @@ pub(super) struct FederationChallenge {
 }
 
 impl ProviderRegistration {
-    pub(super) async fn open(
+    pub(super) async fn init(
         config: &AuthnProperties,
         protocol: ProviderProtocol,
     ) -> anyhow::Result<BTreeMap<String, ProviderRegistration>> {

@@ -401,8 +401,11 @@ authguard:
         interval: 30s
         labels: {}
 
-  # Set with --set-file authguard.entitlements-urns-config=<catalog.json>.
-  # Mounted beside authguard.yaml; the AuthZ service upserts definitions at startup.
+  # L0 standard JSON Schema. Set with --set-file authguard.entitlements-schema-config=<schema.json>.
+  # Every L1 definition is validated against it before registration.
+  entitlements-schema-config: ""
+  # L1 business definitions. Set with --set-file authguard.entitlements-urns-config=<definitions.json>.
+  # Mounted beside authguard.yaml; AuthZ validates with L0 then upserts at startup.
   entitlements-urns-config: ""
 
   # The complete authguard.yaml main configuration.
@@ -513,12 +516,9 @@ authguard:
     authn:
       canonical:
         account_linking:
-          strategy: explicit
-          auto_binding_attribute: email
-          authoritative_providers: []
-          allow_link:
-            oidc:
-            - github
+          # Explicit linking only; values must be configured federation providers.
+          # Each entry only adds a binding option to the Account and Security page.
+          support_providers: [] # e.g. [ldap, oidc, saml2, "oauth2:github"]
         token:
           issuer: https://auth.example.com
           audience: authguard
@@ -575,8 +575,9 @@ authguard:
             digits: 6
             step_seconds: 30
             skew: 1
-        # The Standalone Authentication method of OIDC configuration.
-        oidc:
+        # The Standalone Authentication method of the native OIDC server.
+        # Authguard is the OIDC provider here; see `federation.oidc` for upstream IdPs.
+        oidc_server:
           enabled: false
           authorization_code_ttl: 60s
           session_ttl: 1h
@@ -985,8 +986,9 @@ authguard:
       # The consumes scope granted URNs resources APIs for biz apps.
       entitlements:
         enabled: false
-        urns_config_file: entitlements-urns.json
-        approvers: [019c3a51-0000-7000-8000-000000000001]
+        schema_file: entitlements-schema.json
+        definitions_file: entitlements-urns.json
+        bootstrap_approvers: [019c3a51-0000-7000-8000-000000000001]
         tls:
           enabled: true
           trust_ca_cert_base64: "${AG_AUTHZ_ENTITLEMENTS_TLS_CA}"

@@ -63,7 +63,7 @@ app.kubernetes.io/component: web
 {{- fail "authguard.authguard-config must contain the full authguard.yaml content" -}}
 {{- end -}}
 {{- $renderedConfig := $runtimeConfig -}}
-{{- $wireVariables := list "client_id" "client_secret" "code" "redirect_uri" "kind" "search" "offset" "limit" -}}
+{{- $wireVariables := list "client_id" "client_secret" "code" "phone" "redirect_uri" "kind" "search" "offset" "limit" -}}
 {{- range $name := $wireVariables -}}
 {{- $renderedConfig = replace (printf "{{%s}}" $name) (printf "__AUTHGUARD_WIRE_%s__" (upper $name)) $renderedConfig -}}
 {{- end -}}

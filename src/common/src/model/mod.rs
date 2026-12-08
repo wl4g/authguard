@@ -17,12 +17,12 @@ pub use crate::utils::{
 };
 pub use credential::{CredentialIdentity, CredentialKind, CredentialModelError, IamCredential};
 pub use entitlement::{
-    EntitlementCatalog, EntitlementGrant, EntitlementRequest, EntitlementRequestStatus,
-    EntitlementUrn,
+    EntitlementApprover, EntitlementConditionType, EntitlementDefinition, EntitlementDefinitions,
+    EntitlementGrant, EntitlementRequest, EntitlementRequestStatus,
 };
 pub use identity::{
-    gateway_token, AuthenticatedPrincipalContext, AuthenticationResult, ExternalIdentity,
-    ExternalIdentityKey, IdentityError, IdentityModelError,
+    gateway_token, AuthenticatedPrincipalContext, AuthenticationResult, BoundIdentity,
+    ExternalIdentity, ExternalIdentityKey, IdentityError, IdentityModelError,
 };
 pub use policy::IamPolicyInfo;
 pub use principal::{IamPrincipalIdentityInfo, IamPrincipalInfo, PrincipalKind, PrincipalStatus};

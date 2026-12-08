@@ -48,7 +48,7 @@ pub trait IAuthorizationCache: Send + Sync {
 /// # Errors
 ///
 /// Returns an error when the provider is unsupported or cannot be initialized.
-pub async fn open() -> anyhow::Result<Arc<dyn IAuthorizationCache>> {
+pub async fn init() -> anyhow::Result<Arc<dyn IAuthorizationCache>> {
     let app_config = AppConfig::get();
     let config = app_config.get_cache();
     match config.provider.to_ascii_lowercase().as_str() {

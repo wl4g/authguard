@@ -1,46 +1,13 @@
 {
-  "version": 1,
-  "urns": [
-    {
-      "urn": "urn:iam:prod:customer-growth:*:*:**",
-      "name": "Customer Growth",
-      "requestable": false,
-      "enabled": true
-    },
-    {
-      "urn": "urn:iam:prod:customer-growth:global:*:**",
-      "name": "Global region",
-      "requestable": false,
-      "enabled": true,
-      "parent_urn": "urn:iam:prod:customer-growth:*:*:**"
-    },
-    {
-      "urn": "urn:iam:prod:customer-growth:global:example-corp:workspace/**",
-      "name": "Workspaces",
-      "requestable": false,
-      "enabled": true,
-      "parent_urn": "urn:iam:prod:customer-growth:global:*:**"
-    },
-    {
-      "urn": "urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/**",
-      "name": "Customer Insights",
-      "requestable": true,
-      "enabled": true,
-      "parent_urn": "urn:iam:prod:customer-growth:global:example-corp:workspace/**"
-    },
-    {
-      "urn": "urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/**",
-      "name": "Retention Analytics",
-      "requestable": true,
-      "enabled": true,
-      "parent_urn": "urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/**"
-    },
+  "service": "customer-growth",
+  "entitlements": [
     {
       "urn": "urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/**",
-      "name": "Growth jobs",
-      "requestable": true,
-      "enabled": true,
-      "parent_urn": "urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/**"
+      "scopes": ["read", "execute"],
+      "conditions": {
+        "ip_range": ["10.0.0.0/8"],
+        "environment": "prod"
+      }
     }
   ]
 }

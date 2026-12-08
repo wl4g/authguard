@@ -39,8 +39,13 @@ fn ldap_only_login_is_discoverable_without_directory_credentials() {
     config.federation.ldap.enabled = true;
     config.federation.ldap.url = "ldaps://private-directory.example".into();
     config.federation.ldap.bind_password = "must-not-leak".into();
+    config.canonical.account_linking.support_providers.insert("ldap".into());
     let value = serde_json::to_value(MetaHandler::build_metadata(&config, None)).unwrap();
     assert_eq!(value["federation"]["ldap"]["enabled"], true);
+    assert_eq!(
+        value["accountLinking"]["providers"][0]["linkEndpoint"],
+        "/auth/federation/ldap/link"
+    );
     assert_eq!(value["standalone"]["password"]["enabled"], false);
     assert_eq!(
         value["federation"]["ldap"]["providers"][0]["loginEndpoint"],
@@ -67,6 +72,7 @@ fn metadata_is_grouped_by_protocol_with_leaf_enable_flags() {
 
         ..Default::default()
     };
+    config.canonical.account_linking.support_providers.insert("oauth2:github".into());
     let value = serde_json::to_value(MetaHandler::build_metadata(&config, None)).unwrap();
     assert_eq!(value["version"], "2");
     assert_eq!(
@@ -81,9 +87,14 @@ fn metadata_is_grouped_by_protocol_with_leaf_enable_flags() {
     assert_eq!(value["standalone"]["password"]["enabled"], false);
     assert_eq!(value["standalone"]["password"]["totp"]["enabled"], true);
     assert_eq!(value["federation"]["ldap"]["providers"][0]["totp"]["enabled"], true);
-    for field in ["password", "webauthn", "wallet", "oidc"] {
+    for field in ["password", "webauthn", "wallet", "oidcServer", "mobile"] {
         assert!(value["standalone"][field]["enabled"].is_boolean());
     }
+    assert_eq!(value["accountLinking"]["providers"][0]["id"], "github");
+    assert_eq!(
+        value["accountLinking"]["providers"][0]["linkEndpoint"],
+        "/auth/federation/oauth2/github/link"
+    );
     for field in ["methods", "oauth2", "oidc", "ldap", "wallet", "application"] {
         assert!(value.get(field).is_none());
     }

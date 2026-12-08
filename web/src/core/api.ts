@@ -16,6 +16,8 @@ export type LoginResponse = {
 
 export type CeremonyResponse = { principal: LoginResponse['principal']; returnUri: string }
 export type BrowserSession = { principal: LoginResponse['principal'] }
+export type BoundIdentity = { provider: string; issuer: string; subject: string }
+export type AccountBindings = { identities: BoundIdentity[]; standaloneAccount: boolean }
 
 export type ApplicationBrand = {
   id: string
@@ -27,6 +29,8 @@ export type ApplicationBrand = {
 export type FederationProviderMetadata = { enabled: boolean; id: string; authorizationEndpoint: string }
 type FederationMetadata<T> = { enabled: boolean; providers: T[] }
 type TotpMetadata = { enabled: boolean }
+export type AccountLinkingProvider = { id: string; protocol: string; linkEndpoint: string }
+export type MobileLinkMetadata = { enabled: boolean; linkChallengeEndpoint: string; linkVerifyEndpoint: string }
 export type RegistrationMetadata = {
   public: { enabled: boolean; siteKey: string; widgetScript: string; action: string }
   invitation: { enabled: boolean }
@@ -49,11 +53,13 @@ export type AuthnMetadata = {
     saml2: FederationMetadata<FederationProviderMetadata>
   }
   standalone: {
-    oidc: OidcMetadata
+    oidcServer: OidcMetadata
     password: { enabled: boolean; loginEndpoint: string; registrationEndpoint: string; registration: RegistrationMetadata; totp: TotpMetadata }
     webauthn: { enabled: boolean; registrationChallengeEndpoint: string; registrationVerifyEndpoint: string; authenticationChallengeEndpoint: string; authenticationVerifyEndpoint: string }
     wallet: { enabled: boolean; chains: string[]; contractVerificationChains: string[]; challengeEndpoint: string; verifyEndpoint: string; linkEndpoint: string }
+    mobile: MobileLinkMetadata
   }
+  accountLinking: { providers: AccountLinkingProvider[] }
 }
 
 const authnBase = (import.meta.env.VITE_AUTHN_BASE_URL || '').replace(/\/$/, '')
@@ -76,6 +82,7 @@ export function authn<T>(path: string, init?: RequestInit) { return json<T>(`${a
 export function authnUrl(path: string) { return `${authnBase}${path}` }
 export function metadata() { return authn<AuthnMetadata>('/.well-known/authn.json') }
 export function browserSession(token?: string) { return authn<BrowserSession>('/auth/session', token ? { headers: { authorization: `Bearer ${token}` } } : undefined) }
+export function accountBindings(token?: string) { return authn<AccountBindings>('/auth/account/bindings', token ? { headers: { authorization: `Bearer ${token}` } } : undefined) }
 export function logout() { return authn<void>('/auth/logout', { method: 'POST' }) }
 
 export function control<T>(path: string, token: string, init?: RequestInit) {

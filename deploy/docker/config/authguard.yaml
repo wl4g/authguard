@@ -96,12 +96,9 @@ applications:
 authn:
   canonical:
     account_linking:
-      strategy: explicit
-      auto_binding_attribute: email
-      authoritative_providers: []
-      allow_link:
-        oidc:
-        - github
+      # Explicit linking only; values must be configured federation providers.
+      # Each entry only adds a binding option to the Account and Security page.
+      support_providers: [] # e.g. [ldap, oidc, saml2, "oauth2:github"]
     token:
       issuer: https://localhost:8080
       audience: authguard
@@ -154,7 +151,8 @@ authn:
         digits: 6
         step_seconds: 30
         skew: 1
-    oidc:
+    # The native OIDC server (Authguard as provider); upstream IdPs live under federation.oidc.
+    oidc_server:
       enabled: false
       authorization_code_ttl: 60s
       session_ttl: 1h
@@ -530,8 +528,9 @@ authz:
     groups_claim: authguard_group_ids
   entitlements:
     enabled: false
-    urns_config_file: entitlements-urns.json
-    approvers: [019c3a51-0000-7000-8000-000000000001]
+    schema_file: entitlements-schema.json
+    definitions_file: entitlements-urns.json
+    bootstrap_approvers: [019c3a51-0000-7000-8000-000000000001]
     tls:
       enabled: true
       trust_ca_cert_base64: "${AG_AUTHZ_ENTITLEMENTS_TLS_CA}"

@@ -253,6 +253,16 @@ impl PrincipalHandler {
             authguard.principal_id = %principal.id,
             "external principal materialization completed"
         );
+        tracing::info!(
+            event = "authguard.audit.account_link",
+            actor = "admin",
+            provider = %request.reference.provider_id,
+            issuer = %request.reference.issuer,
+            subject = %request.reference.external_id,
+            principal_id = %principal.id,
+            outcome = "prebound",
+            "administrator account binding audited"
+        );
         Ok(principal)
     }
 
@@ -395,19 +405,12 @@ impl PrincipalHandler {
         if let Some(email) = &external.email {
             external.attributes.insert("email".into(), serde_json::Value::String(email.clone()));
         }
-        let profile = authguard_common::model::ExternalIdentity {
-            provider: external.reference.provider_id.clone(),
-            issuer: external.reference.issuer.clone(),
-            subject: external.reference.external_id.clone(),
-            claims: external.attributes,
-        }
-        .with_binding_profile();
         let identity = crate::model::IamPrincipalIdentityInfo {
             principal_id: principal_id.to_string(),
             provider: external.reference.provider_id,
             issuer: external.reference.issuer,
             subject: external.reference.external_id,
-            claims: serde_json::Value::Object(profile.claims.into_iter().collect()),
+            claims: serde_json::Value::Object(external.attributes.into_iter().collect()),
         };
         let projected = self
             .repository

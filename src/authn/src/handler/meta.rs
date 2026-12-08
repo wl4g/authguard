@@ -1,8 +1,12 @@
 //! Public, secret-free authentication capability discovery.
 
+use std::sync::Arc;
+
 use authguard_common::config::{
     AppConfig, ApplicationThemeProperties, AuthnProperties, ProviderProperties,
 };
+use authguard_common::model::BoundIdentity;
+use authguard_common::storage::IdentityBindingRepository;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -13,6 +17,19 @@ use crate::handler::standalone::oidc::OidcIssuer;
 use crate::handler::ApiError;
 use crate::router::appresolver::ApplicationResolver;
 
+#[derive(Clone)]
+pub(crate) struct MetaState {
+    pub(crate) oidc: Arc<OidcIssuer>,
+    pub(crate) identities: Arc<dyn IdentityBindingRepository>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AccountBindings {
+    identities: Vec<BoundIdentity>,
+    standalone_account: bool,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AuthnMetadata {
@@ -20,6 +37,7 @@ pub(crate) struct AuthnMetadata {
     biz_app: Option<BizAppMetadata>,
     federation: FederationAuthnMetadata,
     standalone: StandaloneAuthnMetadata,
+    account_linking: AccountLinkingMetadata,
 }
 
 #[derive(Debug, Serialize)]
@@ -53,11 +71,35 @@ impl<T> FederationProtocolMetadata<T> {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct StandaloneAuthnMetadata {
     password: PasswordMetadata,
     webauthn: WebauthnMetadata,
     wallet: WalletMetadata,
-    oidc: OidcMetadata,
+    oidc_server: OidcMetadata,
+    mobile: MobileLinkMetadata,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountLinkingMetadata {
+    providers: Vec<AccountLinkingProviderMetadata>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountLinkingProviderMetadata {
+    id: String,
+    protocol: String,
+    link_endpoint: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MobileLinkMetadata {
+    enabled: bool,
+    link_challenge_endpoint: &'static str,
+    link_verify_endpoint: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -171,8 +213,8 @@ impl MetaHandler {
                 }
             });
         let mut metadata = Self::build_metadata(config, application);
-        if metadata.standalone.oidc.enabled {
-            let server = &metadata.standalone.oidc;
+        if metadata.standalone.oidc_server.enabled {
+            let server = &metadata.standalone.oidc_server;
             let issuer = reqwest::Url::parse(&server.issuer).ok();
             let origin = headers
                 .get(header::HOST)
@@ -186,18 +228,37 @@ impl MetaHandler {
                 .zip(issuer.as_ref())
                 .is_none_or(|(origin, issuer)| origin.origin() != issuer.origin())
             {
-                metadata.standalone.oidc = OidcMetadata::default();
+                metadata.standalone.oidc_server = OidcMetadata::default();
             }
         }
         Ok(Json(metadata))
     }
 
     pub(crate) async fn session(
-        State(oidc): State<std::sync::Arc<OidcIssuer>>,
+        State(state): State<MetaState>,
         headers: HeaderMap,
     ) -> Result<impl IntoResponse, ApiError> {
-        let principal = oidc.authenticate_user(&headers).map_err(ApiError::token)?;
+        let principal = state.oidc.authenticate_user(&headers).map_err(ApiError::token)?;
         let mut response = Json(SessionMetadata { principal }).into_response();
+        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        Ok(response)
+    }
+
+    /// Lists the identities explicitly bound to the current Principal so the
+    /// Account and Security page can prompt for optional profile completion.
+    pub(crate) async fn bindings(
+        State(state): State<MetaState>,
+        headers: HeaderMap,
+    ) -> Result<impl IntoResponse, ApiError> {
+        let principal = state.oidc.authenticate_user(&headers).map_err(ApiError::token)?;
+        let identities = state
+            .identities
+            .list_identities(&principal.principal_id)
+            .await
+            .map_err(|_| ApiError::unavailable("identity bindings are unavailable"))?;
+        let standalone_account =
+            identities.iter().any(|identity| identity.provider == "standalone");
+        let mut response = Json(AccountBindings { identities, standalone_account }).into_response();
         response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         Ok(response)
     }
@@ -224,9 +285,9 @@ impl MetaHandler {
         config: &AuthnProperties,
         application: Option<&BizAppMetadata>,
     ) -> Option<OidcMetadata> {
-        if config.standalone.oidc.enabled {
+        if config.standalone.oidc_server.enabled {
             application.as_ref().and_then(|application| {
-                let client = config.standalone.oidc.clients.get(&application.id)?;
+                let client = config.standalone.oidc_server.clients.get(&application.id)?;
                 if !client.browser_session
                     || client.auth_method != authguard_common::config::OidcClientAuthMethod::None
                 {
@@ -281,6 +342,7 @@ impl MetaHandler {
         application: Option<BizAppMetadata>,
     ) -> AuthnMetadata {
         let server = Self::server_metadata(config, application.as_ref());
+        let account_linking = Self::account_linking_metadata(config);
         let mut oauth2 = Vec::new();
         let mut oidc = Vec::new();
         let mut saml = Vec::new();
@@ -318,65 +380,84 @@ impl MetaHandler {
                 oidc: FederationProtocolMetadata::new(oidc),
                 saml2: FederationProtocolMetadata::new(saml),
             },
-            standalone: StandaloneAuthnMetadata {
-                oidc: server.unwrap_or_default(),
-                password: PasswordMetadata {
-                    enabled: config.standalone.password.enabled,
-                    login_endpoint: "/auth/password/verify",
-                    registration_endpoint: "/auth/password/register",
-                    registration: RegistrationMetadata {
-                        public: PublicRegistrationMetadata {
-                            enabled: config.standalone.password.enabled
-                                && config.standalone.password.registration.public.enabled,
-                            site_key: config
-                                .standalone
-                                .password
-                                .registration
-                                .public
-                                .turnstile
-                                .site_key
-                                .clone(),
-                            widget_script: format!(
-                                "{}/turnstile/v0/api.js?render=explicit",
-                                config.standalone.password.registration.public.turnstile.origin()
-                            ),
-                            action: config
-                                .standalone
-                                .password
-                                .registration
-                                .public
-                                .turnstile
-                                .action
-                                .clone(),
-                        },
-                        invitation: FeatureMetadata {
-                            enabled: config.standalone.password.enabled
-                                && config.standalone.password.registration.invitation.enabled,
-                        },
-                        challenge_ttl_seconds: config
-                            .standalone
-                            .password
-                            .registration
-                            .challenge_ttl
-                            .as_secs(),
-                        activation_info_endpoint: "/auth/password/activation/info",
-                        activation_challenge_endpoint: "/auth/password/activation/challenge",
-                        activation_verify_endpoint: "/auth/password/activation/verify",
-                        link_endpoint: "/auth/password/link",
-                    },
-                    totp: FeatureMetadata { enabled: config.standalone.password.totp.enabled },
-                },
-                webauthn: WebauthnMetadata {
-                    enabled: config.standalone.password.enabled
-                        && config.standalone.webauthn.enabled,
-                    registration_challenge_endpoint: "/auth/webauthn/register/challenge",
-                    registration_verify_endpoint: "/auth/webauthn/register/verify",
-                    authentication_challenge_endpoint: "/auth/webauthn/authenticate/challenge",
-                    authentication_verify_endpoint: "/auth/webauthn/authenticate/verify",
-                },
-                wallet: Self::wallet_metadata(&config.standalone.wallet),
-            },
+            standalone: Self::standalone_metadata(config, server),
+            account_linking,
         }
+    }
+
+    fn standalone_metadata(
+        config: &AuthnProperties,
+        server: Option<OidcMetadata>,
+    ) -> StandaloneAuthnMetadata {
+        let registration = &config.standalone.password.registration;
+        StandaloneAuthnMetadata {
+            oidc_server: server.unwrap_or_default(),
+            mobile: MobileLinkMetadata {
+                enabled: config.standalone.mobile.enabled,
+                link_challenge_endpoint: "/auth/mobile/link/challenge",
+                link_verify_endpoint: "/auth/mobile/link/verify",
+            },
+            password: PasswordMetadata {
+                enabled: config.standalone.password.enabled,
+                login_endpoint: "/auth/password/verify",
+                registration_endpoint: "/auth/password/register",
+                registration: RegistrationMetadata {
+                    public: PublicRegistrationMetadata {
+                        enabled: config.standalone.password.enabled && registration.public.enabled,
+                        site_key: registration.public.turnstile.site_key.clone(),
+                        widget_script: format!(
+                            "{}/turnstile/v0/api.js?render=explicit",
+                            registration.public.turnstile.origin()
+                        ),
+                        action: registration.public.turnstile.action.clone(),
+                    },
+                    invitation: FeatureMetadata {
+                        enabled: config.standalone.password.enabled
+                            && registration.invitation.enabled,
+                    },
+                    challenge_ttl_seconds: registration.challenge_ttl.as_secs(),
+                    activation_info_endpoint: "/auth/password/activation/info",
+                    activation_challenge_endpoint: "/auth/password/activation/challenge",
+                    activation_verify_endpoint: "/auth/password/activation/verify",
+                    link_endpoint: "/auth/password/link",
+                },
+                totp: FeatureMetadata { enabled: config.standalone.password.totp.enabled },
+            },
+            webauthn: WebauthnMetadata {
+                enabled: config.standalone.password.enabled && config.standalone.webauthn.enabled,
+                registration_challenge_endpoint: "/auth/webauthn/register/challenge",
+                registration_verify_endpoint: "/auth/webauthn/register/verify",
+                authentication_challenge_endpoint: "/auth/webauthn/authenticate/challenge",
+                authentication_verify_endpoint: "/auth/webauthn/authenticate/verify",
+            },
+            wallet: Self::wallet_metadata(&config.standalone.wallet),
+        }
+    }
+
+    fn account_linking_metadata(config: &AuthnProperties) -> AccountLinkingMetadata {
+        let providers = config
+            .canonical
+            .account_linking
+            .support_providers
+            .iter()
+            .map(|provider| match provider.strip_prefix("oauth2:") {
+                Some(id) => AccountLinkingProviderMetadata {
+                    id: id.to_string(),
+                    protocol: "oauth2".into(),
+                    link_endpoint: format!("/auth/federation/oauth2/{id}/link"),
+                },
+                None => AccountLinkingProviderMetadata {
+                    id: provider.clone(),
+                    protocol: provider.clone(),
+                    link_endpoint: if provider == "ldap" {
+                        "/auth/federation/ldap/link".into()
+                    } else {
+                        format!("/auth/federation/{provider}/{provider}/link")
+                    },
+                },
+            })
+            .collect();
+        AccountLinkingMetadata { providers }
     }
 }
 

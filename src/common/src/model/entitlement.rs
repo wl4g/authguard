@@ -1,4 +1,4 @@
-//! Business-owned URN catalog and small, auditable entitlement decisions.
+//! Business-owned entitlement definitions and small, auditable decisions.
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -6,89 +6,115 @@ use std::{
     str::FromStr as _,
 };
 
-use super::UrnPattern;
+use super::{PathPattern, ResourceUrn, SegmentPattern, UrnPattern};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
-#[serde(deny_unknown_fields)]
-pub struct EntitlementUrn {
-    pub urn: String,
-    pub name: String,
-    #[serde(default)]
-    pub parent_urn: Option<String>,
-    pub requestable: bool,
-    pub enabled: bool,
-}
-
+/// L1 registration: one service's complete entitlement definitions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EntitlementCatalog {
-    pub version: u32,
-    pub urns: Vec<EntitlementUrn>,
+pub struct EntitlementDefinitions {
+    pub service: String,
+    pub entitlements: Vec<EntitlementDefinition>,
 }
 
-impl EntitlementCatalog {
-    /// Validates a complete catalog before any definitions are persisted.
+/// One configurable URN expression with its scopes and runtime conditions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EntitlementDefinition {
+    pub urn: String,
+    pub scopes: Vec<String>,
+    #[serde(default)]
+    pub conditions: BTreeMap<String, serde_json::Value>,
+}
+
+/// Fixed runtime mapping inferred from the L0 schema's condition declarations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntitlementConditionType {
+    CidrList,
+    Equality,
+    TimeWindow,
+}
+
+impl EntitlementDefinitions {
+    /// Validates semantic constraints the L0 JSON Schema cannot express.
     ///
     /// # Errors
-    /// Rejects duplicate URNs, invalid prefixes, missing parents and cycles.
+    /// Rejects invalid service names, URNs, scopes or duplicate definitions.
     pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(self.version == 1, "unsupported entitlement catalog version");
         anyhow::ensure!(
-            !self.urns.is_empty() && self.urns.len() <= 4096,
-            "catalog requires 1 to 4096 URN definitions"
+            !self.service.is_empty()
+                && self.service.len() <= 128
+                && self
+                    .service
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')),
+            "entitlement service must be a stable ASCII name"
         );
-        let mut nodes = BTreeMap::new();
-        for node in &self.urns {
+        anyhow::ensure!(
+            !self.entitlements.is_empty() && self.entitlements.len() <= 4096,
+            "definitions require 1 to 4096 entitlements"
+        );
+        let mut urns = BTreeSet::new();
+        for definition in &self.entitlements {
             anyhow::ensure!(
-                node.urn.len() <= 2048
-                    && node.urn.trim() == node.urn
-                    && !node.name.trim().is_empty()
-                    && node.name.len() <= 256,
-                "invalid entitlement URN or display name"
+                definition.urn.len() <= 2048
+                    && definition.urn.trim() == definition.urn
+                    && urns.insert(&definition.urn),
+                "invalid or duplicate entitlement URN"
             );
-            UrnPattern::from_str(&node.urn)?;
-            anyhow::ensure!(nodes.insert(&node.urn, node).is_none(), "duplicate entitlement URN");
-        }
-        for node in &self.urns {
-            let mut visited = BTreeSet::new();
-            let mut current = node;
-            while let Some(parent) = &current.parent_urn {
+            UrnPattern::from_str(&definition.urn)?;
+            anyhow::ensure!(
+                !definition.scopes.is_empty() && definition.scopes.len() <= 16,
+                "each entitlement requires 1 to 16 scopes"
+            );
+            let mut scopes = BTreeSet::new();
+            for scope in &definition.scopes {
                 anyhow::ensure!(
-                    visited.insert(&current.urn),
-                    "entitlement catalog contains a cycle"
+                    !scope.is_empty()
+                        && scope.len() <= 32
+                        && scope.bytes().all(|byte| {
+                            byte.is_ascii_lowercase()
+                                || byte.is_ascii_digit()
+                                || matches!(byte, b'_' | b'-')
+                        })
+                        && scopes.insert(scope),
+                    "invalid or duplicate entitlement scope"
                 );
-                let parent = nodes
-                    .get(parent)
-                    .ok_or_else(|| anyhow::anyhow!("entitlement parent URN is missing"))?;
-                anyhow::ensure!(
-                    current.urn != parent.urn
-                        && UrnPattern::from_str(&parent.urn)?
-                            .contains_pattern(&UrnPattern::from_str(&current.urn)?),
-                    "entitlement child must be within its parent URN prefix"
-                );
-                current = parent;
             }
+            anyhow::ensure!(
+                definition.conditions.len() <= 16,
+                "an entitlement may declare at most 16 conditions"
+            );
         }
         Ok(())
     }
 
     #[must_use]
-    pub fn enabled(&self, urn: &str) -> bool {
-        let Some(mut node) = self.urns.iter().find(|node| node.urn == urn) else {
-            return false;
+    pub fn definition(&self, urn: &str) -> Option<&EntitlementDefinition> {
+        self.entitlements.iter().find(|definition| definition.urn == urn)
+    }
+
+    /// Returns whether any registered definition governs the resource region.
+    ///
+    /// A route resource is a scope root: definitions may narrow data rows
+    /// beneath it, so the check is an intersection with the region rooted at
+    /// `resource` rather than an exact match.
+    #[must_use]
+    pub fn governs(&self, resource: &ResourceUrn) -> bool {
+        let mut path =
+            resource.path.iter().cloned().map(PathPattern::Exact).collect::<Vec<_>>();
+        path.push(PathPattern::GlobStar);
+        let region = UrnPattern {
+            partition: SegmentPattern::Exact(resource.partition.clone()),
+            service: SegmentPattern::Exact(resource.service.clone()),
+            region: SegmentPattern::Exact(resource.region.clone()),
+            tenant: SegmentPattern::Exact(resource.tenant.clone()),
+            path,
         };
-        loop {
-            if !node.enabled {
-                return false;
-            }
-            let Some(parent) = &node.parent_urn else {
-                return true;
-            };
-            let Some(next) = self.urns.iter().find(|item| &item.urn == parent) else {
-                return false;
-            };
-            node = next;
-        }
+        self.entitlements.iter().any(|definition| {
+            UrnPattern::from_str(&definition.urn)
+                .is_ok_and(|pattern| pattern.intersection(&region).is_some())
+        })
     }
 }
 
@@ -149,4 +175,12 @@ pub struct EntitlementGrant {
     pub created_at: i64,
     pub revoked_by: Option<String>,
     pub revoked_at: Option<i64>,
+}
+
+/// A runtime-managed entitlement approver. Bootstrap approvers live in config.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntitlementApprover {
+    pub principal_id: String,
+    pub granted_by: String,
+    pub created_at: i64,
 }

@@ -33,13 +33,13 @@ pub(crate) struct OidcFederationHandler {
 }
 
 impl OidcFederationHandler {
-    pub(crate) async fn open(
+    pub(crate) async fn init(
         metrics: AuthnMetrics,
         server: &AuthnServer,
     ) -> anyhow::Result<Option<Self>> {
         let application = authguard_common::config::AppConfig::get();
         let config = application.get_authn();
-        let providers = ProviderRegistration::open(config, ProviderProtocol::Oidc).await?;
+        let providers = ProviderRegistration::init(config, ProviderProtocol::Oidc).await?;
         if providers.is_empty() {
             return Ok(None);
         }
@@ -81,7 +81,9 @@ impl OidcFederationHandler {
         State(state): State<OidcFederationHandler>,
         headers: HeaderMap,
     ) -> Result<Response, ApiError> {
-        let principal_id = state.oidc.authenticate_token(&headers).map_err(ApiError::token)?;
+        let principal_id =
+            state.oidc.authenticate_request_principal(&headers).map_err(ApiError::token)?;
+        state.principals.ensure_link_allowed(&provider).map_err(ApiError::authentication)?;
         OidcFederationHandler::prepare_authorization(
             &state,
             &provider,

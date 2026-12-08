@@ -124,7 +124,7 @@ class E2ES06CertificateContractsVerifier(BaseVerifier):
         runtime = yaml.safe_load(configmap["data"]["authguard.yaml"])
         assert runtime["applications"] == applications
         assert "applications" not in runtime["authn"]["canonical"]
-        clients = runtime["authn"]["standalone"]["oidc"]["clients"]
+        clients = runtime["authn"]["standalone"]["oidc_server"]["clients"]
         public_keys = {name: client["jwks"] for name, client in clients.items() if client.get("jwks")}
         assert public_keys and all(
             isinstance(key.get("n"), str) and len(key["n"]) >= 342
@@ -139,7 +139,7 @@ class E2ES06CertificateContractsVerifier(BaseVerifier):
         runtime["authn"]["canonical"]["token"].update(issuer="https://canonical.example.com", audience="canonical-api")
         resources = self.resources({"authguard": {"authguard-config": json.dumps(runtime)}})
         configmap = next(item for item in resources if "authguard.yaml" in item.get("data", {}))
-        clients = yaml.safe_load(configmap["data"]["authguard.yaml"])["authn"]["standalone"]["oidc"]["clients"]
+        clients = yaml.safe_load(configmap["data"]["authguard.yaml"])["authn"]["standalone"]["oidc_server"]["clients"]
         assert {name: client["jwks"] for name, client in clients.items() if client.get("jwks")} == public_keys
         provider = next(item for item in resources if item["kind"] == "SecurityPolicy")["spec"]["jwt"]["providers"][0]
         assert provider["issuer"] == "https://canonical.example.com"

@@ -63,7 +63,7 @@ async fn runtime(scope_delivery: ScopeDeliveryProperties) -> TestRuntime {
     repository.replace(&policy_document).await.expect("seed policy");
     let cache: Arc<dyn IAuthorizationCache> = Arc::new(MemoryAuthorizationCache::default());
     let metrics = AuthzMetrics::default();
-    let policy = PolicyHandler::open(repository.clone(), repository.clone(), metrics.clone(), None)
+    let policy = PolicyHandler::init(repository.clone(), repository.clone(), metrics.clone(), None)
         .await
         .expect("policy handler");
     let scim = ScimPrincipalDiscovery::new("corporate-scim", ISSUER).expect("SCIM discovery");

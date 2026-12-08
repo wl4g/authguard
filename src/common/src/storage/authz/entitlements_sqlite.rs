@@ -1,28 +1,33 @@
 //! Sqlite entitlement persistence; decisions and grants commit together.
-use super::entitlements::{operation_error, StoredGrant, StoredRequest};
+use super::entitlements::{operation_error, StoredApprover, StoredGrant, StoredRequest};
 use super::{AuthzSqliteRepository, EntitlementConflict, EntitlementRepository};
 use crate::model::{
-    EntitlementGrant, EntitlementRequest, EntitlementRequestStatus, EntitlementUrn,
+    EntitlementApprover, EntitlementDefinition, EntitlementGrant, EntitlementRequest,
+    EntitlementRequestStatus,
 };
 use crate::utils::parse_id;
 use async_trait::async_trait;
 
 #[async_trait]
 impl EntitlementRepository for AuthzSqliteRepository {
-    async fn catalog(&self) -> anyhow::Result<Vec<EntitlementUrn>> {
-        Ok(sqlx::query_as("SELECT urn, name, parent_urn, requestable, enabled FROM iam_entitlement_urn ORDER BY urn")
-            .fetch_all(&self.pool).await?)
-    }
-
-    async fn upsert_catalog(&self, urns: &[EntitlementUrn]) -> anyhow::Result<()> {
+    async fn upsert_definitions(
+        &self,
+        service: &str,
+        definitions: &[EntitlementDefinition],
+    ) -> anyhow::Result<()> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        for node in urns {
-            sqlx::query("INSERT INTO iam_entitlement_urn (urn, name, parent_urn, requestable, enabled) VALUES (?1,
-             ?2, ?3, ?4, ?5) ON CONFLICT (urn) DO UPDATE SET name=excluded.name,
-             parent_urn=excluded.parent_urn, requestable=excluded.requestable,
-             enabled=excluded.enabled")
-                .bind(&node.urn).bind(&node.name).bind(&node.parent_urn)
-                .bind(node.requestable).bind(node.enabled).execute(&mut *tx).await?;
+        for definition in definitions {
+            sqlx::query(
+                "INSERT INTO iam_entitlement_definition (urn, service, scopes, conditions) \
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT (urn) DO UPDATE SET \
+                 service=excluded.service, scopes=excluded.scopes, conditions=excluded.conditions",
+            )
+            .bind(&definition.urn)
+            .bind(service)
+            .bind(serde_json::to_string(&definition.scopes)?)
+            .bind(serde_json::to_string(&definition.conditions)?)
+            .execute(&mut *tx)
+            .await?;
         }
         tx.commit().await?;
         Ok(())
@@ -52,8 +57,8 @@ impl EntitlementRepository for AuthzSqliteRepository {
     async fn create_request(&self, request: &EntitlementRequest) -> anyhow::Result<bool> {
         let r = sqlx::query(
             "INSERT INTO iam_entitlement_request (id, principal_id, resource_urn, reason, status,
-             created_at) SELECT ?1, ?2, ?3, ?4, 'PENDING', ?5 FROM iam_entitlement_urn u
-             WHERE u.urn=?3 AND u.enabled AND u.requestable AND NOT EXISTS (SELECT 1 FROM
+             created_at) SELECT ?1, ?2, ?3, ?4, 'PENDING', ?5 FROM iam_entitlement_definition u
+             WHERE u.urn=?3 AND NOT EXISTS (SELECT 1 FROM
              iam_entitlement_grant g WHERE g.principal_id=?2 AND g.resource_urn=?3 AND
              g.revoked_at IS NULL)",
         )
@@ -97,13 +102,13 @@ impl EntitlementRepository for AuthzSqliteRepository {
             EntitlementConflict
         );
         if status == EntitlementRequestStatus::Approved {
-            let enabled: bool = sqlx::query_scalar(
-                "SELECT enabled AND requestable FROM iam_entitlement_urn WHERE urn=?1",
+            let defined: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM iam_entitlement_definition WHERE urn=?1)",
             )
             .bind(&current.resource_urn)
             .fetch_one(&mut *tx)
             .await?;
-            anyhow::ensure!(enabled, EntitlementConflict);
+            anyhow::ensure!(defined, EntitlementConflict);
             sqlx::query("INSERT INTO iam_entitlement_grant (id, principal_id, resource_urn, granted_by, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING")
                 .bind(crate::utils::new_uuid()).bind(parse_id(&current.principal_id)?).bind(&current.resource_urn)
@@ -151,7 +156,7 @@ impl EntitlementRepository for AuthzSqliteRepository {
 
     async fn grant(&self, grant: &EntitlementGrant) -> anyhow::Result<bool> {
         Ok(sqlx::query("INSERT INTO iam_entitlement_grant (id, principal_id, resource_urn, granted_by, created_at)
-             SELECT ?1, ?2, ?3, ?4, ?5 FROM iam_entitlement_urn WHERE urn=?3 AND enabled ON
+             SELECT ?1, ?2, ?3, ?4, ?5 FROM iam_entitlement_definition WHERE urn=?3 ON
              CONFLICT DO NOTHING")
             .bind(parse_id(&grant.id)?).bind(parse_id(&grant.principal_id)?).bind(&grant.resource_urn)
             .bind(parse_id(&grant.granted_by)?).bind(grant.created_at).execute(&self.pool).await.map_err(operation_error)?.rows_affected()==1)
@@ -161,5 +166,50 @@ impl EntitlementRepository for AuthzSqliteRepository {
         Ok(sqlx::query("UPDATE iam_entitlement_grant SET revoked_by=?1, revoked_at=?2 WHERE id=?3 AND revoked_at IS
              NULL")
             .bind(parse_id(actor_id)?).bind(now).bind(parse_id(id)?).execute(&self.pool).await.map_err(operation_error)?.rows_affected()==1)
+    }
+
+    async fn approvers(&self) -> anyhow::Result<Vec<EntitlementApprover>> {
+        Ok(sqlx::query_as::<_, StoredApprover>(
+            "SELECT principal_id, granted_by, created_at FROM iam_entitlement_approver \
+             ORDER BY created_at, principal_id",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(Into::into)
+        .collect())
+    }
+
+    async fn is_approver(&self, principal_id: &str) -> anyhow::Result<bool> {
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM iam_entitlement_approver WHERE principal_id=?1)",
+        )
+        .bind(parse_id(principal_id)?)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(exists != 0)
+    }
+
+    async fn add_approver(&self, approver: &EntitlementApprover) -> anyhow::Result<bool> {
+        Ok(sqlx::query(
+            "INSERT INTO iam_entitlement_approver (principal_id, granted_by, created_at) \
+             VALUES (?1, ?2, ?3) ON CONFLICT (principal_id) DO NOTHING",
+        )
+        .bind(parse_id(&approver.principal_id)?)
+        .bind(parse_id(&approver.granted_by)?)
+        .bind(approver.created_at)
+        .execute(&self.pool)
+        .await?
+        .rows_affected()
+            == 1)
+    }
+
+    async fn remove_approver(&self, principal_id: &str) -> anyhow::Result<bool> {
+        Ok(sqlx::query("DELETE FROM iam_entitlement_approver WHERE principal_id=?1")
+            .bind(parse_id(principal_id)?)
+            .execute(&self.pool)
+            .await?
+            .rows_affected()
+            == 1)
     }
 }
