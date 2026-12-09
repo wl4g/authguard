@@ -63,6 +63,7 @@ services:
       AUTHGUARD__MGMT__OTEL__ENDPOINT: ${AUTHGUARD_OTEL_ENDPOINT:-https://jaeger:4317}
     volumes:
     - ${AUTHGUARD_AUTHZ_ENV_FILE:-./authz.env}:/run/secret/authguard/authz.env:ro
+    - ${AUTHGUARD_ENTITLEMENT_FILE:-./config/entitlement-dev.yaml}:/etc/authz/entitlement.yaml:ro
     - ./config/authguard-entrypoint.sh:/etc/authguard-entrypoint.sh:ro
     - ${AUTHGUARD_CONFIG_FILE:-./config/authguard.yaml}:/etc/authguard/authguard.yaml:ro
     depends_on:

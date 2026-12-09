@@ -33,9 +33,9 @@ export function LoginPage() {
 
   useEffect(() => { loadMetadata().then(async value => {
     setMeta(value); if (value.federation.ldap.enabled && value.federation.ldap.providers.some(provider => provider.enabled)) setPasswordSource('ldap')
-    if (value.standalone.oidc.enabled && !pendingAuthorization && !authorizationStarted.current) {
+    if (value.standalone.oidcServer.enabled && !pendingAuthorization && !authorizationStarted.current) {
       authorizationStarted.current = true; setBusy('oidc')
-      await beginAuthorization(value.standalone.oidc, returnTo)
+      await beginAuthorization(value.standalone.oidcServer, returnTo)
     }
   }).catch(() => { setError(t('apiError')); setBusy(''); authorizationStarted.current = false }) }, [])
   const ldapProvider = meta?.federation.ldap.enabled ? meta.federation.ldap.providers.find(provider => provider.enabled) : undefined
@@ -45,7 +45,7 @@ export function LoginPage() {
       window.location.assign(result.returnUri || '/')
       return
     }
-    if (meta?.standalone.oidc.enabled) void beginAuthorization(meta.standalone.oidc, '/')
+    if (meta?.standalone.oidcServer.enabled) void beginAuthorization(meta.standalone.oidcServer, '/')
     else setError(t('apiError'))
   }
 
@@ -53,7 +53,7 @@ export function LoginPage() {
     event.preventDefault(); if (!meta) return
     setBusy('password'); setError('')
     try {
-      if (meta.standalone.oidc.enabled && !pendingAuthorization) { await beginAuthorization(meta.standalone.oidc, returnTo); return }
+      if (meta.standalone.oidcServer.enabled && !pendingAuthorization) { await beginAuthorization(meta.standalone.oidcServer, returnTo); return }
       const endpoint = passwordSource === 'ldap' ? ldapProvider!.loginEndpoint : meta.standalone.password.loginEndpoint
       authenticated(await authn<CeremonyResponse>(endpoint, {
         method: 'POST', body: JSON.stringify({ login, password, totp: totp || null, returnTo }),
@@ -111,13 +111,13 @@ export function LoginPage() {
       <div className="authguard-login-card" aria-busy={!meta || busy !== ''}>
         <div className="authguard-mobile-brand">{brand?.logo ? <img src={brand.logo} alt=""/> : <Fingerprint/>}<b>{brandName}</b></div>
         <h2>{hosted && brand ? `${t('signInTo')} ${brandName}` : t('login')}</h2><p>{t('authenticatedAs')} <code>canonical principal</code></p>
-        {!meta ? <p>{t('connecting')}</p> : meta.standalone.oidc.enabled && !pendingAuthorization ? <button type="button" data-testid="authguard-oidc-login" className="authguard-primary" disabled={busy !== ''} onClick={() => {
-          if (!meta.standalone.oidc.enabled) return
+        {!meta ? <p>{t('connecting')}</p> : meta.standalone.oidcServer.enabled && !pendingAuthorization ? <button type="button" data-testid="authguard-oidc-login" className="authguard-primary" disabled={busy !== ''} onClick={() => {
+          if (!meta.standalone.oidcServer.enabled) return
           setBusy('oidc'); setError('')
-          void beginAuthorization(meta.standalone.oidc, returnTo).catch(() => { setError(t('apiError')); setBusy('') })
+          void beginAuthorization(meta.standalone.oidcServer, returnTo).catch(() => { setError(t('apiError')); setBusy('') })
         }}>{busy ? t('connecting') : t('login')}</button> : <>
         {(meta.standalone.password.enabled || !!ldapProvider) && <form onSubmit={passwordLogin}>
-          {ldapProvider && meta?.standalone.password.enabled && <label>{t('provider')}<select data-testid="login-password-source" value={passwordSource} disabled={busy !== ''} onChange={event => { setPasswordSource(event.target.value as 'standalone' | 'ldap'); setPassword(''); setTotp('') }}><option value="ldap">{t('directoryAccount')}</option><option value="standalone">{t('localAccount')}</option></select></label>}
+          {ldapProvider && meta?.standalone.password.enabled && <label>{t('provider')}<select data-testid="login-password-source" value={passwordSource} disabled={busy !== ''} onChange={event => { setPasswordSource(event.target.value as 'standalone' | 'ldap'); setPassword(''); setTotp('') }}><option value="ldap">{t('directoryAccount')}</option><option value="standalone">{t('standaloneAccount')}</option></select></label>}
           <label>{t('loginId')}<input data-testid="login-id" autoComplete="username" value={login} onChange={event => setLogin(event.target.value)} required /></label>
           <label>{t('password')}<input data-testid="login-password" type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} required /></label>
           {(passwordSource === 'ldap' ? ldapProvider?.totp.enabled : meta?.standalone.password.totp.enabled) && <label>{t('totp')}<input data-testid="login-totp" inputMode="numeric" autoComplete="one-time-code" value={totp} onChange={event => setTotp(event.target.value)} /></label>}

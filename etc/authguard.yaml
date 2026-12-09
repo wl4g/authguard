@@ -123,21 +123,22 @@ cache:
 authn:
   canonical:
     account_linking:
-      # explicit: no profile-based auto-linking; approved primary sources may create accounts.
-      # first-login: trusted USER identities may link to one active matching Principal.
-      strategy: explicit # first-login | explicit
-      auto_binding_attribute: email # Trusted normalized attribute, never the Principal primary key.
-      # Trust for primary-account creation/correlation; does not enable sources or grant permissions.
-      authoritative_providers: [ldap, oidc, saml2]
-      # Additional sources allowed after authenticated proof of control; not primary authorities.
-      allow_link:
-        oidc:
-        - oauth2:github
-    # token:
-      # issuer: https://auth.example.com
-      # audience: authguard:authn
-      # ttl: 5m
-      # private_key_base64: "${AG_AUTHN_CANONICAL_TOKEN_PRIVATE_KEY_BASE64}"
+      # First login JIT-provisions an independent account keyed by (provider, issuer, subject);
+      # email is never a correlation key. Explicit linking is the only way to combine identities:
+      # the signed-in user proves control (OAuth2-like/OIDC/SAML redirect, LDAP user bind, SMS OTP)
+      # or an administrator pre-binds via principal discovery. support_providers only lists which
+      # configured federation providers appear as binding options; it never enables login itself.
+      # Values: ldap | oidc | saml2 | oauth2:<provider> for configured federation providers.
+      support_providers: [] # e.g. [ldap, oidc, saml2, "oauth2:github"]
+    # The canonical AuthGuard JWT is the core contract between AuthN, the Gateway
+    # (`jwt_authn`) and every SDK. This is the RFC 2606 documentation origin; a real
+    # deployment MUST replace it with its public HTTPS issuer. The signing key is
+    # injected at runtime and never committed.
+    token:
+      issuer: https://auth.example.com
+      audience: authguard:authn
+      ttl: 5m
+      private_key_base64: "${AG_AUTHN_CANONICAL_TOKEN_PRIVATE_KEY_BASE64}"
     challenge_ttl: 5m
   # Applied only after an allowed external-authorization decision. The private
   # signing key stays in Authguard; business workloads receive only its public key.
@@ -145,6 +146,11 @@ authn:
     enabled: false
     max_ttl: 60s
     private_key_base64: "${AG_AUTHN_RESIGN_PRIVATE_KEY_BASE64}"
+  # Two categories by "who asserts the authentication":
+  # - standalone: Authguard itself verifies the proof (password+TOTP, WebAuthn passkey,
+  #   web3 wallet, and the native OIDC server it exposes for workload/service-account login).
+  # - federation: an external IdP asserts the proof and Authguard consumes it (LDAP user bind,
+  #   OIDC/SAML2/OAuth2 providers such as a group central DSP).
   # The Standalone Authentication configuration.
   standalone:
     # The Standalone Authentication method of Password+TOTP configuration.
@@ -189,8 +195,10 @@ authn:
         digits: 6
         step_seconds: 30
         skew: 1
-    # The Standalone Authentication method of OIDC configuration.
-    # oidc:
+    # The Standalone Authentication method of the native OIDC server.
+    # `oidc_server` is Authguard acting as the OIDC provider for external systems and
+    # workload service accounts, not an upstream federation IdP (see `federation.oidc`).
+    # oidc_server:
     #   enabled: false
     #   authorization_code_ttl: 60s
     #   session_ttl: 1h
@@ -256,6 +264,27 @@ authn:
     #   rp_id: app.example.com
     #   rp_origin: https://app.example.com
     #   rp_name: AuthGuard
+    # # Mobile-number OTP proof used only for explicit account linking.
+    # # Phone and IP attempts are throttled before every SMS gateway call.
+    # mobile:
+    #   enabled: false
+    #   otp:
+    #     digits: 6
+    #     ttl: 5m
+    #     max_attempts: 5
+    #   rate_limit:
+    #     phone_attempts: 5
+    #     ip_attempts: 20
+    #     window: 1h
+    #   sms:
+    #     endpoint: https://sms-gateway.example.com/send
+    #     payload: '{"to":"{{phone}}","text":"Authguard verification code: {{code}}"}'
+    #     headers:
+    #       authorization: "${AG_AUTHN_MOBILE_SMS_AUTHORIZATION}"
+    #     tls:
+    #       enabled: true
+    #       trust_ca_cert_base64: "${AG_AUTHN_MOBILE_SMS_TLS_CA}"
+    #     request_timeout: 5s
   # The Federation Authentication configuration.
   # federation:
     # The Federation Authentication method of LDAP configuration.
@@ -270,6 +299,8 @@ authn:
     #   bind_password: "${AG_AUTHN_LDAP_BIND_PASSWORD}"
     #   user_filter: (&(objectClass=person)(|(uid={login})(email={login})))
     #   subject_attribute: entryUUID
+    #   group_search_base: OU=Groups,DC=Prod,DC=MyCoporate,DC=Com
+    #   group_filter: "(member={dn})"
     #   display_name_attribute: displayName
     #   connect_timeout: 3s
     #   request_timeout: 5s
@@ -502,6 +533,23 @@ authz:
     principal_id_claim: principal_id
     principal_kind_claim: principal_kind
     groups_claim: authguard_group_ids
+  # Platform-owned resource requests and one-step decisions; this does not grant actions.
+  entitlement:
+    enabled: false
+    # L0 is a standard JSON Schema maintained by business-side platform architects; L1 is the
+    # business definitions file. L1 must pass L0 validation before registration.
+    schema_file: /etc/authz/schema/entitlement.v1.schema.json
+    definitions_file: /etc/authz/entitlement.yaml
+    # System bootstrap approvers: stable Authguard USER Principal IDs, with no
+    # email or employee-number correlation. Additional approvers are managed at
+    # runtime through /api/v1/entitlement/approvers; bootstrap entries cannot be
+    # removed through that API.
+    bootstrap_approvers:
+    - 019c3a51-0000-7000-8000-000000000001
+    tls:
+      enabled: true
+      trust_ca_cert_base64: "${AG_AUTHZ_ENTITLEMENT_TLS_CA}"
+    request_timeout: 3s
   # The consumes scope granted URNs resources APIs for biz apps.
   scope_delivery:
     direct_urn_limit: 32

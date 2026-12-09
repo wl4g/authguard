@@ -70,6 +70,25 @@ impl ApiError {
         }
     }
 
+    pub(crate) fn mobile(error: crate::provider::mobile::MobileError) -> Self {
+        use crate::provider::mobile::MobileError;
+        match error {
+            MobileError::RateLimited { retry_after } => Self {
+                retry_after: Some(retry_after),
+                ..Self::new(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "mobile_link_locked",
+                    "mobile verification requests are temporarily locked",
+                )
+            },
+            MobileError::InvalidPhone => Self::bad_request("invalid mobile number"),
+            MobileError::InvalidCode => {
+                Self::unauthorized("invalid or expired mobile verification code")
+            }
+            MobileError::Unavailable => Self::unavailable("mobile verification is unavailable"),
+        }
+    }
+
     pub(crate) fn challenge(error: ChallengeError) -> Self {
         tracing::error!(error = %error, "authentication challenge operation failed");
         match error {
@@ -83,7 +102,7 @@ impl ApiError {
     pub(crate) fn authentication(error: AuthenticationError) -> Self {
         tracing::warn!(error = %error, "authentication failed closed");
         match error {
-            AuthenticationError::AuthoritativeLoginRequired { .. }
+            AuthenticationError::LinkingRequired { .. }
             | AuthenticationError::LinkNotAllowed { .. }
             | AuthenticationError::PrincipalDisabled(_) => Self::new(
                 StatusCode::FORBIDDEN,

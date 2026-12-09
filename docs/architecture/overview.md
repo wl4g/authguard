@@ -38,8 +38,9 @@ selected upstream provider. LDAP search bind is not LDAP user login.
 
 Canonical identity is `(provider, issuer, subject) -> identity binding -> principal_id`.
 AuthZ consumes stable USER/WORKLOAD/GROUP IDs, not provider credentials. Equal email
-addresses never merge accounts. Standalone/first-login options belong to the general
-profile and must not bypass corporate identity governance.
+addresses never merge accounts: first login JIT-creates an independent Principal keyed by
+`(provider, issuer, subject)`, and only explicit linking (administrator pre-binding or
+user self-service) may combine identities.
 
 AuthN and AuthZ read one `authguard.yaml`, share canonical IAM persistence and transient
 cache adapters, and retain separate module ownership. A B2C and a B2B trust domain need

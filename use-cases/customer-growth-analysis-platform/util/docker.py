@@ -96,12 +96,18 @@ class E2EDockerDeployer(E2EProcessHelper.Deployment):
             try:
                 with self._forward_service(service, remote_port) as port:
                     secure = self.tls_service(service, remote_port)
-                    with request.urlopen(
+                    handlers: list[request.BaseHandler] = [request.ProxyHandler({})]
+                    if secure:
+                        handlers.append(
+                            request.HTTPSHandler(
+                                context=ssl.create_default_context(
+                                    cafile=str(self.tls_ca_file)
+                                )
+                            )
+                        )
+                    with request.build_opener(*handlers).open(
                         f"{'https' if secure else 'http'}://127.0.0.1:{port}{path}",
                         timeout=3,
-                        context=ssl.create_default_context(cafile=str(self.tls_ca_file))
-                        if secure
-                        else None,
                     ) as response:
                         if response.status < 500:
                             return

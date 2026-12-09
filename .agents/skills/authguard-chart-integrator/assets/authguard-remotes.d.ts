@@ -9,6 +9,7 @@ declare module 'authguard/AccessManagement' {
   }
   export type authguard_remote_props = authguard_ui_props & {
     authguard_api_token?: string
+    authguard_access_token?: string
     authguard_on_return: () => void
     authguard_modules?: readonly authguard_module_id[]
   }
@@ -58,4 +59,12 @@ declare module 'authguard/SignOutMenuItem' {
 declare module 'authguard/settings' {
   export function authguard_set_locale(authguard_value: 'en_US' | 'zh_CN' | 'zh_TW' | 'ja_JP' | 'ko_KR' | 'de_DE' | 'fr_FR'): void
   export function authguard_set_theme(authguard_value: 'dark' | 'light' | 'system'): void
+}
+
+declare module 'authguard/Profile' { export { default } from 'authguard/Overview' }
+declare module 'authguard/ProfileMenuItem' {
+  import type { ComponentType } from 'react'
+  import type { authguard_ui_props } from 'authguard/AccessManagement'
+  const ProfileMenuItem: ComponentType<authguard_ui_props & { authguard_on_profile: () => void; authguard_disabled?: boolean }>
+  export default ProfileMenuItem
 }

@@ -82,7 +82,7 @@ impl<'a> ApplicationResolver<'a> {
         }
         // The authorization server owns this opaque continuation. Its flow cookie
         // and one-time cache record are validated by /auth/oidc/authorize itself.
-        if self.config.authn.standalone.oidc.enabled {
+        if self.config.authn.standalone.oidc_server.enabled {
             if let Some(interaction_id) =
                 destination.strip_prefix("/auth/oidc/authorize?interaction_id=")
             {

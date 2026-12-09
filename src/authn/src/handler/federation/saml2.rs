@@ -50,7 +50,7 @@ pub(crate) struct SamlCallback {
 }
 
 impl Saml2FederationHandler {
-    pub(crate) async fn open(
+    pub(crate) async fn init(
         metrics: AuthnMetrics,
         server: &AuthnServer,
     ) -> anyhow::Result<Option<Self>> {
@@ -63,7 +63,7 @@ impl Saml2FederationHandler {
                     .challenges
                     .clone()
                     .ok_or_else(|| anyhow::anyhow!("SAML requires the shared challenge cache"))?;
-                providers.insert(id.clone(), Saml2Provider::open(id, config.clone(), cache).await?);
+                providers.insert(id.clone(), Saml2Provider::init(id, config.clone(), cache).await?);
             }
         }
         if providers.is_empty() {
@@ -120,7 +120,9 @@ impl Saml2FederationHandler {
         headers: HeaderMap,
         Query(query): Query<AuthorizeQuery>,
     ) -> Result<Response, ApiError> {
-        let principal = handler.oidc.authenticate_token(&headers).map_err(ApiError::token)?;
+        let principal =
+            handler.oidc.authenticate_request_principal(&headers).map_err(ApiError::token)?;
+        handler.principals.ensure_link_allowed(&id).map_err(ApiError::authentication)?;
         handler.begin(&id, &headers, query.return_to, Some(principal)).await
     }
 

@@ -63,7 +63,7 @@ async fn runtime(scope_delivery: ScopeDeliveryProperties) -> TestRuntime {
     repository.replace(&policy_document).await.expect("seed policy");
     let cache: Arc<dyn IAuthorizationCache> = Arc::new(MemoryAuthorizationCache::default());
     let metrics = AuthzMetrics::default();
-    let policy = PolicyHandler::open(repository.clone(), repository.clone(), metrics.clone(), None)
+    let policy = PolicyHandler::init(repository.clone(), repository.clone(), metrics.clone(), None)
         .await
         .expect("policy handler");
     let scim = ScimPrincipalDiscovery::new("corporate-scim", ISSUER).expect("SCIM discovery");
@@ -511,6 +511,7 @@ async fn principal_api_status_and_reference_conflict_are_enforced() {
         runtime.principals,
         runtime.metrics,
         &api_config(),
+        None,
     );
     let list = app
         .clone()
@@ -558,6 +559,7 @@ async fn policy_crud_rejects_referenced_resources_and_stale_revision() {
         runtime.principals,
         runtime.metrics,
         &api_config(),
+        None,
     );
     let read_policy = app
         .clone()
@@ -662,6 +664,7 @@ async fn action_role_and_role_binding_support_complete_api_crud() {
         runtime.principals,
         runtime.metrics,
         &api_config(),
+        None,
     );
 
     let create_action = app
@@ -831,6 +834,7 @@ async fn complete_policy_replace_rejects_disabled_binding_principal() {
         runtime.principals,
         runtime.metrics,
         &api_config(),
+        None,
     );
     let mut replacement = policy();
     replacement.role_bindings[0].principal_id = USER_ID.to_string();
@@ -852,6 +856,7 @@ async fn policy_delete_resets_the_authorization_catalog_with_revision_guard() {
         runtime.principals,
         runtime.metrics,
         &api_config(),
+        None,
     );
 
     let missing = app
@@ -898,6 +903,7 @@ async fn api_authorize_route_delegates_allow_and_default_deny_decisions() {
         runtime.principals,
         runtime.metrics,
         &api_config(),
+        None,
     );
     let request = |resource_urn: &str| {
         api_request(
@@ -962,6 +968,7 @@ async fn api_and_management_routes_are_isolated() {
         runtime.principals,
         runtime.metrics,
         &api_config(),
+        None,
     );
     let response = api
         .oneshot(api_request(Method::GET, "/healthz", &json!({})))
@@ -978,6 +985,7 @@ async fn scim_user_and_group_resources_support_rfc_operations() {
         runtime.principals,
         runtime.metrics,
         &api_config(),
+        None,
     );
     let create = app
         .clone()

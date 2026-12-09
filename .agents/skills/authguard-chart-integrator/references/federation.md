@@ -84,6 +84,7 @@ never import AuthGuard's standalone profile trigger or nest another dropdown aro
 | --- | --- |
 | `authguard/LanguageMenuItem` | `authguard_on_locale_change` for host synchronization |
 | `authguard/ThemeMenuItem` | `authguard_on_theme_change` for host synchronization |
+| `authguard/ProfileMenuItem` | Required `authguard_on_profile`; optional `authguard_disabled` |
 | `authguard/AccessManagementMenuItem` | Required `authguard_on_access_management`; optional `authguard_disabled` |
 | `authguard/ReturnToWorkspaceMenuItem` | Required `authguard_on_return` |
 | `authguard/ApiTokenMenuItem` | Optional `authguard_api_token`; required `authguard_on_api_token_change` |
@@ -142,3 +143,7 @@ switch latency and test evidence; never claim full backend E2E from mocked brows
 
 Use the repository standard runner (`runner.py --scenario 42`) for local production-bundle browser
 acceptance. Preserve its round report/evidence paths; never write screenshots to a separate root.
+
+## Employee Profile
+
+Expose Profile in the host-owned top-right dropdown with `authguard/ProfileMenuItem` and mount `authguard/Profile` in a host route. It reuses the locale/theme/return props without importing AuthGuard's header. Use the first-party HttpOnly cookie, or supply the host's canonical USER token through `authguard_access_token` in memory. Profile never needs a management API token. Enable `authz.entitlement` and mount the business URN-prefix JSON to offer requests, approvals and grants; security/credential management remains available separately.

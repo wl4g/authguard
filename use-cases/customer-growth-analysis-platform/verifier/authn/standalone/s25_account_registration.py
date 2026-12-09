@@ -1,7 +1,6 @@
 """Email ownership, official Turnstile test keys, real SMTP and mandatory MFA."""
 from __future__ import annotations
 
-from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -11,7 +10,6 @@ import time
 import uuid
 
 from playwright.sync_api import expect, sync_playwright
-import yaml
 
 from util.constant import E2EOtherDefinitions
 from verifier.authn.authn_protocol import AuthnProtocolVerifier
@@ -281,7 +279,18 @@ class E2ES25AccountRegistrationVerifier(AuthnProtocolVerifier):
                         assert client.request("/auth/password/register", {"email": self.email("off")})[0] == 404
                     else:
                         email = self.email("public-only-" + label)
-                        assert client.request("/auth/password/register", {"email": email, "turnstileToken": "mode-proof-" + uuid.uuid4().hex})[0] == 202
+                        for attempt in range(5):
+                            status = client.request(
+                                "/auth/password/register",
+                                {
+                                    "email": email,
+                                    "turnstileToken": "mode-proof-" + uuid.uuid4().hex,
+                                },
+                            )[0]
+                            if status != 503:
+                                break
+                            time.sleep(1 + attempt)
+                        assert status == 202, status
                         code = client.email_code(email)
                         challenge = client.challenge(code, "public-only activation password", "Public-only user")
                         status, activated, _ = client.request("/auth/password/activation/verify", {"challengeId": challenge["challengeId"], "totp": AuthenticatorAppTotpOracle.code(challenge["secret"])})
@@ -293,65 +302,9 @@ class E2ES25AccountRegistrationVerifier(AuthnProtocolVerifier):
                         assert client.request("/api/v1/principal-invitations", {"email": self.email("off"), "display_name": "Off"}, admin=True)[0] == 404
                         assert client.request("/auth/password/activation/info", {"code": client.code(invitation)})[0] == 404
 
-    @contextmanager
     def registration_policy(self, updates):
-        infrastructure = self.infrastructure
-        strategies = {}
-        if self.context.deployer == "docker":
-            path = infrastructure.runtime_dir / "authguard.yaml"
-            original = path.read_text()
-        else:
-            resource = infrastructure.kubectl("get", "configmap", self.authguard_release + "-config", "-n", self.namespace, "-o", "json").output
-            original = json.loads(resource)["data"]["authguard.yaml"]
-            for deployment in (self.authguard_authn_service, self.authguard_authz_service):
-                resource = infrastructure.kubectl("get", "deployment", deployment, "-n", self.namespace, "-o", "json").output
-                strategies[deployment] = json.loads(resource)["spec"]["strategy"]
-        config = yaml.safe_load(original)
-        E2EOtherDefinitions.merge(config["authn"]["standalone"]["password"]["registration"], updates)
-
-        def install(text):
-            if self.context.deployer == "docker":
-                path.write_text(text)
-                infrastructure._compose("restart", "authn", "authz")
-                for service in ("authn", "authz"):
-                    infrastructure._wait_for_http(service, infrastructure.management_port, "/readyz")
-            else:
-                patch = json.dumps({"data": {"authguard.yaml": text}})
-                infrastructure.kubectl("patch", "configmap", self.authguard_release + "-config", "-n", self.namespace, "--type=merge", "-p", patch)
-                for deployment in (self.authguard_authn_service, self.authguard_authz_service):
-                    pods = infrastructure._deployment_pods(deployment)
-                    infrastructure.kubectl("rollout", "restart", "deployment/" + deployment, "-n", self.namespace)
-                    # These are restart fault fixtures, not graceful-drain tests.
-                    if pods:
-                        infrastructure.kubectl("delete", "pod", *pods, "-n", self.namespace, "--grace-period=1", "--wait=true")
-                    infrastructure.wait_for_deployment(deployment)
-            # Readiness of a process precedes data-plane health/outlier recovery.
-            with self._forward_service(self._envoy_proxy_service(), 8082) as port:
-                deadline = time.monotonic() + 60
-                while time.monotonic() < deadline:
-                    try:
-                        status, _ = self._http(port, E2EOtherDefinitions.AUTHN_HOST, "/.well-known/authn.json")
-                        if status == 200:
-                            break
-                    except OSError:
-                        pass
-                    time.sleep(0.2)
-                else:
-                    raise RuntimeError("Gateway did not recover its AuthN metadata route")
-        try:
-            # Single-replica fault fixtures must not need a second Pod's memory.
-            for deployment in strategies:
-                patch = json.dumps({"spec": {"strategy": {"type": "Recreate", "rollingUpdate": None}}})
-                infrastructure.kubectl("patch", "deployment", deployment, "-n", self.namespace, "--type=merge", "-p", patch)
-            install(yaml.safe_dump(config, sort_keys=False))
-            yield
-        finally:
-            try:
-                install(original)
-            finally:
-                for deployment, strategy in strategies.items():
-                    patch = json.dumps({"spec": {"strategy": strategy}})
-                    infrastructure.kubectl("patch", "deployment", deployment, "-n", self.namespace, "--type=merge", "-p", patch)
+        from util.authguard_config import E2EAuthguardConfig
+        return E2EAuthguardConfig.temporary(self, {"authn": {"standalone": {"password": {"registration": updates}}}}, roles=("authn", "authz"))
 
     def registration_requests_from_service(self, service, email, count=1):
         program = r"""

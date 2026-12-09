@@ -337,42 +337,6 @@ impl AuthenticationResult {
 }
 
 impl ExternalIdentity {
-    /// Returns an attested scalar attribute used only for opt-in initial correlation.
-    #[must_use]
-    pub fn binding_value(&self, attribute: &str) -> Option<String> {
-        if attribute == "email" && self.claims.get("email_verified") == Some(&Value::Bool(false)) {
-            return None;
-        }
-        let value = self.claims.get(attribute)?;
-        let value = match value {
-            Value::Array(items) if items.len() == 1 => &items[0],
-            other => other,
-        };
-        let value = match value {
-            Value::String(value) => value.trim().to_string(),
-            Value::Number(value) => value.to_string(),
-            _ => return None,
-        };
-        if value.is_empty() || value.len() > 512 {
-            return None;
-        }
-        Some(if attribute == "email" { value.to_lowercase() } else { value })
-    }
-
-    /// Records normalized attributes after authoritative proof or administrator materialization.
-    #[must_use]
-    pub fn with_binding_profile(mut self) -> Self {
-        let profile = self
-            .claims
-            .keys()
-            .filter_map(|name| {
-                self.binding_value(name).map(|value| (name.clone(), Value::String(value)))
-            })
-            .collect::<serde_json::Map<_, _>>();
-        self.claims.insert("authguard_binding_attributes".into(), Value::Object(profile));
-        self
-    }
-
     /// Returns the globally unique binding key.
     ///
     /// # Errors
@@ -381,6 +345,14 @@ impl ExternalIdentity {
     pub fn key(&self) -> Result<ExternalIdentityKey, IdentityModelError> {
         ExternalIdentityKey::new(&self.provider, &self.issuer, &self.subject)
     }
+}
+
+/// One external identity bound to a canonical Principal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
+pub struct BoundIdentity {
+    pub provider: String,
+    pub issuer: String,
+    pub subject: String,
 }
 
 /// Globally unique external identity binding key.

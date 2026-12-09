@@ -15,7 +15,7 @@ pub use authguard_common::storage;
 
 pub use config::{
     AccountLinkingProperties, ApplicationProperties, AuthnProperties, BitcoinWalletChainProperties,
-    EvmWalletChainProperties, LdapAuthnProperties, LinkingStrategy, OidcProviderProperties,
+    EvmWalletChainProperties, LdapAuthnProperties, MobileAuthnProperties, OidcProviderProperties,
     ProviderProperties, StandaloneAuthnProperties, TokenProperties, WalletAuthnProperties,
     WalletChainsProperties, WebauthnProperties,
 };

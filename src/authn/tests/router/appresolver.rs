@@ -116,7 +116,7 @@ fn rejects_return_target_for_an_unknown_application_host() {
 #[test]
 fn interaction_continuation_requires_issuer_origin_and_bounded_id() {
     let mut config = AppConfigProperties::default();
-    config.authn.standalone.oidc.enabled = true;
+    config.authn.standalone.oidc_server.enabled = true;
     config.authn.canonical.token.issuer = "https://login.example.com:8443".into();
     let headers = ApplicationTestData::headers("login.example.com:8443");
     let resolver = ApplicationResolver::new(&config, &headers);

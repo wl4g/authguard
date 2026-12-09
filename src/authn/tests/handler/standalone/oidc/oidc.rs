@@ -92,9 +92,9 @@ impl AuthguardFixture {
         let mut config = AuthnProperties::default();
         config.canonical.token.issuer = "https://login.authguard.example".to_string();
         config.canonical.token.private_key_base64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/jwt-keys/resign-jwt-key.pem")));
-        config.standalone.oidc =
+        config.standalone.oidc_server =
             OidcAuthnProperties { enabled: true, ..OidcAuthnProperties::default() };
-        config.standalone.oidc.clients.insert(
+        config.standalone.oidc_server.clients.insert(
             "biz-app".to_string(),
             OidcClientProperties {
                 grants: BTreeSet::from([OidcGrantType::AuthorizationCode]),
@@ -104,7 +104,7 @@ impl AuthguardFixture {
                 ..OidcClientProperties::default()
             },
         );
-        config.standalone.oidc.clients.insert(
+        config.standalone.oidc_server.clients.insert(
             "browser".to_string(),
             OidcClientProperties {
                 grants: BTreeSet::from([OidcGrantType::ClientCredentials]),
@@ -117,7 +117,7 @@ impl AuthguardFixture {
                 ..OidcClientProperties::default()
             },
         );
-        config.standalone.oidc.validate(&config.canonical.token).unwrap();
+        config.standalone.oidc_server.validate(&config.canonical.token).unwrap();
         config
     }
 
@@ -380,7 +380,7 @@ async fn code_expiry_concurrent_redemption_and_disabled_users() {
         .unwrap()
         .config
         .standalone
-        .oidc
+        .oidc_server
         .code_ttl = std::time::Duration::from_secs(1);
     let response = fixture.authorize(Some(&fixture.cookie)).await;
     let location = url::Url::parse(response.headers()[header::LOCATION].to_str().unwrap()).unwrap();
@@ -672,7 +672,7 @@ async fn rejects_unsupported_token_parameters_grants_endpoints_and_transport() {
     ] {
         let router =
             crate::router::standalone::oidc::OidcStandaloneRouter::router(fixture.server.clone())
-                .merge(crate::router::standalone::oidc::OidcStandaloneRouter::keys(
+                .merge(crate::router::standalone::oidc::OidcStandaloneRouter::jwks_router(
                     fixture.server.oidc.clone(),
                 ));
         let response =

@@ -1,4 +1,5 @@
 pub(crate) mod ldap;
+pub(crate) mod mobile;
 mod normalization;
 pub mod oauth2;
 pub mod oidc;

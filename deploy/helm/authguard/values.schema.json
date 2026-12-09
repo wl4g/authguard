@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "authguard": {
+      "type": "object",
+      "properties": {
+        "environment": {
+          "type": "string",
+          "enum": ["dev", "staging", "pprd", "prod"]
+        },
+        "entitlement": {
+          "type": "object",
+          "properties": {
+            "mountPath": {"type": "string", "minLength": 1}
+          }
+        }
+      }
+    }
+  }
+}

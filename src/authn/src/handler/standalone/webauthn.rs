@@ -41,7 +41,7 @@ pub(crate) struct WebauthnStandaloneHandler {
 }
 
 impl WebauthnStandaloneHandler {
-    pub(crate) fn open(server: &AuthnServer) -> anyhow::Result<Option<Self>> {
+    pub(crate) fn init(server: &AuthnServer) -> anyhow::Result<Option<Self>> {
         let application = AppConfig::get();
         let config = application.get_authn();
         if !config.standalone.webauthn.enabled {

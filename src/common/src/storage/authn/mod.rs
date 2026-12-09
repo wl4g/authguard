@@ -109,11 +109,6 @@ pub trait CredentialRepository: Send + Sync {
 
 #[async_trait]
 pub trait IdentityBindingRepository: Send + Sync {
-    async fn find_principals_by_attribute(
-        &self,
-        attribute: &str,
-        value: &str,
-    ) -> Result<Vec<IamPrincipalInfo>, IdentityRepositoryError>;
     async fn find_principal(
         &self,
         id: &str,
@@ -132,22 +127,28 @@ pub trait IdentityBindingRepository: Send + Sync {
         principal_id: &str,
         identity: &ExternalIdentity,
     ) -> Result<IamPrincipalInfo, IdentityRepositoryError>;
+    /// Moves one proven identity from an unclaimed account to the target
+    /// Principal and disables the source if no identities remain.
+    async fn transfer_identity(
+        &self,
+        from_principal_id: &str,
+        to_principal_id: &str,
+        identity: &ExternalIdentity,
+    ) -> Result<IamPrincipalInfo, IdentityRepositoryError>;
     async fn principal_has_provider(
         &self,
         principal_id: &str,
         provider: &str,
     ) -> Result<bool, IdentityRepositoryError>;
+    /// Lists bound identities in creation order (`UUIDv7` row identifiers).
+    async fn list_identities(
+        &self,
+        principal_id: &str,
+    ) -> Result<Vec<crate::model::BoundIdentity>, IdentityRepositoryError>;
 }
 
 #[async_trait]
 impl<T: IdentityBindingRepository + ?Sized> IdentityBindingRepository for Arc<T> {
-    async fn find_principals_by_attribute(
-        &self,
-        attribute: &str,
-        value: &str,
-    ) -> Result<Vec<IamPrincipalInfo>, IdentityRepositoryError> {
-        (**self).find_principals_by_attribute(attribute, value).await
-    }
     async fn find_principal(
         &self,
         id: &str,
@@ -174,12 +175,26 @@ impl<T: IdentityBindingRepository + ?Sized> IdentityBindingRepository for Arc<T>
     ) -> Result<IamPrincipalInfo, IdentityRepositoryError> {
         (**self).bind_identity(principal_id, identity).await
     }
+    async fn transfer_identity(
+        &self,
+        from_principal_id: &str,
+        to_principal_id: &str,
+        identity: &ExternalIdentity,
+    ) -> Result<IamPrincipalInfo, IdentityRepositoryError> {
+        (**self).transfer_identity(from_principal_id, to_principal_id, identity).await
+    }
     async fn principal_has_provider(
         &self,
         principal_id: &str,
         provider: &str,
     ) -> Result<bool, IdentityRepositoryError> {
         (**self).principal_has_provider(principal_id, provider).await
+    }
+    async fn list_identities(
+        &self,
+        principal_id: &str,
+    ) -> Result<Vec<crate::model::BoundIdentity>, IdentityRepositoryError> {
+        (**self).list_identities(principal_id).await
     }
 }
 

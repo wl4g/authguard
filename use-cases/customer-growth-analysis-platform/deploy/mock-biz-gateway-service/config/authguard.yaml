@@ -71,15 +71,9 @@ applications:
 authn:
   canonical:
     account_linking:
-      strategy: first-login
-      auto_binding_attribute: email
-      authoritative_providers: [standalone, ldap, oidc, saml2, "oauth2:github", "oauth2:google", "oauth2:wechat", "oauth2:wecom", "oauth2:qq", "oauth2:entraid"]
-      allow_link:
-        "oauth2:github":
-        - standalone
-        - wallet
-        standalone:
-        - wallet
+      # External identities are pre-bound or linked explicitly; never merged by email.
+      # Each entry only exposes a binding option on Profile -> Account and Security.
+      support_providers: [ldap, oidc, saml2, "oauth2:github", "oauth2:google", "oauth2:wechat", "oauth2:wecom", "oauth2:qq", "oauth2:entraid"]
     challenge_ttl: 2m
     token:
       issuer: $AUTHN_ISSUER
@@ -136,7 +130,25 @@ authn:
         skew: 1
         challenge_ttl: 1m
 
-    oidc:
+    mobile:
+      enabled: true
+      otp:
+        digits: 6
+        ttl: 5m
+        max_attempts: 5
+      rate_limit:
+        phone_attempts: 3
+        ip_attempts: 200
+        window: 1h
+      sms:
+        endpoint: ${MOCK_IDP_URL}/sms/send
+        payload: '{"to":"{{phone}}","code":"{{code}}"}'
+        tls:
+          enabled: true
+          trust_ca_cert_base64: ${AG_AUTHN_MOBILE_SMS_TLS_CA}
+        request_timeout: 5s
+
+    oidc_server:
       enabled: true
       clients:
         customer-growth:
@@ -205,6 +217,8 @@ authn:
       bind_password: ${AG_AUTHN_LDAP_BIND_PASSWORD}
       user_filter: (&(objectClass=posixAccount)(uid={login}))
       subject_attribute: entryUUID
+      group_search_base: OU=Groups,${LDAP_BASE_DN}
+      group_filter: "(member={dn})"
       display_name_attribute: displayName
       attribute_mapping:
         email: mail
@@ -550,6 +564,15 @@ authz:
     principal_id_claim: principal_id
     principal_kind_claim: principal_kind
     groups_claim: authguard_group_ids
+  entitlement:
+    enabled: false
+    schema_file: /etc/authz/schema/entitlement.v1.schema.json
+    definitions_file: /etc/authz/entitlement.yaml
+    bootstrap_approvers: [019c3a51-0000-7000-8000-000000000001]
+    tls:
+      enabled: true
+      trust_ca_cert_base64: "${AG_AUTHZ_ENTITLEMENT_TLS_CA}"
+    request_timeout: 3s
   scope_delivery:
     direct_urn_limit: 1
     max_direct_header_bytes: 8192

@@ -247,6 +247,11 @@ secrets:
 # AuthN and AuthZ deployment knobs share one product root. Runtime settings
 # remain in the single authguard-config payload below.
 authguard:
+  # Deployment environment selects files/entitlement/entitlement-<environment>.yaml.
+  environment: dev
+  entitlement:
+    # Mount path of the environment-specific L1 definitions inside AuthZ.
+    mountPath: /etc/authz/entitlement.yaml
   # Shared application identities, trusted hosts and Hosted Login presentation.
   applications: {}
   # Process-level diagnostics shared by AuthN and AuthZ. These endpoints are
@@ -509,12 +514,9 @@ authguard:
     authn:
       canonical:
         account_linking:
-          strategy: explicit
-          auto_binding_attribute: email
-          authoritative_providers: []
-          allow_link:
-            oidc:
-            - github
+          # Explicit linking only; values must be configured federation providers.
+          # Each entry only adds a binding option to the Account and Security page.
+          support_providers: [] # e.g. [ldap, oidc, saml2, "oauth2:github"]
         token:
           issuer: https://auth.example.com
           audience: authguard
@@ -571,8 +573,9 @@ authguard:
             digits: 6
             step_seconds: 30
             skew: 1
-        # The Standalone Authentication method of OIDC configuration.
-        oidc:
+        # The Standalone Authentication method of the native OIDC server.
+        # Authguard is the OIDC provider here; see `federation.oidc` for upstream IdPs.
+        oidc_server:
           enabled: false
           authorization_code_ttl: 60s
           session_ttl: 1h
@@ -650,6 +653,8 @@ authguard:
           bind_password: "${AG_AUTHN_LDAP_BIND_PASSWORD}"
           user_filter: (&(objectClass=person)(|(uid={login})(email={login})))
           subject_attribute: entryUUID
+          group_search_base: OU=Groups,DC=Prod,DC=MyCoporate,DC=Com
+          group_filter: "(member={dn})"
           display_name_attribute: displayName
           attribute_mapping:
             email: mail
@@ -977,6 +982,15 @@ authguard:
         principal_kind_claim: principal_kind
         groups_claim: authguard_group_ids
       # The consumes scope granted URNs resources APIs for biz apps.
+      entitlement:
+        enabled: false
+        schema_file: /etc/authz/schema/entitlement.v1.schema.json
+        definitions_file: /etc/authz/entitlement.yaml
+        bootstrap_approvers: [019c3a51-0000-7000-8000-000000000001]
+        tls:
+          enabled: true
+          trust_ca_cert_base64: "${AG_AUTHZ_ENTITLEMENT_TLS_CA}"
+        request_timeout: 3s
       scope_delivery:
         direct_urn_limit: 32
         max_direct_header_bytes: 8192

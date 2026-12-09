@@ -5,11 +5,6 @@
 
 use std::sync::Arc;
 
-use authguard_common::apm::{propagate_http_trace_context, AuthnMetrics};
-use authguard_common::config::AppConfig;
-use authguard_common::route::management::{self, ManagementState};
-use axum::{middleware, Router};
-
 use self::federation::{
     ldap::LdapFederationRouter, oauth2::OAuth2LikeFederationRouter, oidc::OidcFederationRouter,
     saml2::Saml2FederationRouter,
@@ -18,7 +13,7 @@ use self::meta::MetaRouter;
 #[cfg(feature = "web3")]
 use self::standalone::wallet::WalletStandaloneRouter;
 use self::standalone::{
-    oidc::OidcStandaloneRouter, password::PasswordStandaloneRouter,
+    mobile::MobileStandaloneRouter, oidc::OidcStandaloneRouter, password::PasswordStandaloneRouter,
     webauthn::WebauthnStandaloneRouter,
 };
 use crate::handler::federation::{
@@ -28,10 +23,14 @@ use crate::handler::federation::{
 #[cfg(feature = "web3")]
 use crate::handler::standalone::wallet::WalletStandaloneHandler;
 use crate::handler::standalone::{
-    oidc::OidcStandaloneHandler, password::PasswordStandaloneHandler,
+    mobile::MobileLinkHandler, oidc::OidcStandaloneHandler, password::PasswordStandaloneHandler,
     webauthn::WebauthnStandaloneHandler,
 };
 use crate::server::AuthnServer;
+use authguard_common::apm::{propagate_http_trace_context, AuthnMetrics};
+use authguard_common::config::AppConfig;
+use authguard_common::route::management::{self, ManagementState};
+use axum::{middleware, Router};
 
 pub(crate) mod appresolver;
 pub(crate) mod federation;
@@ -45,42 +44,48 @@ impl AuthnRoutes {
         server: &AuthnServer,
         metrics: AuthnMetrics,
     ) -> anyhow::Result<Router> {
-        let federated_oidc = OidcFederationHandler::open(metrics.clone(), server).await?;
-        let saml = Saml2FederationHandler::open(metrics.clone(), server).await?;
-        let oauth = OAuth2LikeFederationHandler::open(metrics.clone(), server).await?;
-        let standalone = PasswordStandaloneHandler::open(server)?;
-        let webauthn = WebauthnStandaloneHandler::open(server)?;
-        let ldap = LdapFederationHandler::open(metrics.clone(), server)?;
+        let federated_ldap = LdapFederationHandler::init(metrics.clone(), server)?;
+        let federated_oauth2 = OAuth2LikeFederationHandler::init(metrics.clone(), server).await?;
+        let federated_oidc = OidcFederationHandler::init(metrics.clone(), server).await?;
+        let federated_saml2 = Saml2FederationHandler::init(metrics.clone(), server).await?;
+        let standalone_password = PasswordStandaloneHandler::init(server)?;
+        let standalone_oidc = OidcStandaloneHandler::init(server, metrics.clone())?;
+        let standalone_webauthn = WebauthnStandaloneHandler::init(server)?;
+        let standalone_mobile = MobileLinkHandler::init(server)?;
         #[cfg(feature = "web3")]
-        let wallet = WalletStandaloneHandler::open(server)?;
+        let standalone_wallet = WalletStandaloneHandler::init(server)?;
 
-        let mut routes = MetaRouter::router(server.oidc.clone())
-            .merge(OidcStandaloneRouter::keys(server.oidc.clone()));
-        if let Some(server) = OidcStandaloneHandler::open(server, metrics.clone())? {
-            routes = routes.merge(OidcStandaloneRouter::router(server));
-        }
-        if let Some(handler) = ldap {
+        let mut routes =
+            MetaRouter::router(server.oidc.clone(), server.principals.repository.clone());
+        if let Some(handler) = federated_ldap {
             routes = routes.merge(LdapFederationRouter::router(handler));
         }
-        if let Some(handler) = oauth {
+        if let Some(handler) = federated_oauth2 {
             routes = routes.merge(OAuth2LikeFederationRouter::router(handler));
-        }
-        if let Some(handler) = saml {
-            routes = routes.merge(Saml2FederationRouter::router(handler));
         }
         if let Some(handler) = federated_oidc {
             routes = routes.merge(OidcFederationRouter::router(handler));
         }
-        if let Some(handler) = standalone {
+        if let Some(handler) = federated_saml2 {
+            routes = routes.merge(Saml2FederationRouter::router(handler));
+        }
+        if let Some(handler) = standalone_password {
             routes = routes
                 .merge(PasswordStandaloneRouter::router(handler.clone()))
-                .merge(PasswordStandaloneRouter::totp_routes(handler));
+                .merge(PasswordStandaloneRouter::totp_router(handler));
         }
-        if let Some(handler) = webauthn {
+        if let Some(server) = standalone_oidc {
+            routes = routes.merge(OidcStandaloneRouter::jwks_router(server.oidc.clone()));
+            routes = routes.merge(OidcStandaloneRouter::router(server));
+        }
+        if let Some(handler) = standalone_webauthn {
             routes = routes.merge(WebauthnStandaloneRouter::router(handler));
         }
+        if let Some(handler) = standalone_mobile {
+            routes = routes.merge(MobileStandaloneRouter::router(handler));
+        }
         #[cfg(feature = "web3")]
-        if let Some(handler) = wallet {
+        if let Some(handler) = standalone_wallet {
             routes = routes.merge(WalletStandaloneRouter::router(handler));
         }
         Ok(routes

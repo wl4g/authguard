@@ -96,12 +96,9 @@ applications:
 authn:
   canonical:
     account_linking:
-      strategy: explicit
-      auto_binding_attribute: email
-      authoritative_providers: []
-      allow_link:
-        oidc:
-        - github
+      # Explicit linking only; values must be configured federation providers.
+      # Each entry only adds a binding option to the Account and Security page.
+      support_providers: [] # e.g. [ldap, oidc, saml2, "oauth2:github"]
     token:
       issuer: https://localhost:8080
       audience: authguard
@@ -154,7 +151,8 @@ authn:
         digits: 6
         step_seconds: 30
         skew: 1
-    oidc:
+    # The native OIDC server (Authguard as provider); upstream IdPs live under federation.oidc.
+    oidc_server:
       enabled: false
       authorization_code_ttl: 60s
       session_ttl: 1h
@@ -203,6 +201,8 @@ authn:
       bind_password: ${AG_AUTHN_LDAP_BIND_PASSWORD}
       user_filter: (&(objectClass=person)(|(uid={login})(email={login})))
       subject_attribute: entryUUID
+      group_search_base: OU=Groups,DC=Prod,DC=MyCoporate,DC=Com
+      group_filter: "(member={dn})"
       display_name_attribute: displayName
       attribute_mapping:
         email: mail
@@ -526,6 +526,15 @@ authz:
     principal_id_claim: principal_id
     principal_kind_claim: principal_kind
     groups_claim: authguard_group_ids
+  entitlement:
+    enabled: false
+    schema_file: /etc/authz/schema/entitlement.v1.schema.json
+    definitions_file: /etc/authz/entitlement.yaml
+    bootstrap_approvers: [019c3a51-0000-7000-8000-000000000001]
+    tls:
+      enabled: true
+      trust_ca_cert_base64: "${AG_AUTHZ_ENTITLEMENT_TLS_CA}"
+    request_timeout: 3s
   scope_delivery:
     direct_urn_limit: 32
     max_direct_header_bytes: 8192

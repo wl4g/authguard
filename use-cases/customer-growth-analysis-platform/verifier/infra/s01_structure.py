@@ -92,6 +92,7 @@ AUTHGUARD_REQUIRED_PATHS = (
     "src/authn/src/router/appresolver.rs",
     "src/authn/src/router/standalone/oidc.rs",
     "src/authn/src/router/standalone/password.rs",
+    "src/authn/src/router/standalone/mobile.rs",
     "src/authn/src/router/standalone/webauthn.rs",
     "src/authn/src/router/standalone/wallet.rs",
     "src/authn/src/router/federation/oidc.rs",
@@ -103,11 +104,14 @@ AUTHGUARD_REQUIRED_PATHS = (
     "src/authn/src/handler/standalone/oidc/issuer.rs",
     "src/authn/src/provider/ldap/mod.rs",
     "src/authn/src/handler/federation/oauth2.rs",
-    "src/authn/src/handler/standalone/password.rs",
+    "src/authn/src/handler/standalone/password/mod.rs",
+    "src/authn/src/handler/standalone/password/password.rs",
+    "src/authn/src/handler/standalone/mobile.rs",
     "src/authn/src/handler/standalone/webauthn.rs",
     "src/authn/src/handler/standalone/wallet.rs",
     "src/authn/src/provider/mod.rs",
     "src/authn/src/provider/normalization.rs",
+    "src/authn/src/provider/mobile.rs",
     "src/authn/src/provider/oauth2/oauth2.rs",
     "src/authn/src/provider/password/mod.rs",
     "src/authn/src/provider/password/totp.rs",
@@ -165,6 +169,7 @@ AUTHN_ROLE_TYPES = {
     "router/mod.rs": "AuthnRoutes",
     "router/standalone/oidc.rs": "OidcStandaloneRouter",
     "router/standalone/password.rs": "PasswordStandaloneRouter",
+    "router/standalone/mobile.rs": "MobileStandaloneRouter",
     "router/standalone/wallet.rs": "WalletStandaloneRouter",
     "router/standalone/webauthn.rs": "WebauthnStandaloneRouter",
     "router/federation/ldap.rs": "LdapFederationRouter",
@@ -172,7 +177,8 @@ AUTHN_ROLE_TYPES = {
     "router/federation/oidc.rs": "OidcFederationRouter",
     "router/federation/saml2.rs": "Saml2FederationRouter",
     "handler/standalone/oidc/oidc.rs": "OidcStandaloneHandler",
-    "handler/standalone/password.rs": "PasswordStandaloneHandler",
+    "handler/standalone/password/password.rs": "PasswordStandaloneHandler",
+    "handler/standalone/mobile.rs": "MobileLinkHandler",
     "handler/standalone/wallet.rs": "WalletStandaloneHandler",
     "handler/standalone/webauthn.rs": "WebauthnStandaloneHandler",
     "handler/federation/ldap.rs": "LdapFederationHandler",
@@ -197,6 +203,7 @@ AUTHGUARD_FORBIDDEN_PATHS = (
     "src/authn/src/provider/qq.rs",
     "src/authn/src/provider/wechat.rs",
     "src/authn/src/handler/standalone/oidc.rs",
+    "src/authn/src/handler/standalone/password.rs",
     "src/authn/src/router/standalone/password",
     "src/common/src/access",
     "src/common/src/security",
@@ -667,6 +674,7 @@ class E2ES01StructureVerifier(BaseVerifier):
             "ldap.py",
             "tls.py",
             "certificates.py",
+            "authguard_config.py",
         }
         for utility in (root / "util").glob("*.py"):
             if utility.name not in allowed_utilities:
@@ -1116,7 +1124,7 @@ class E2ES01StructureVerifier(BaseVerifier):
             "gateway": (
                 "backend-tls.yaml",
                 "http-redirect-route.yaml",
-                "canonical-jwks-config.yaml",
+                "canonical-jwks-configmap.yaml",
                 "gateway.yaml",
                 "protected-route.yaml",
                 "security-policy.yaml",
@@ -1128,7 +1136,7 @@ class E2ES01StructureVerifier(BaseVerifier):
                 "_helpers.tpl",
             ),
             "platform": (
-                "runtime-config-map.yaml",
+                "runtime-configmap.yaml",
                 "secrets-store.yaml",
                 "service-account.yaml",
             ),
@@ -1262,7 +1270,7 @@ class E2ES01StructureVerifier(BaseVerifier):
             (
                 path.read_text(encoding="utf-8")
                 for path in (
-                    chart_templates / "platform/runtime-config-map.yaml",
+                    chart_templates / "platform/runtime-configmap.yaml",
                     chart_templates / "_helpers.tpl",
                 )
             )

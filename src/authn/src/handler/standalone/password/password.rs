@@ -1,9 +1,7 @@
-//! Standalone password and RFC 6238 TOTP protocol implementation.
+//! Standalone password sign-in and credential linking.
 
 use crate::handler::standalone::oidc::OidcIssuer;
 use crate::provider::principal::PrincipalProvider;
-pub(crate) mod registration;
-pub(crate) mod totp;
 
 use std::sync::Arc;
 
@@ -24,11 +22,11 @@ use crate::StandaloneAuthnProperties;
 pub(crate) struct PasswordStandaloneHandler {
     pub(crate) config: StandaloneAuthnProperties,
     pub(super) credentials: Arc<dyn CredentialRepository>,
-    challenges: Option<Arc<dyn ICache>>,
+    pub(super) challenges: Option<Arc<dyn ICache>>,
     pub(super) oidc: Arc<OidcIssuer>,
     pub(super) principals: Arc<PrincipalProvider>,
-    password: Option<PasswordVerifier>,
-    client_address: authguard_common::route::client_address::ClientAddressResolver,
+    pub(super) password: Option<PasswordVerifier>,
+    pub(super) client_address: authguard_common::route::client_address::ClientAddressResolver,
     pub(crate) totp: Option<Arc<crate::provider::password::totp::TotpService>>,
     pub(super) challenge_ttl: std::time::Duration,
     pub(super) registration:
@@ -46,7 +44,7 @@ pub(crate) struct LoginRequest {
 }
 
 impl PasswordStandaloneHandler {
-    pub(crate) fn open(server: &AuthnServer) -> anyhow::Result<Option<Self>> {
+    pub(crate) fn init(server: &AuthnServer) -> anyhow::Result<Option<Self>> {
         let application = authguard_common::config::AppConfig::get();
         let authn = application.get_authn();
         let config = authn.standalone.clone();
@@ -54,26 +52,19 @@ impl PasswordStandaloneHandler {
             return Ok(None);
         }
         let challenges = server.challenges.clone();
-        let link_mail = authn
-            .canonical
-            .account_linking
-            .allow_link
-            .values()
-            .any(|providers| providers.contains("standalone"));
         let policy = &config.password.registration;
-        let registration = if config.password.enabled
-            && (policy.public.enabled || policy.invitation.enabled || link_mail)
-        {
-            Some(Arc::new(crate::provider::password::registration::RegistrationProvider::new(
-                policy,
-                challenges
-                    .clone()
-                    .ok_or_else(|| anyhow::anyhow!("registration requires a challenge cache"))?,
-                policy.public.enabled || link_mail,
-            )?))
-        } else {
-            None
-        };
+        let registration =
+            if config.password.enabled && (policy.public.enabled || policy.invitation.enabled) {
+                Some(Arc::new(crate::provider::password::registration::RegistrationProvider::new(
+                    policy,
+                    challenges.clone().ok_or_else(|| {
+                        anyhow::anyhow!("registration requires a challenge cache")
+                    })?,
+                    policy.public.enabled,
+                )?))
+            } else {
+                None
+            };
         Ok(Some(Self {
             password: config
                 .password

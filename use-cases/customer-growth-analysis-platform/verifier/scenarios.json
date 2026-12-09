@@ -130,9 +130,7 @@
       }
     ],
     "account_linking": {
-      "strategy": "first-login",
-      "authoritative_providers": [
-        "standalone",
+      "support_providers": [
         "ldap",
         "oidc",
         "saml2",
@@ -143,17 +141,7 @@
         "oauth2:wecom",
         "oauth2:entraid"
       ],
-      "allow_link": {
-        "oauth2:github": [
-          "standalone",
-          "wallet"
-        ],
-        "standalone": [
-          "wallet"
-        ]
-      },
-      "expected_identity_bindings": 6,
-      "auto_binding_attribute": "email"
+      "expected_identity_bindings": 6
     }
   },
   "authz": {

@@ -45,22 +45,6 @@ impl Deref for AuthnPostgresRepository {
 
 #[async_trait]
 impl IdentityBindingRepository for AuthnPostgresRepository {
-    async fn find_principals_by_attribute(
-        &self,
-        attribute: &str,
-        value: &str,
-    ) -> Result<Vec<IamPrincipalInfo>, IdentityRepositoryError> {
-        postgres_select!(
-            all & self.pool,
-            IamPrincipalInfo,
-            "SELECT DISTINCT p.id, p.kind, p.display_name, p.status, p.authorization_state \
-             FROM iam_principal p JOIN iam_principal_identity i ON i.principal_id = p.id \
-             WHERE p.kind = 'USER' AND i.claims->'authguard_binding_attributes'->>$1 = $2 LIMIT 2",
-            attribute,
-            value,
-        )
-        .map_err(map_identity_error)
-    }
     async fn find_principal(
         &self,
         id: &str,
@@ -160,6 +144,51 @@ impl IdentityBindingRepository for AuthnPostgresRepository {
         Ok(principal)
     }
 
+    async fn transfer_identity(
+        &self,
+        from_principal_id: &str,
+        to_principal_id: &str,
+        identity: &ExternalIdentity,
+    ) -> Result<IamPrincipalInfo, IdentityRepositoryError> {
+        let mut transaction = self.pool.begin().await.map_err(map_identity_error)?;
+        let principal = postgres_select!(
+            optional &mut *transaction,
+            IamPrincipalInfo,
+            "SELECT id, kind, display_name, status, authorization_state \
+             FROM iam_principal WHERE id = $1",
+            parse_id(to_principal_id)?,
+        )
+        .map_err(map_identity_error)?
+        .ok_or_else(|| IdentityRepositoryError::Backend("missing principal".to_string()))?;
+        let moved = sqlx::query(
+            "UPDATE iam_principal_identity SET principal_id = $1 \
+             WHERE provider = $2 AND issuer = $3 AND subject = $4 AND principal_id = $5",
+        )
+        .bind(parse_id(to_principal_id)?)
+        .bind(&identity.provider)
+        .bind(&identity.issuer)
+        .bind(&identity.subject)
+        .bind(parse_id(from_principal_id)?)
+        .execute(&mut *transaction)
+        .await
+        .map_err(map_identity_error)?;
+        if moved.rows_affected() != 1 {
+            return Err(IdentityRepositoryError::IdentityAlreadyBound);
+        }
+        sqlx::query(
+            "UPDATE iam_principal SET status = 'DISABLED', updated_at = CURRENT_TIMESTAMP \
+             WHERE id = $1 AND NOT EXISTS (\
+                SELECT 1 FROM iam_principal_identity WHERE principal_id = $1\
+             )",
+        )
+        .bind(parse_id(from_principal_id)?)
+        .execute(&mut *transaction)
+        .await
+        .map_err(map_identity_error)?;
+        transaction.commit().await.map_err(map_identity_error)?;
+        Ok(principal)
+    }
+
     async fn principal_has_provider(
         &self,
         principal_id: &str,
@@ -175,6 +204,20 @@ impl IdentityBindingRepository for AuthnPostgresRepository {
         .bind(provider)
         .fetch_one(&self.pool)
         .await
+        .map_err(map_identity_error)
+    }
+
+    async fn list_identities(
+        &self,
+        principal_id: &str,
+    ) -> Result<Vec<crate::model::BoundIdentity>, IdentityRepositoryError> {
+        postgres_select!(
+            all & self.pool,
+            crate::model::BoundIdentity,
+            "SELECT provider, issuer, subject FROM iam_principal_identity \
+             WHERE principal_id = $1 ORDER BY id",
+            parse_id(principal_id)?,
+        )
         .map_err(map_identity_error)
     }
 }

@@ -63,7 +63,7 @@ once inside that YAML or override it through `authguard.applications`.
 
 ## 3. Routing boundary
 
-Web owns GET `/auth/login`, `/auth/register`, `/auth/activate`, `/auth/oidc/callback`, `/auth/account/security`, and `/auth/assets/*` (including the federation entry); AuthN owns
+Web owns GET `/auth/login`, `/auth/register`, `/auth/activate`, `/auth/oidc/callback`, `/auth/account/security`, `/auth/profile`, and `/auth/assets/*` (including the federation entry); AuthN owns
 `/.well-known/*` and `/auth/*`. Web also publishes `/auth/assets/authguard-remoteEntry.js`. The dedicated `/auth/management/api/*` route rewrites to the AuthZ management API without claiming the business API namespace. The business service Helm Chart retains `/api/*` and `/*`. The
 browser-facing business Web route MUST use that same Gateway origin; a NodePort, port-forward, or
 direct Service URL bypasses Hosted Login routing and is not a valid integration endpoint. Protect
@@ -180,7 +180,7 @@ React applications also complete the default [federation integration](federation
 
 ## 6. Unified OIDC user/workload authentication
 
-Enable `authn.standalone.oidc` in the Authguard runtime configuration only after registering its clients.
+Enable `authn.standalone.oidc_server` in the Authguard runtime configuration only after registering its clients.
 Set `authn.canonical.token.issuer` to the actual public HTTPS Gateway origin. Register the UI application
 with `grant_types: [authorization_code]`, `token_endpoint_auth_method: none`, exact HTTPS
 `redirect_uris`, and scopes `openid`, `profile`, `api`. The shipped first-party UI can use
@@ -233,8 +233,8 @@ codes, SDK TLS/cache/rotation, disabled Principals and absence of browser cookie
 responses through the unified E2E runner (scenario 04); retain the deployed workload/notification (24) and user row-policy (31) cases as well.
 
 Capability discovery uses metadata v2: `bizApp`, `federation.{ldap,oauth2,oidc,saml2}.{enabled,providers}`,
-and the leaf `enabled` flags in `standalone.{password,webauthn,wallet,oidc}`. UI integrations must
-honor both protocol and provider flags. Native RP settings live in `standalone.oidc`; no flat
+and the leaf `enabled` flags in `standalone.{password,webauthn,wallet,oidc_server,mobile}`. UI integrations must
+honor both protocol and provider flags. Native RP settings live in `standalone.oidc_server`; no flat
 `methods` or provider aliases exist. Service CLI accepts only `--config` / `-c` for configuration;
 AuthN's socket comes from `server.authn.api_http_bind`.
 
@@ -256,7 +256,7 @@ password/TOTP, OIDC, wallet and WebAuthn. Federation contains one LDAP/OIDC/SAML
 and the OAuth2 provider map at `authn.federation.oauth2.providers`. Configuration keys
 are snake_case; protocol attribute values and standard claims keep their wire spelling.
 
-AuthZ is ordered `principal_discovery`, `identity`, `scope_delivery`. Discovery LDAP,
+AuthZ is ordered `principal_discovery`, `identity`, `entitlement`, `scope_delivery`. Discovery LDAP,
 SCIM, Keycloak and custom entries are single configurations. Optional TLS uses
 `tls.enabled` / `trust_ca_cert_base64`; bearer `api_key` is the default HTTP
 authentication mode. `private_key_jwt` uses `token_endpoint`, `client_id`, `key_id`,
@@ -294,3 +294,9 @@ standard `X-Forwarded-For` is walked from the trusted boundary, and client-suppl
 prefixes from untrusted peers are ignored. Peer discovery exposes no API port. Verify SMTP TLS, bot rejection, invitation revocation and
 expiry, one-use/concurrency, disabled recipients, mandatory MFA and both switches through the
 unified runner (scenario 25), plus the real activation UI in scenario 40.
+
+## 9. Enterprise resource entitlement
+
+HR/ServiceNow owns corporate directory/group provisioning; AuthGuard maps stable identities and consumes trusted group functional grants. Fine data access belongs to the business platform. When enabled, configure `authz.entitlement` with canonical USER `bootstrap_approvers` (deployment root approvers), `schema_file`, `definitions_file`, verified AuthN-session TLS trust and timeout. Additional approvers are managed at runtime via `/api/v1/entitlement/approvers`. L0 is a standard JSON Schema maintained by platform architects; L1 is the business definitions file. L0 and a default catalog are packaged with the image; select the complete environment catalog with `--set authguard-middleware.authguard.environment=dev|staging|pprd|prod`, which renders `files/entitlement/entitlement-<environment>.yaml` at `authguard-middleware.authguard.entitlement.mountPath`. Startup compiles L0, validates L1 and upserts only accepted definitions; a schema violation rejects registration with the failing instance path.
+
+Mount `authguard/ProfileMenuItem` in the business header and navigate to a host-owned slot loading `authguard/Profile`. Cookie sessions work at the first-party Gateway origin; other hosts may pass their current canonical USER token in `authguard_access_token` in memory. Never supply a management key to employee requests. The profile includes request history, withdrawal, one-step approvals and administrator grant/revocation; self-approval and direct self-grants are denied. Approval only intersects current functional RoleBinding data scope, preserves denies and never grants an Action. Re-login refreshes LDAP groups; current grants apply on the next protected check, subject to already-issued scope TTLs. Preserve existing `scope_delivery` settings and verify scenario 33 plus real production remotes in 42 through the unified runner.

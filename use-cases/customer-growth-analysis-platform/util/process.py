@@ -104,12 +104,20 @@ class E2EProcessHelper:
                     method="POST",
                     headers={"Content-Type": "application/json"},
                 )
-                with request.urlopen(
-                    outgoing,
-                    timeout=15,
-                    context=ssl.create_default_context(cafile=str(self.tls_ca_file))
-                    if secure
-                    else None,
+                # Loopback port-forwards must bypass ambient HTTP/SOCKS proxies;
+                # otherwise the proxy receives the localhost CONNECT and the TLS
+                # handshake to the forwarded service never completes.
+                handlers: list[request.BaseHandler] = [request.ProxyHandler({})]
+                if secure:
+                    handlers.append(
+                        request.HTTPSHandler(
+                            context=ssl.create_default_context(
+                                cafile=str(self.tls_ca_file)
+                            )
+                        )
+                    )
+                with request.build_opener(*handlers).open(
+                    outgoing, timeout=15
                 ) as response:
                     result = json.loads(response.read())
             if "error" in result or "result" not in result:

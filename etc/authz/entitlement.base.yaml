@@ -1,0 +1,10 @@
+# Default L1 entitlement definitions packaged with the AuthGuard image.
+# Platform architects replace this file per environment through the Chart's
+# files/entitlement/entitlement-<environment>.yaml overlay.
+service: customer-growth
+entitlement:
+  - urn: urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/**
+    scopes: [read, execute]
+    conditions:
+      ip_range: ["10.0.0.0/8"]
+      environment: prod

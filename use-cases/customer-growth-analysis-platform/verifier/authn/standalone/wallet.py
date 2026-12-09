@@ -199,18 +199,23 @@ class BitcoinWallet:
 
 class WalletProtocolVerifier(AuthnProtocolVerifier):
     def _bind_wallet(self, port, account_id, signer, expected_amr):
-        """A wallet becomes a login method only after authenticated account linking."""
+        """First login JIT-provisions a wallet account, then explicit linking merges it."""
         primary = self.context.state["standalone"]
         existing = self.postgres_scalar(
             "SELECT COALESCE(MAX(principal_id::text),'') FROM iam_principal_identity "
             f"WHERE provider='wallet' AND issuer='caip-122' AND subject='{self._sql(account_id)}';"
         )
-        if existing:
-            assert existing == primary.principal_id
+        if existing == primary.principal_id:
             return
-        challenge = self._challenge(port, account_id)
-        status, payload = self._verify(port, challenge, signer(challenge["message"]))
-        self.expect_error(status, payload, 403, "account_linking_rejected")
+        if not existing:
+            challenge = self._challenge(port, account_id)
+            status, payload = self._verify(port, challenge, signer(challenge["message"]))
+            jit = self.canonical_login(
+                status, payload, expected_amr=expected_amr, expected_acr=WALLET_ACR
+            )
+            assert (
+                jit.principal_id != primary.principal_id
+            ), "a first wallet login must provision an independent local account"
         challenge = self._challenge(port, account_id)
         status, payload = self._verify(
             port, challenge, signer(challenge["message"]),
@@ -220,6 +225,11 @@ class WalletProtocolVerifier(AuthnProtocolVerifier):
             status, payload, expected_amr=expected_amr,
             expected_acr=WALLET_ACR, expected_principal_id=primary.principal_id,
         )
+        bound = self.postgres_scalar(
+            "SELECT COALESCE(MAX(principal_id::text),'') FROM iam_principal_identity "
+            f"WHERE provider='wallet' AND issuer='caip-122' AND subject='{self._sql(account_id)}';"
+        )
+        assert bound == primary.principal_id, "explicit linking must merge the JIT wallet account"
 
     def _challenge(self, port: int, account_id: str) -> dict[str, Any]:
         status, challenge = self.post(

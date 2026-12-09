@@ -25,6 +25,8 @@ export default defineConfig(({ mode }) => {
         './Overview': './src/federation/authguard_overview.tsx',
         './Policy': './src/federation/authguard_policy.tsx',
         './Principals': './src/federation/authguard_principals.tsx',
+        './Profile': './src/federation/authguard_profile.tsx',
+        './ProfileMenuItem': './src/federation/authguard_profile_menu_item.tsx',
         './AccountSecurity': './src/federation/authguard_account_security.tsx',
         './settings': './src/shared/authguard_settings.ts',
         './LanguageMenuItem': './src/federation/authguard_language_menu_item.tsx',
@@ -41,7 +43,7 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 4173,
       proxy: {
-        '^/auth/(?!login(?:/|$)|account/security(?:/|$)|assets/|management/|@|src/|node_modules/)': authnTarget,
+        '^/auth/(?!login(?:/|$)|account/security(?:/|$)|profile(?:/|$)|assets/|management/|@|src/|node_modules/)': authnTarget,
         '/.well-known': authnTarget,
         '/auth/management': { target: authzTarget, rewrite: authguard_path => authguard_path.replace(/^\/auth\/management/, '') },
         '/api': authzTarget,

@@ -21,13 +21,13 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 #[test]
 fn native_oidc_requires_shared_cache_outside_loopback_development() {
     let mut authn = AuthnProperties::default();
-    authn.standalone.oidc.enabled = true;
+    authn.standalone.oidc_server.enabled = true;
     authn.canonical.token.issuer = "https://login.authguard.example".into();
     let cache = CacheProperties::default();
     assert!(validate_authn(&authn, &cache).is_err());
     authn.canonical.token.issuer = "https://localhost:8443".into();
     validate_authn(&authn, &cache).unwrap();
-    authn.standalone.oidc.enabled = false;
+    authn.standalone.oidc_server.enabled = false;
     authn.standalone.password.totp.enabled = true;
     assert!(validate_authn(&authn, &cache).is_err());
     authn.standalone.password.totp.credential_encryption_key_base64 =
@@ -128,12 +128,12 @@ fn environment_overrides_dynamic_provider_maps() {
 #[test]
 fn environment_creates_nested_map_and_array_values() {
     let value = apply_overrides(
-        "authn: {canonical: {account_linking: {allow_link: {}}}}\n",
-        &[("AUTHGUARD__AUTHN__CANONICAL__ACCOUNT_LINKING__ALLOW_LINK__CORPORATE_DSP[0]", "github")],
+        "authn: {canonical: {account_linking: {support_providers: []}}}\n",
+        &[("AUTHGUARD__AUTHN__CANONICAL__ACCOUNT_LINKING__SUPPORT_PROVIDERS[0]", "oauth2:github")],
     );
     assert_eq!(
-        value["authn"]["canonical"]["account_linking"]["allow_link"]["corporate_dsp"][0],
-        "github"
+        value["authn"]["canonical"]["account_linking"]["support_providers"][0],
+        "oauth2:github"
     );
 }
 
@@ -262,13 +262,10 @@ fn provider_yaml_keeps_protocol_and_linking_policy_separate() {
         r"
 canonical:
   account_linking:
-    strategy: explicit
-    authoritative_providers:
+    support_providers:
     - oidc
-    allow_link:
-      oidc:
-      - oauth2:github
-      - oauth2:wechat
+    - oauth2:github
+    - oauth2:wechat
 federation:
   oidc:
     enabled: true
@@ -322,8 +319,8 @@ federation:
         ["customer-growth-analysis-platform"]
     );
     assert_eq!(config.federation.oauth2.providers["github"].identity.subject, "$.id");
-    assert_eq!(config.canonical.account_linking.strategy, LinkingStrategy::Explicit);
-    assert!(config.canonical.account_linking.allow_link["oidc"].contains("oauth2:github"));
+    assert!(config.canonical.account_linking.support_providers.contains("oidc"));
+    assert!(config.canonical.account_linking.support_providers.contains("oauth2:github"));
 }
 
 #[test]
@@ -722,7 +719,7 @@ fn commented_reference_preserves_opt_in_provider_defaults() {
     assert!(!config.authn.federation.ldap.enabled);
     assert!(!config.authn.federation.oidc.enabled);
     assert!(!config.authn.federation.saml2.enabled);
-    assert!(config.authn.standalone.oidc.clients.is_empty());
+    assert!(config.authn.standalone.oidc_server.clients.is_empty());
 }
 
 #[test]
@@ -740,7 +737,7 @@ fn reference_examples_do_not_register_clients_or_providers_in_deployed_configs()
     let config = AppConfigProperties::load_for_authn(&path).unwrap();
     std::fs::remove_dir_all(directory).unwrap();
     assert!(config.applications.is_empty());
-    assert!(config.authn.standalone.oidc.clients.is_empty());
+    assert!(config.authn.standalone.oidc_server.clients.is_empty());
     assert!(config.authn.federation.oauth2.providers.is_empty());
     assert!(config.authn.standalone.wallet.chains.eip155.is_empty());
 }

@@ -12,3 +12,4 @@ pub use policy::{
 pub use principal::{
     PrincipalHandler, PrincipalHandlerError, PrincipalPage, ResolvedRequestPrincipal,
 };
+pub mod entitlement;

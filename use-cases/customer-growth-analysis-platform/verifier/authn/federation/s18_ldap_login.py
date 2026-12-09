@@ -45,6 +45,10 @@ class E2ES18LdapLoginVerifier(AuthnProtocolVerifier):
                 login | {"principalKind": "WORKLOAD"},
             )
             assert status == 422
+            self.step(
+                "LDAP link requires a live session and rejects duplicate bindings",
+                lambda: self._explicit_link_contract(port, login, first.access_token),
+            )
         assert (
             self.postgres_scalar(
                 f"SELECT count(*) FROM iam_credential WHERE principal_id='{principal}' AND kind='password';"
@@ -57,5 +61,22 @@ class E2ES18LdapLoginVerifier(AuthnProtocolVerifier):
         )
         self.context.state["ldap_login"] = repeated
         self.details.append(
-            "LDAP search/user-bind rejects invalid and injected identities, stores no local password, and issues tokens through the common native OIDC session/code flow; shared LDAP/TOTP replay isolation is additionally covered by scenario 04."
+            "LDAP search/user-bind rejects invalid and injected identities, stores no local password, and issues tokens through the common native OIDC session/code flow; the explicit /link endpoint requires a live session, verifies the directory user bind, and treats a repeated proof as idempotent; shared LDAP/TOTP replay isolation is additionally covered by scenario 04."
+        )
+
+    def _explicit_link_contract(self, port, login, bearer):
+        status, _ = self.post(port, "/auth/federation/ldap/link", login)
+        assert status == 401, "LDAP link must require an authenticated session"
+        status, _ = self.post(
+            port,
+            "/auth/federation/ldap/link",
+            login | {"password": "wrong-password"},
+            bearer=bearer,
+        )
+        assert status == 401, "LDAP link must verify the directory user bind"
+        status, payload = self.post(
+            port, "/auth/federation/ldap/link", login, bearer=bearer
+        )
+        assert status == 200 and payload["principal"]["principalId"], (
+            "repeating the same proven binding must be idempotent"
         )

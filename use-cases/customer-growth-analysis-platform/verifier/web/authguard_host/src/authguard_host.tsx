@@ -9,6 +9,7 @@ import './authguard_host.css'
 const authguard_icon_paths = {
   growth: 'M4 18V6m0 12h16M8 14l4-4 4 2 4-7',
   chevron: 'm6 9 6 6 6-6',
+  profile: 'M20 21v-2a7 7 0 0 0-14 0v2M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8',
   access: 'M12 3 4 7v5c0 5 8 9 8 9s8-4 8-9V7l-8-4Zm-3 9 2 2 4-4',
   workspace: 'M3 4h18v16H3zM3 9h18M9 9v11',
 }
@@ -20,10 +21,12 @@ const authguard_pages = {
   overview: authguard_react.lazy(() => import('authguard/Overview')),
   policy: authguard_react.lazy(() => import('authguard/Policy')),
   principals: authguard_react.lazy(() => import('authguard/Principals')),
+  profile: authguard_react.lazy(() => import('authguard/Profile')),
   accountSecurity: authguard_react.lazy(() => import('authguard/AccountSecurity')),
 }
 
 const authguard_menus = {
+  profile: authguard_react.lazy(() => import('authguard/ProfileMenuItem')),
   language: authguard_react.lazy(() => import('authguard/LanguageMenuItem')),
   theme: authguard_react.lazy(() => import('authguard/ThemeMenuItem')),
   accessManagement: authguard_react.lazy(() => import('authguard/AccessManagementMenuItem')),
@@ -44,8 +47,15 @@ function authguard_host() {
   const [authguard_theme, authguard_set_theme] = authguard_react.useState<'light' | 'dark' | 'system'>('light')
   const [authguard_draft, authguard_set_draft] = authguard_react.useState('Retained workspace')
   const [authguard_open, authguard_set_open] = authguard_react.useState(false)
+  const [authguard_access_token, authguard_set_access_token] = authguard_react.useState('')
   const [authguard_api_token, authguard_set_api_token] = authguard_react.useState(() => new URLSearchParams(location.search).has('policy_fixture') ? 'authguard-browser-fixture-token' : '')
   const [authguard_sign_outs, authguard_set_sign_outs] = authguard_react.useState(0)
+  authguard_react.useEffect(() => {
+    if (!new URLSearchParams(location.search).has('user_fixture')) return
+    let active = true
+    void fetch('/business/session').then(response => response.json()).then(session => { if (active) authguard_set_access_token(session.accessToken) })
+    return () => { active = false }
+  }, [])
   const authguard_dropdown = authguard_react.useRef<HTMLDivElement>(null)
   const [authguard_system_dark, authguard_set_system_dark] = authguard_react.useState(() => matchMedia('(prefers-color-scheme: dark)').matches)
   authguard_react.useEffect(() => {
@@ -94,17 +104,18 @@ function authguard_host() {
   }
   const authguard_props: authguard_remote_props = {
     authguard_api_token,
+    authguard_access_token,
     authguard_locale: authguard_functions ? undefined : authguard_locale,
     authguard_theme: authguard_functions ? undefined : authguard_theme,
     authguard_on_return: () => authguard_navigate(authguard_previous.current),
   }
   const authguard_selection = new URLSearchParams(location.search).get('modules')
   const authguard_only = new URLSearchParams(location.search).get('page') as keyof typeof authguard_pages | null
-  const authguard_remote = { page: authguard_only ? authguard_pages[authguard_only] : null }
-  return <div className="authguard-business-shell" data-authguard-sign-outs={authguard_sign_outs} data-authguard-host-locale={authguard_locale} data-authguard-host-theme={authguard_theme === 'system' ? (authguard_system_dark ? 'dark' : 'light') : authguard_theme}>
+  const authguard_remote = { page: authguard_path.endsWith('/profile') ? authguard_pages.profile : authguard_only ? authguard_pages[authguard_only] : null }
+  return <div className="authguard-business-shell" data-authguard-user-authenticated={Boolean(authguard_access_token)} data-authguard-sign-outs={authguard_sign_outs} data-authguard-host-locale={authguard_locale} data-authguard-host-theme={authguard_theme === 'system' ? (authguard_system_dark ? 'dark' : 'light') : authguard_theme}>
     <header className="authguard-business-header" data-testid="authguard-host-header">
       <div className="authguard-business-brand"><span className="authguard-business-mark"><authguard_components.icon authguard_name="growth"/></span><b>Customer Growth</b></div>
-      <span className="authguard-business-breadcrumb">{authguard_active ? (authguard_t('authguard_access_management')) : (authguard_t('authguard_workspace'))}</span>
+      <span className="authguard-business-breadcrumb">{authguard_active ? (authguard_t(authguard_path.endsWith('/profile') ? 'profile' : 'authguard_access_management')) : (authguard_t('authguard_workspace'))}</span>
       <div className="authguard-business-dropdown" ref={authguard_dropdown} onKeyDown={authguard_event => {
         if (authguard_event.key === 'Escape') {
           authguard_set_open(false)
@@ -123,7 +134,7 @@ function authguard_host() {
                 <authguard_react.Suspense fallback={<div role="status">{authguard_t('connecting')}</div>}>
                   <authguard_component.item {...authguard_props} authguard_on_locale_change={authguard_set_locale} authguard_on_theme_change={authguard_set_theme}
                     authguard_disabled={new URLSearchParams(location.search).has('access_disabled')}
-                    authguard_on_access_management={() => authguard_navigate('/access-management')} authguard_on_api_token_change={authguard_set_api_token}
+                    authguard_on_profile={() => authguard_navigate('/access-management/profile')} authguard_on_access_management={() => authguard_navigate('/access-management')} authguard_on_api_token_change={authguard_set_api_token}
                     authguard_on_sign_out={async () => {
                       const authguard_response = await fetch('/auth/logout', { method: 'POST' })
                       if (!authguard_response.ok) throw new Error('Sign out failed')
@@ -135,6 +146,7 @@ function authguard_host() {
             })}
           </div> : <><div className="authguard-business-menu-navigation">
             <button data-testid="authguard-host-access" onClick={() => authguard_navigate('/access-management')}><authguard_components.icon authguard_name="access"/>{authguard_t('authguard_access_management')}</button>
+<button data-testid="authguard-host-open-profile" onClick={() => authguard_navigate('/access-management/profile')}><authguard_components.icon authguard_name="profile"/>{authguard_t('profile')}</button>
             <button data-testid="authguard-workspace" onClick={() => authguard_navigate(authguard_previous.current)}><authguard_components.icon authguard_name="workspace"/>{authguard_t('authguard_back')}</button>
           </div>
           <div className="authguard-business-preferences">

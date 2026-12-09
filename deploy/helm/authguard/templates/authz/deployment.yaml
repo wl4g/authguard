@@ -23,6 +23,7 @@ spec:
     metadata:
       annotations:
         checksum/config: {{ include "authguard.runtimeConfigChecksum" . }}
+        checksum/entitlement: {{ include "authguard.entitlementChecksum" . }}
         checksum/secrets: {{ .Values.secrets | toJson | sha256sum }}
         {{- if eq $provider "vault" }}
         {{- include "authguard.vaultAnnotations" $role | nindent 8 }}
@@ -63,6 +64,8 @@ spec:
             capabilities: { drop: ["ALL"] }
           env:
             {{- include "authguard.roleSecretEnv" $role | nindent 12 }}
+            - name: AUTHGUARD__AUTHZ__ENTITLEMENT__DEFINITIONS_FILE
+              value: {{ .Values.authguard.entitlement.mountPath | quote }}
           ports:
             - { name: authz-grpc, containerPort: {{ include "authguard.serverPort" (dict "root" . "role" "authz" "bind" "ext_auth_grpc_bind") }}, protocol: TCP }
             - { name: scope-grpc, containerPort: {{ include "authguard.serverPort" (dict "root" . "role" "authz" "bind" "scope_grpc_bind") }}, protocol: TCP }
@@ -104,6 +107,10 @@ spec:
             - name: config
               mountPath: /etc/authguard
               readOnly: true
+            - name: entitlement
+              mountPath: {{ .Values.authguard.entitlement.mountPath | quote }}
+              subPath: entitlement.yaml
+              readOnly: true
             - name: tmp
               mountPath: /tmp
       volumes:
@@ -111,6 +118,9 @@ spec:
         - name: config
           configMap:
             name: {{ include "authguard.fullname" . }}-config
+        - name: entitlement
+          configMap:
+            name: {{ include "authguard.fullname" . }}-entitlement
         - name: tmp
           emptyDir: {}
       {{- with .Values.authguard.authz.nodeSelector }}

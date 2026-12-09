@@ -63,7 +63,7 @@ app.kubernetes.io/component: web
 {{- fail "authguard.authguard-config must contain the full authguard.yaml content" -}}
 {{- end -}}
 {{- $renderedConfig := $runtimeConfig -}}
-{{- $wireVariables := list "client_id" "client_secret" "code" "redirect_uri" "kind" "search" "offset" "limit" -}}
+{{- $wireVariables := list "client_id" "client_secret" "code" "phone" "redirect_uri" "kind" "search" "offset" "limit" -}}
 {{- range $name := $wireVariables -}}
 {{- $renderedConfig = replace (printf "{{%s}}" $name) (printf "__AUTHGUARD_WIRE_%s__" (upper $name)) $renderedConfig -}}
 {{- end -}}
@@ -173,4 +173,14 @@ app.kubernetes.io/component: web
 
 {{- define "authguard.gatewayPeersHost" -}}
 {{- printf "%s.%s.svc" (include "authguard.gatewayPeersName" .) .Release.Namespace -}}
+{{- end -}}
+
+{{/* The deployment environment selects its complete L1 entitlement catalog. */}}
+{{- define "authguard.entitlementFile" -}}
+{{- $path := printf "files/entitlement/entitlement-%s.yaml" .Values.authguard.environment -}}
+{{- required (printf "authguard.environment=%s requires %s" .Values.authguard.environment $path) (.Files.Get $path) -}}
+{{- end -}}
+
+{{- define "authguard.entitlementChecksum" -}}
+{{- include "authguard.entitlementFile" . | sha256sum -}}
 {{- end -}}

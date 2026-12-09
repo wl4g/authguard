@@ -33,6 +33,7 @@ struct RuntimeComponents {
     authorization: DefaultAuthorizationHandler,
     cache: Arc<dyn IAuthorizationCache>,
     metrics: AuthzMetrics,
+    employee_apis: Option<Router>,
 }
 
 #[derive(Clone)]
@@ -81,7 +82,7 @@ impl AuthguardServer {
             authguard.management.enabled = config.mgmt.enabled,
             "starting Authguard runtime"
         );
-        let runtime = RuntimeComponents::open(metrics).await?;
+        let runtime = RuntimeComponents::init(metrics).await?;
         if config.server.authz.api_http_bind.is_some() && config.server.authz.api_key.is_empty() {
             tracing::warn!(
                 "AuthGuard API requests are disabled because server.authz.api_key is empty"
@@ -96,6 +97,7 @@ impl AuthguardServer {
             runtime.policy.clone(),
             runtime.principals,
             runtime.metrics.clone(),
+            runtime.employee_apis,
         )
         .await?;
         Self::spawn_management_plane(
@@ -121,9 +123,11 @@ impl AuthguardServer {
         principals: PrincipalHandler,
         metrics: AuthzMetrics,
         config: &AppConfigProperties,
+        employee_apis: Option<Router>,
     ) -> Router {
         let routes = ApiRoutes::new(policy, principals, Some(config.server.authz.api_key.clone()))
             .with_registration(config)
+            .with_employee_apis(employee_apis)
             .router();
         Self::instrument_http(routes, metrics, config)
     }
@@ -222,6 +226,7 @@ impl AuthguardServer {
         policy: PolicyHandler,
         principals: PrincipalHandler,
         metrics: AuthzMetrics,
+        employee_apis: Option<Router>,
     ) -> anyhow::Result<()> {
         let config = AppConfig::get();
         if config.server.authz.api_http_bind.is_none() {
@@ -231,7 +236,7 @@ impl AuthguardServer {
         let listener = tokio::net::TcpListener::bind(address)
             .await
             .with_context(|| format!("bind AuthGuard API listener {address}"))?;
-        let routes = Self::api_router(policy, principals, metrics, &config);
+        let routes = Self::api_router(policy, principals, metrics, &config, employee_apis);
         let shutdown = supervisor.shutdown_signal();
         let tls = config.server.tls.clone();
         supervisor.spawn(async move {
@@ -388,28 +393,29 @@ impl RuntimeComponents {
     /// themselves, principal discovery is assembled by
     /// [`PrincipalDiscoveryComponent`], and the policy runtime opens against
     /// the shared repositories.
-    async fn open(metrics: AuthzMetrics) -> anyhow::Result<Self> {
+    async fn init(metrics: AuthzMetrics) -> anyhow::Result<Self> {
         let config = AppConfig::get();
-        let cache = cache::open().await?;
+        let cache = cache::init().await?;
         tracing::info!(
             authguard.cache.provider = %config.cache.provider,
             "authorization scope cache is ready"
         );
-        let (policy_repository, principal_repository): (
+        let (policy_repository, principal_repository, entitlement_repository): (
             Arc<dyn storage::PolicyRepository>,
             Arc<dyn storage::PrincipalRepository>,
+            Arc<dyn storage::EntitlementRepository>,
         ) = match config.storage.provider.to_ascii_lowercase().as_str() {
             "sqlite" => {
                 let repository = Arc::new(
                     storage::AuthzSqliteRepository::connect(&config.storage.sqlite).await?,
                 );
-                (repository.clone(), repository)
+                (repository.clone(), repository.clone(), repository)
             }
             "postgres" => {
                 let repository = Arc::new(
                     storage::AuthzPostgresRepository::connect(&config.storage.postgres).await?,
                 );
-                (repository.clone(), repository)
+                (repository.clone(), repository.clone(), repository)
             }
             provider => anyhow::bail!("unsupported IAM storage provider `{provider}`"),
         };
@@ -418,7 +424,17 @@ impl RuntimeComponents {
             "authorization storage is ready"
         );
         let principals = PrincipalDiscoveryComponent::new(principal_repository.clone())?.handler();
-        let policy = PolicyHandler::open(
+        let entitlement = crate::handler::entitlement::Entitlement::init(
+            &config.authz.entitlement,
+            entitlement_repository,
+            principal_repository.clone(),
+        )
+        .await?;
+        let employee_apis = entitlement
+            .clone()
+            .map(|service| crate::router::EntitlementRoutes::router(service, &config))
+            .transpose()?;
+        let policy = PolicyHandler::init(
             policy_repository,
             principal_repository,
             metrics.clone(),
@@ -448,8 +464,9 @@ impl RuntimeComponents {
             AccessContextSigner::new(&config.authz.scope_delivery.direct_context_hmac_key)
                 .context("configure direct access-context signing key")?,
             resign,
-        );
-        Ok(Self { policy, principals, authorization, cache, metrics })
+        )
+        .with_entitlement(entitlement);
+        Ok(Self { policy, principals, authorization, cache, metrics, employee_apis })
     }
 
     /// Opens the RS256 resign-JWT signing key from its base64 key.

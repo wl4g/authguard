@@ -1,4 +1,5 @@
 pub mod authorization;
+mod entitlement;
 mod invitation;
 pub mod policy;
 pub mod principal;
@@ -25,6 +26,7 @@ pub struct ApiRoutes {
     principals: PrincipalHandler,
     authenticator: ApiAuthenticator,
     invitations: Option<crate::handler::invitation::InvitationHandler>,
+    employee_apis: Option<Router>,
 }
 
 #[derive(Clone)]
@@ -112,6 +114,7 @@ impl ApiRoutes {
             principals,
             authenticator: ApiAuthenticator::new(api_token),
             invitations: None,
+            employee_apis: None,
         }
     }
 
@@ -133,10 +136,20 @@ impl ApiRoutes {
         if let Some(handler) = self.invitations {
             routes = routes.merge(invitation::InvitationRoutes::router(handler));
         }
-        routes.route_layer(middleware::from_fn_with_state(
+        let routes = routes.route_layer(middleware::from_fn_with_state(
             self.authenticator,
             ApiAuthenticator::authenticate,
-        ))
+        ));
+        match self.employee_apis {
+            Some(employee_apis) => routes.merge(employee_apis),
+            None => routes,
+        }
+    }
+
+    #[must_use]
+    pub fn with_employee_apis(mut self, routes: Option<Router>) -> Self {
+        self.employee_apis = routes;
+        self
     }
 }
 
@@ -196,6 +209,7 @@ impl HttpMetrics {
 }
 
 pub use authorization::EnvoyAuthzRoutes;
+pub use entitlement::EntitlementRoutes;
 
 #[cfg(test)]
 #[path = "../../tests/router/mod.rs"]

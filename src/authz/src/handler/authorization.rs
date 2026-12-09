@@ -74,6 +74,7 @@ pub struct DefaultAuthorizationHandler {
     /// Re-signs the JWT for the business microservice when enabled; `None`
     /// strips the original token header without replacement.
     resign: Option<ResignSigner>,
+    entitlement: Option<Arc<super::entitlement::Entitlement>>,
 }
 
 #[derive(Clone)]
@@ -132,7 +133,17 @@ impl DefaultAuthorizationHandler {
             scope_delivery,
             direct_context_signer,
             resign,
+            entitlement: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_entitlement(
+        mut self,
+        entitlement: Option<Arc<super::entitlement::Entitlement>>,
+    ) -> Self {
+        self.entitlement = entitlement;
+        self
     }
 }
 
@@ -592,6 +603,17 @@ impl TryFrom<CheckRequest> for WorkloadRequest {
 }
 
 impl WorkloadRequest {
+    fn evaluation_context(&self, identity: &AuthenticatedPrincipalContext) -> EvaluationContext {
+        let mut context = EvaluationContext {
+            source_ip: self.source_ip,
+            request_method: Some(self.method.clone()),
+            secure_transport: Some(self.secure_transport),
+            claims: identity.trusted_claims.clone().into_iter().collect(),
+        };
+        context.claims.insert("principal_kind".into(), identity.kind.as_str().into());
+        context
+    }
+
     fn business_cookies(&self) -> Option<String> {
         self.headers.get("cookie").map(|header| {
             header
@@ -842,6 +864,28 @@ impl DefaultAuthorizationHandler {
             .transpose()
     }
 
+    async fn narrow_entitlement(
+        &self,
+        identity: &AuthenticatedPrincipalContext,
+        principal_id: &str,
+        resource: &authguard_common::model::ResourceUrn,
+        scope: Option<&mut AuthorizationScope>,
+    ) -> Result<(), CheckFailure> {
+        if identity.kind == authguard_common::model::PrincipalKind::User {
+            if let (Some(entitlement), Some(scope)) = (&self.entitlement, scope) {
+                entitlement.scope(principal_id, resource, scope).await.map_err(|_| {
+                    CheckFailure {
+                        status: HttpStatusCode::ServiceUnavailable,
+                        metric_reason: "entitlement storage unavailable",
+                        code: "entitlement_unavailable",
+                        message: "resource entitlement are unavailable",
+                    }
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     async fn evaluate_request(
         &self,
         request: &WorkloadRequest,
@@ -900,13 +944,7 @@ impl DefaultAuthorizationHandler {
             authguard.policy_revision = catalog.policy().revision,
             "resolved HTTP request to authorization resource"
         );
-        let mut context = EvaluationContext {
-            source_ip: request.source_ip,
-            request_method: Some(request.method.clone()),
-            secure_transport: Some(request.secure_transport),
-            claims: identity.trusted_claims.clone().into_iter().collect(),
-        };
-        context.claims.insert("principal_kind".into(), identity.kind.as_str().into());
+        let context = request.evaluation_context(&identity);
         let decision = catalog.authorize(&AuthorizationRequest {
             principal_id: resolved.principal_id.clone(),
             group_principal_ids: resolved.group_principal_ids.clone(),
@@ -920,7 +958,7 @@ impl DefaultAuthorizationHandler {
         if let Some(role_binding_id) = decision.role_binding_id.as_deref() {
             span.record("authguard.role_binding.id", role_binding_id);
         }
-        let authorization_scope = decision.allowed.then(|| {
+        let mut authorization_scope = decision.allowed.then(|| {
             catalog.authorization_scope(
                 &resolved.principal_id,
                 &resolved.group_principal_ids,
@@ -928,6 +966,13 @@ impl DefaultAuthorizationHandler {
                 &context,
             )
         });
+        self.narrow_entitlement(
+            &identity,
+            &resolved.principal_id,
+            &route.resource_urn,
+            authorization_scope.as_mut(),
+        )
+        .await?;
         if let Some(scope) = authorization_scope.as_ref() {
             span.record("authguard.scope.allow_count", scope.allow_resource_urns.len());
             span.record("authguard.scope.deny_count", scope.deny_resource_urns.len());

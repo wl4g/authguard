@@ -183,7 +183,7 @@ impl RegistrationProperties {
     ///
     /// # Errors
     /// Rejects missing bot/mail settings and invalid policy bounds.
-    pub fn validate(&self, linking_enabled: bool) -> anyhow::Result<()> {
+    pub fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
             !self.challenge_ttl.is_zero() && self.challenge_ttl <= Duration::from_hours(24),
             "registration.challenge_ttl must be within 1 second and 24 hours"
@@ -211,7 +211,7 @@ impl RegistrationProperties {
                 "public registration requires valid Turnstile keys, action and timeout"
             );
         }
-        if self.public.enabled || linking_enabled {
+        if self.public.enabled {
             let smtp = &self.smtp;
             anyhow::ensure!(
                 smtp.enabled

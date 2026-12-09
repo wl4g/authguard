@@ -54,8 +54,7 @@ fn activation(email: &str) -> AccountActivation {
                 ("email".into(), json!(email)),
                 ("email_verified".into(), json!(true)),
             ]),
-        }
-        .with_binding_profile(),
+        },
         password_id: authguard_common::utils::new_id(),
         email: email.into(),
         password_hash: "test-password-hash".into(),
@@ -240,11 +239,6 @@ where
             .expect("resolve authoritative identity"),
         Some(principal.clone())
     );
-    assert!(repository
-        .principal_has_provider(&principal.id, "corporate-dsp")
-        .await
-        .expect("check authoritative provider"));
-
     assert_eq!(
         repository.bind_identity(&principal.id, &github).await.expect("bind secondary identity"),
         principal

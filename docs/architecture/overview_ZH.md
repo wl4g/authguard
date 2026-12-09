@@ -34,7 +34,8 @@ standalone 与 LDAP 密码共用 Principal 级 TOTP 校验。JIT 在验证身份
 
 Canonical 身份链路是 `(provider, issuer, subject) -> identity binding -> principal_id`。
 AuthZ 只消费稳定 USER/WORKLOAD/GROUP ID，不消费 Provider 凭据；相同 email 不自动
-合并账号。通用模式的 standalone/first-login 不得绕过企业账号治理。
+合并账号：首次登录按 `(provider, issuer, subject)` JIT 创建独立 Principal，只有显式关联
+（管理员预绑定或用户自助）才能合并身份。
 
 AuthN 与 AuthZ 读取同一份 `authguard.yaml`，共享 canonical IAM 持久化与瞬态 cache
 适配器，模块所有权分别保持独立。需要隔离的 2C/2B 域应使用独立 issuer、密钥、数据、

@@ -20,7 +20,7 @@ class E2ES17Saml2LoginVerifier(AuthnProtocolVerifier):
         """Reuse the deployed Keycloak SAML realm and real Envoy listener."""
 
     def init(self, context: VerificationContext) -> None:
-        """Principal materialization is performed by the verified SAML proof."""
+        """The verified SAML proof JIT-provisions one independent local Principal."""
 
     def _verify_protocol(self) -> AuthenticatedLogin:
         with self._forward_service(
@@ -95,6 +95,9 @@ class E2ES17Saml2LoginVerifier(AuthnProtocolVerifier):
                     self.authn_issuer + "/auth/account/security", timeout=30000
                 )
                 expect(page.get_by_test_id("account-security-page")).to_be_visible()
+                expect(
+                    page.get_by_test_id("account-profile-completion")
+                ).to_be_visible()
                 assert replies == [200]
                 assert callbacks and callbacks[-1][0] == 303
                 cookies = callbacks[-1][1]

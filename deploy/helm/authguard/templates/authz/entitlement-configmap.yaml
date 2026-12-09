@@ -1,0 +1,12 @@
+{{- if .Values.authguard.authz.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "authguard.fullname" . }}-entitlement
+  labels:
+    {{- include "authguard.labels" . | nindent 4 }}
+    app.kubernetes.io/component: authz
+data:
+  entitlement.yaml: |
+{{ include "authguard.entitlementFile" . | trim | indent 4 }}
+{{- end }}

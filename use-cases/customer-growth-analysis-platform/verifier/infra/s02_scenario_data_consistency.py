@@ -61,7 +61,7 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
         # Commented examples are documentation, not enabled runtime fixtures.
         # The independent use-case configuration defines integration coverage.
         for section, protocols in (
-            ("standalone", ("password", "oidc", "wallet", "webauthn")),
+            ("standalone", ("password", "oidc_server", "mobile", "wallet", "webauthn")),
             ("federation", ("ldap", "oidc", "saml2", "oauth2")),
         ):
             configured = reference.get("authn", {}).get(section, {})
@@ -83,9 +83,9 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
             errors.append(
                 "AuthN runtime sections must be canonical, resign, standalone, federation in that order"
             )
-        if list(authz) != ["principal_discovery", "identity", "scope_delivery"]:
+        if list(authz) != ["principal_discovery", "identity", "entitlement", "scope_delivery"]:
             errors.append(
-                "AuthZ runtime sections must be principal_discovery, identity, scope_delivery in that order"
+                "AuthZ runtime sections must be principal_discovery, identity, entitlement, scope_delivery in that order"
             )
         server = runtime.get("server", {})
         if any(
@@ -177,7 +177,10 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
         def no_file_sources(value, path=()):
             if isinstance(value, dict):
                 for name, child in value.items():
-                    if str(name).endswith("_file"):
+                    if str(name).endswith("_file") and (*path, str(name)) not in {
+                        ("authz", "entitlement", "schema_file"),
+                        ("authz", "entitlement", "definitions_file"),
+                    }:
                         errors.append(
                             "runtime file fallback must be removed: "
                             + ".".join((*path, str(name)))
@@ -190,11 +193,15 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
         no_file_sources(runtime)
         canonical = authn.get("canonical", {})
         expected_linking = (
-            scenario_data.get("authn", {}).get("account_linking", {}).get("strategy")
+            scenario_data.get("authn", {})
+            .get("account_linking", {})
+            .get("support_providers")
         )
-        if canonical.get("account_linking", {}).get("strategy") != expected_linking:
+        if set(
+            canonical.get("account_linking", {}).get("support_providers") or []
+        ) != set(expected_linking or []):
             errors.append(
-                "Runtime canonical account-linking strategy differs from the scenario data"
+                "Runtime canonical account-linking support providers differ from the scenario data"
             )
         opaque_maps = {
             "headers",
@@ -210,7 +217,6 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
             "applications",
             "providers",
             "clients",
-            "allow_link",
             "eip155",
             "bip122",
         }
@@ -347,6 +353,8 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
             "/directory/v1/<kind>/search": "get",
             "/directory/v1/<kind>": "post",
             "/directory/v1/<kind>/<identifier>": "route",
+            "/sms/send": "post",
+            "/sms/code": "get",
         }
         actual_mock_endpoints = {
             endpoint: method
@@ -381,12 +389,20 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
         )
         if missing := [value for value in wire_contracts if value not in mock_idp]:
             errors.append(f"mock IdP wire/docs contracts are incomplete: {missing}")
-        if (
-            linking.get("strategy") != "first-login"
-            or linking.get("auto_binding_attribute") != "email"
-        ):
+        expected_support = {
+            "ldap",
+            "oidc",
+            "saml2",
+            "oauth2:github",
+            "oauth2:google",
+            "oauth2:wechat",
+            "oauth2:qq",
+            "oauth2:wecom",
+            "oauth2:entraid",
+        }
+        if set(linking.get("support_providers", [])) != expected_support:
             errors.append(
-                "AuthN 2C scenario data must use first-login with explicit trusted binding attributes"
+                "AuthN scenario data must expose explicit linking for the configured federation providers"
             )
         keycloak_users = keycloak.get("users", [])
         keycloak_groups = keycloak.get("groups", [])

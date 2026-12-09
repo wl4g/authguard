@@ -10,17 +10,11 @@ use std::sync::Arc;
 pub(crate) struct OidcStandaloneRouter;
 
 impl OidcStandaloneRouter {
-    pub(crate) fn keys(oidc: Arc<OidcIssuer>) -> Router {
-        let cors = OidcStandaloneHandler::cors_layer(oidc.oidc_properties());
-        Router::new()
-            .route("/auth/oidc/jwks", get(OidcStandaloneHandler::jwks).layer(cors))
-            .with_state(oidc)
-    }
     pub(crate) fn router(handler: Arc<OidcStandaloneHandler>) -> Router {
-        let cors = OidcStandaloneHandler::cors_layer(&handler.oidc.config.standalone.oidc);
+        let cors = OidcStandaloneHandler::cors_layer(&handler.oidc.config.standalone.oidc_server);
         Router::new()
-            .route("/auth/oidc/{operation}", any(OidcStandaloneHandler::unsupported))
             .route("/.well-known/openid-configuration", get(OidcStandaloneHandler::discovery))
+            .route("/auth/oidc/{operation}", any(OidcStandaloneHandler::unsupported))
             .route(
                 "/auth/oidc/token",
                 post(OidcStandaloneHandler::token)
@@ -35,5 +29,12 @@ impl OidcStandaloneRouter {
                 Router::new().route("/auth/oidc/authorize", get(OidcStandaloneHandler::authorize)),
             )
             .with_state(handler)
+    }
+
+    pub(crate) fn jwks_router(oidc: Arc<OidcIssuer>) -> Router {
+        let cors = OidcStandaloneHandler::cors_layer(oidc.oidc_properties());
+        Router::new()
+            .route("/auth/oidc/jwks", get(OidcStandaloneHandler::jwks).layer(cors))
+            .with_state(oidc)
     }
 }
