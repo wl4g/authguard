@@ -959,13 +959,13 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
         self.details.append('Metadata v2 leaf flags independently control password, passkey and each federation provider; group and provider flags must both allow the method. LDAP-only TOTP and passkey-only identifiers render correctly.')
 
     def authguard_check_24_profile_remote_and_self_service(self):
-        catalog = json.loads((authguard_root / 'etc/entitlements-urns.json').read_text())
+        catalog = json.loads((authguard_root / 'etc/entitlement-urns-example.json').read_text())
         history = []
         grants = []
         approver = {'enabled': False}
         def employee_api(route):
             # Only the employee HTTP contract is a fixture; the remote ESM and React UI are real.
-            path = urlparse(route.request.url).path.rsplit('/entitlements', 1)[-1]
+            path = urlparse(route.request.url).path.rsplit('/entitlement', 1)[-1]
             assert 'authorization' not in route.request.headers, 'Profile must not send a management token'
             if route.request.method == 'POST' and path == '/requests':
                 body = route.request.post_data_json
@@ -976,7 +976,7 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
                 route.fulfill(status=204); return
             result = {'/me': {'principal_id': 'authguard-browser-reviewer', 'display_name': 'Directory employee', 'is_approver': approver['enabled']}, '/catalog': catalog, '/grants': grants, '/managed-grants': [], '/approvals': {'items': [], 'next_cursor': None}, '/requests': {'items': history, 'next_cursor': None}}
             route.fulfill(status=200, json=result[path])
-        self.authguard_page.route('**/auth/management/api/v1/entitlements/**', employee_api)
+        self.authguard_page.route('**/auth/management/api/v1/entitlement/**', employee_api)
         page = self.authguard_page
         page.goto(self.authguard_origin + '/jobs?menu_items=profile,language,theme,returnToWorkspace')
         page.get_by_test_id('authguard-business-draft').fill('Preserved during Profile')
@@ -1014,7 +1014,7 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
         page.get_by_test_id('authguard-menu-profile').click()
         page.get_by_test_id('profile-approvals').click()
         page.get_by_test_id('entitlement-grant-principal').fill('019c3a51-0000-7000-8000-000000000020')
-        page.get_by_test_id('entitlement-grant-resource').select_option(catalog['entitlements'][-1]['urn'])
+        page.get_by_test_id('entitlement-grant-resource').select_option(catalog['entitlement'][-1]['urn'])
         expect(page.get_by_role('button', name='Grant access', exact=True)).to_be_enabled()
         for width in (390, 1440, 1920):
             page.set_viewport_size({'width': width, 'height': 1000})
@@ -1038,12 +1038,12 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
             route.fulfill(status=200, json={'principal': {'principalId': 'authguard-browser-reviewer', 'kind': 'USER', 'stableGroupIds': [], 'trustedClaims': {}, 'amr': ['pwd']}})
         def api(route):
             assert route.request.headers.get('authorization') == 'Bearer ' + canonical
-            path = urlparse(route.request.url).path.rsplit('/entitlements', 1)[-1]
+            path = urlparse(route.request.url).path.rsplit('/entitlement', 1)[-1]
             seen.append(path)
-            result = {'/me': {'principal_id': 'authguard-browser-reviewer', 'display_name': 'Business user', 'is_approver': False}, '/catalog': {'service': 'customer-growth', 'entitlements': [], 'condition_types': {}}, '/grants': [], '/requests': {'items': [], 'next_cursor': None}}
+            result = {'/me': {'principal_id': 'authguard-browser-reviewer', 'display_name': 'Business user', 'is_approver': False}, '/catalog': {'service': 'customer-growth', 'entitlement': [], 'condition_types': {}}, '/grants': [], '/requests': {'items': [], 'next_cursor': None}}
             route.fulfill(status=200, json=result[path])
         page.route('**/auth/session', session)
-        page.route('**/auth/management/api/v1/entitlements/**', api)
+        page.route('**/auth/management/api/v1/entitlement/**', api)
         with page.expect_response('**/business/session'):
             page.goto(self.authguard_origin + '/jobs?menu_items=profile&user_fixture=1&policy_fixture=1')
         expect(page.locator('.authguard-business-shell')).to_have_attribute('data-authguard-user-authenticated', 'true')

@@ -83,9 +83,9 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
             errors.append(
                 "AuthN runtime sections must be canonical, resign, standalone, federation in that order"
             )
-        if list(authz) != ["principal_discovery", "identity", "entitlements", "scope_delivery"]:
+        if list(authz) != ["principal_discovery", "identity", "entitlement", "scope_delivery"]:
             errors.append(
-                "AuthZ runtime sections must be principal_discovery, identity, entitlements, scope_delivery in that order"
+                "AuthZ runtime sections must be principal_discovery, identity, entitlement, scope_delivery in that order"
             )
         server = runtime.get("server", {})
         if any(
@@ -178,8 +178,8 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
             if isinstance(value, dict):
                 for name, child in value.items():
                     if str(name).endswith("_file") and (*path, str(name)) not in {
-                        ("authz", "entitlements", "schema_file"),
-                        ("authz", "entitlements", "definitions_file"),
+                        ("authz", "entitlement", "schema_file"),
+                        ("authz", "entitlement", "definitions_file"),
                     }:
                         errors.append(
                             "runtime file fallback must be removed: "

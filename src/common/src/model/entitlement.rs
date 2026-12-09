@@ -13,7 +13,7 @@ use super::{PathPattern, ResourceUrn, SegmentPattern, UrnPattern};
 #[serde(deny_unknown_fields)]
 pub struct EntitlementDefinitions {
     pub service: String,
-    pub entitlements: Vec<EntitlementDefinition>,
+    pub entitlement: Vec<EntitlementDefinition>,
 }
 
 /// One configurable URN expression with its scopes and runtime conditions.
@@ -51,11 +51,11 @@ impl EntitlementDefinitions {
             "entitlement service must be a stable ASCII name"
         );
         anyhow::ensure!(
-            !self.entitlements.is_empty() && self.entitlements.len() <= 4096,
-            "definitions require 1 to 4096 entitlements"
+            !self.entitlement.is_empty() && self.entitlement.len() <= 4096,
+            "definitions require 1 to 4096 entitlement"
         );
         let mut urns = BTreeSet::new();
-        for definition in &self.entitlements {
+        for definition in &self.entitlement {
             anyhow::ensure!(
                 definition.urn.len() <= 2048
                     && definition.urn.trim() == definition.urn
@@ -91,7 +91,7 @@ impl EntitlementDefinitions {
 
     #[must_use]
     pub fn definition(&self, urn: &str) -> Option<&EntitlementDefinition> {
-        self.entitlements.iter().find(|definition| definition.urn == urn)
+        self.entitlement.iter().find(|definition| definition.urn == urn)
     }
 
     /// Returns whether any registered definition governs the resource region.
@@ -110,7 +110,7 @@ impl EntitlementDefinitions {
             tenant: SegmentPattern::Exact(resource.tenant.clone()),
             path,
         };
-        self.entitlements.iter().any(|definition| {
+        self.entitlement.iter().any(|definition| {
             UrnPattern::from_str(&definition.urn)
                 .is_ok_and(|pattern| pattern.intersection(&region).is_some())
         })

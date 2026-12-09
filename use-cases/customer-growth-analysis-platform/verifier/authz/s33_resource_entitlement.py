@@ -6,6 +6,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import copy
 import json
+from pathlib import Path
+import shutil
+import tempfile
 import time
 
 import yaml
@@ -20,7 +23,7 @@ from util.ldap import E2ELdap
 from verifier.authn.authn_protocol import AuthnProtocolVerifier
 
 
-class E2ES33ResourceEntitlementsVerifier(AuthnProtocolVerifier):
+class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
     scenario_id = "33"
     title = (
         "Enterprise LDAP groups, self-service resource requests and one-step approvals"
@@ -37,7 +40,7 @@ class E2ES33ResourceEntitlementsVerifier(AuthnProtocolVerifier):
         status, text, response = self._http_response(
             self.port,
             E2EOtherDefinitions.AUTHN_HOST,
-            "/auth/management/api/v1/entitlements" + path,
+            "/auth/management/api/v1/entitlement" + path,
             method=method,
             headers={**credentials, **(headers or {})},
             json_body=body,
@@ -106,12 +109,14 @@ class E2ES33ResourceEntitlementsVerifier(AuthnProtocolVerifier):
 
     def chart_catalog(self):
         chart = E2EOtherDefinitions.PROJECT_ROOT / "deploy/helm/authguard"
-        schema = E2EOtherDefinitions.PROJECT_ROOT / "etc/entitlements-schema.json"
-        definitions = E2EOtherDefinitions.PROJECT_ROOT / "etc/entitlements-urns.json"
+        environment = "dev"
+        relative = f"files/entitlement/entitlement-{environment}.yaml"
+        original = (chart / relative).read_text()
+        changed = original + "# catalog revision\n"
 
-        def render(arguments):
+        def render(source):
             output = self._run(
-                ("helm", "template", "entitlement-contract", str(chart), *arguments)
+                ("helm", "template", "entitlement-contract", str(source))
             ).output
             return {
                 resource["metadata"]["name"]: resource
@@ -119,15 +124,12 @@ class E2ES33ResourceEntitlementsVerifier(AuthnProtocolVerifier):
                 if resource and resource["kind"] in ("Deployment", "ConfigMap")
             }
 
-        first = render(())
-        second = render(
-            (
-                "--set-file",
-                "authguard.entitlements-schema-config=" + str(schema),
-                "--set-file",
-                "authguard.entitlements-urns-config=" + str(definitions),
-            )
-        )
+        first = render(chart)
+        with tempfile.TemporaryDirectory() as directory:
+            changed_chart = Path(directory) / "authguard"
+            shutil.copytree(chart, changed_chart)
+            (changed_chart / relative).write_text(changed)
+            second = render(changed_chart)
         for role in ("authn", "authz"):
             name = next(
                 name
@@ -144,16 +146,38 @@ class E2ES33ResourceEntitlementsVerifier(AuthnProtocolVerifier):
             )
             assert before["checksum/config"] == after["checksum/config"]
             if role == "authz":
-                assert before["checksum/entitlements"] != after["checksum/entitlements"]
+                assert before["checksum/entitlement"] != after["checksum/entitlement"]
             else:
-                assert before == after, "A schema/definition change must not roll AuthN"
-        assert any(
-            resource["kind"] == "ConfigMap"
-            and resource.get("data", {}).get("entitlements-schema.json", "").strip()
-            == schema.read_text().strip()
-            and resource.get("data", {}).get("entitlements-urns.json", "").strip()
-            == definitions.read_text().strip()
+                assert before == after, "An entitlement catalog change must not roll AuthN"
+        def claim(resources):
+            return next(
+                resource
+                for resource in resources.values()
+                if resource["kind"] == "ConfigMap"
+                and "entitlement.yaml" in resource.get("data", {})
+            )
+
+        assert claim(first)["data"]["entitlement.yaml"].strip() == original.strip()
+        assert claim(second)["data"]["entitlement.yaml"].strip() == changed.strip()
+        authz = next(
+            resource
             for resource in second.values()
+            if resource["kind"] == "Deployment"
+            and resource["metadata"]
+            .get("labels", {})
+            .get("app.kubernetes.io/component")
+            == "authz"
+        )
+        pod = authz["spec"]["template"]["spec"]
+        assert any(
+            mount["mountPath"] == "/etc/authz/entitlement.yaml"
+            and mount["subPath"] == "entitlement.yaml"
+            for mount in pod["containers"][0]["volumeMounts"]
+        )
+        assert any(
+            env["name"] == "AUTHGUARD__AUTHZ__ENTITLEMENT__DEFINITIONS_FILE"
+            and env["value"] == "/etc/authz/entitlement.yaml"
+            for env in pod["containers"][0]["env"]
         )
 
     def run(self):
@@ -177,16 +201,13 @@ class E2ES33ResourceEntitlementsVerifier(AuthnProtocolVerifier):
                     "ENT-01: materialize immutable LDAP group and assign coarse functional access",
                     self.group,
                 )
-                schema = (
-                    E2EOtherDefinitions.PROJECT_ROOT
-                    / "etc/entitlements-schema.json"
-                ).read_text()
                 definitions = json.loads(
                     (
-                        E2EOtherDefinitions.PROJECT_ROOT / "etc/entitlements-urns.json"
+                        E2EOtherDefinitions.PROJECT_ROOT
+                        / "etc/entitlement-urns-example.json"
                     ).read_text()
                 )
-                definitions["entitlements"].append(
+                definitions["entitlement"].append(
                     {
                         "urn": self.LEAF,
                         "scopes": ["read", "execute"],
@@ -195,21 +216,18 @@ class E2ES33ResourceEntitlementsVerifier(AuthnProtocolVerifier):
                 )
                 config = {
                     "authz": {
-                        "entitlements": {
+                        "entitlement": {
                             "enabled": True,
                             "bootstrap_approvers": [self.approver_id],
-                            "schema_file": "entitlements-schema.json",
-                            "definitions_file": "entitlements-urns.json",
+                            "schema_file": "/etc/authz/schema/entitlement.v1.schema.json",
+                            "definitions_file": "/etc/authz/entitlement.yaml",
                         }
                     }
                 }
                 with E2EAuthguardConfig.temporary(
                     self,
                     config,
-                    files={
-                        "entitlements-schema.json": schema,
-                        "entitlements-urns.json": json.dumps(definitions),
-                    },
+                    entitlement=yaml.safe_dump(definitions, sort_keys=False),
                 ):
                     self.await_api()
                     self.step(
@@ -234,11 +252,11 @@ class E2ES33ResourceEntitlementsVerifier(AuthnProtocolVerifier):
                     )
                     self.step(
                         "ENT-23..25: L0-validated definitions and approval persistence across AuthZ restart",
-                        lambda: self.persistence(config, schema, definitions),
+                        lambda: self.persistence(config, definitions),
                     )
                     self.step(
                         "ENT-26..28: retire definitions and revoke grants without expanding stale tokens",
-                        lambda: self.retirement(config, schema, definitions),
+                        lambda: self.retirement(config, definitions),
                     )
                     self.step(
                         "ENT-29: reject disabled users and retain audit history",
@@ -774,39 +792,33 @@ class E2ES33ResourceEntitlementsVerifier(AuthnProtocolVerifier):
             "Data approval adds no IAM role/action. LDAP group removal takes effect on re-login; retained canonical tokens remain bounded by their existing lifetime."
         )
 
-    def persistence(self, config, schema, definitions):
+    def persistence(self, config, definitions):
         before = self.request("/grants", self.employee.access_token)[1]
         assert len(before) == 1
         with E2EAuthguardConfig.temporary(
             self,
             config,
-            files={
-                "entitlements-schema.json": schema,
-                "entitlements-urns.json": json.dumps(definitions),
-            },
+            entitlement=yaml.safe_dump(definitions, sort_keys=False),
         ):
             self.await_api()
             assert self.request("/grants", self.employee.access_token)[1] == before
             assert len(
-                self.request("/catalog", self.employee.access_token)[1]["entitlements"]
-            ) == len(definitions["entitlements"])
+                self.request("/catalog", self.employee.access_token)[1]["entitlement"]
+            ) == len(definitions["entitlement"])
             self.rows([1])
         self.await_api()
 
-    def retirement(self, config, schema, definitions):
+    def retirement(self, config, definitions):
         changed = copy.deepcopy(definitions)
-        changed["entitlements"] = [
+        changed["entitlement"] = [
             definition
-            for definition in changed["entitlements"]
+            for definition in changed["entitlement"]
             if definition["urn"] != self.LEAF
         ]
         with E2EAuthguardConfig.temporary(
             self,
             config,
-            files={
-                "entitlements-schema.json": schema,
-                "entitlements-urns.json": json.dumps(changed),
-            },
+            entitlement=yaml.safe_dump(changed, sort_keys=False),
         ):
             self.await_api()
             assert self.request("/grants", self.employee.access_token)[1] == []

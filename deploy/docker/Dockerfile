@@ -52,6 +52,7 @@ RUN sed -i "s|http://deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/
     && groupadd --system nonroot \
     && useradd --system --gid nonroot --no-create-home nonroot
 COPY --from=builder --chown=nonroot:nonroot /workspace/target/release/authguard /usr/local/bin/authguard
+COPY --from=builder --chown=nonroot:nonroot /workspace/etc/authz /etc/authz
 RUN ["/usr/local/bin/authguard", "--version"]
 USER nonroot:nonroot
 EXPOSE 8080 8081 8082 9090 9091

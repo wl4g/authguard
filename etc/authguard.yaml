@@ -534,21 +534,21 @@ authz:
     principal_kind_claim: principal_kind
     groups_claim: authguard_group_ids
   # Platform-owned resource requests and one-step decisions; this does not grant actions.
-  entitlements:
+  entitlement:
     enabled: false
     # L0 is a standard JSON Schema maintained by business-side platform architects; L1 is the
     # business definitions file. L1 must pass L0 validation before registration.
-    schema_file: entitlements-schema.json
-    definitions_file: entitlements-urns.json
+    schema_file: /etc/authz/schema/entitlement.v1.schema.json
+    definitions_file: /etc/authz/entitlement.yaml
     # System bootstrap approvers: stable Authguard USER Principal IDs, with no
     # email or employee-number correlation. Additional approvers are managed at
-    # runtime through /api/v1/entitlements/approvers; bootstrap entries cannot be
+    # runtime through /api/v1/entitlement/approvers; bootstrap entries cannot be
     # removed through that API.
     bootstrap_approvers:
     - 019c3a51-0000-7000-8000-000000000001
     tls:
       enabled: true
-      trust_ca_cert_base64: "${AG_AUTHZ_ENTITLEMENTS_TLS_CA}"
+      trust_ca_cert_base64: "${AG_AUTHZ_ENTITLEMENT_TLS_CA}"
     request_timeout: 3s
   # The consumes scope granted URNs resources APIs for biz apps.
   scope_delivery:

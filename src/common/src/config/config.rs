@@ -691,7 +691,7 @@ pub struct AccountLinkingProperties {
 pub struct AuthzProperties {
     pub principal_discovery: PrincipalDiscoveryProperties,
     pub identity: IdentityProperties,
-    pub entitlements: super::EntitlementsProperties,
+    pub entitlement: super::EntitlementProperties,
     pub scope_delivery: ScopeDeliveryProperties,
 }
 
@@ -1193,7 +1193,7 @@ impl AppConfigProperties {
         validate_scope_delivery(&self.authz.scope_delivery)?;
         validate_identity(&self.authz.identity)?;
         validate_principal_discovery(&self.authz.principal_discovery)?;
-        self.authz.entitlements.validate()?;
+        self.authz.entitlement.validate()?;
         validate_resign(&self.authn.resign)?;
         validate_storage(&self.storage)?;
         validate_cache(&self.cache)?;
@@ -1977,7 +1977,7 @@ impl AppConfigProperties {
         expand_authz_owned_env_refs(&mut value, &env_values)?;
         let mut config: Self =
             serde_yaml::from_value(value).context("decode AuthGuard configuration")?;
-        config.resolve_entitlements_path(path);
+        config.resolve_entitlement_path(path);
         config.validate()?;
         config.validate_deployment()?;
         Ok(config)
@@ -2011,17 +2011,16 @@ impl AppConfigProperties {
             .add_source(File::from(path.as_ref()).required(true))
             .build()?
             .try_deserialize::<Self>()?;
-        config.resolve_entitlements_path(path.as_ref());
+        config.resolve_entitlement_path(path.as_ref());
         config.validate()?;
         Ok(config)
     }
 
-    fn resolve_entitlements_path(&mut self, configuration: &Path) {
+    fn resolve_entitlement_path(&mut self, configuration: &Path) {
         let parent = configuration.parent().unwrap_or_else(|| Path::new("."));
-        for path in [
-            &mut self.authz.entitlements.schema_file,
-            &mut self.authz.entitlements.definitions_file,
-        ] {
+        for path in
+            [&mut self.authz.entitlement.schema_file, &mut self.authz.entitlement.definitions_file]
+        {
             let relative = Path::new(path.as_str());
             if relative.is_relative() {
                 *path = parent.join(relative).to_string_lossy().into_owned();

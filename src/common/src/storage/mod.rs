@@ -34,10 +34,10 @@ pub const SQLITE_IAM_SCHEMA_DDL: &str =
     include_str!("../../../../migration/20260904195419/sqlite/init.ddl.sql");
 pub const SQLITE_IAM_BOOTSTRAP_DML: &str =
     include_str!("../../../../migration/20260904195419/sqlite/init.dml.sql");
-pub const POSTGRES_ENTITLEMENTS_SCHEMA_DDL: &str =
-    include_str!("../../../../migration/20261207000000/postgres/entitlements.ddl.sql");
-pub const SQLITE_ENTITLEMENTS_SCHEMA_DDL: &str =
-    include_str!("../../../../migration/20261207000000/sqlite/entitlements.ddl.sql");
+pub const POSTGRES_ENTITLEMENT_SCHEMA_DDL: &str =
+    include_str!("../../../../migration/20261207000000/postgres/entitlement.ddl.sql");
+pub const SQLITE_ENTITLEMENT_SCHEMA_DDL: &str =
+    include_str!("../../../../migration/20261207000000/sqlite/entitlement.ddl.sql");
 const IAM_SCHEMA_LOCK: i64 = 0x4155_5448_4755_4152;
 
 /// Entity-independent database repository contract composed by AuthN/AuthZ repositories.

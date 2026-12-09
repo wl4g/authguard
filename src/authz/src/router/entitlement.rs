@@ -20,13 +20,13 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::handler::entitlements::{EntitlementError, Entitlements};
+use crate::handler::entitlement::{Entitlement, EntitlementError};
 
 #[derive(Clone)]
 struct IdentityVerifier {
     client: reqwest::Client,
     session_url: String,
-    service: Arc<Entitlements>,
+    service: Arc<Entitlement>,
 }
 
 #[derive(Clone)]
@@ -99,7 +99,7 @@ struct RequestSummary {
 #[derive(Serialize)]
 struct CatalogResponse {
     service: String,
-    entitlements: Vec<EntitlementDefinition>,
+    entitlement: Vec<EntitlementDefinition>,
     condition_types: BTreeMap<String, EntitlementConditionType>,
 }
 
@@ -125,7 +125,7 @@ impl EntitlementRoutes {
     /// # Errors
     /// Rejects invalid TLS trust or a non-HTTPS canonical issuer.
     pub fn router(
-        service: Arc<Entitlements>,
+        service: Arc<Entitlement>,
         config: &AppConfigProperties,
     ) -> anyhow::Result<Router> {
         let session_url =
@@ -133,7 +133,7 @@ impl EntitlementRoutes {
         let url = reqwest::Url::parse(&session_url)?;
         anyhow::ensure!(
             url.scheme() == "https" && url.host_str().is_some(),
-            "entitlements require an HTTPS AuthN issuer"
+            "entitlement require an HTTPS AuthN issuer"
         );
         let client = client_trust(reqwest::Client::builder(), Some(&service.config.tls))?
             .redirect(reqwest::redirect::Policy::none())
@@ -141,18 +141,18 @@ impl EntitlementRoutes {
             .build()?;
         let verifier = IdentityVerifier { client, session_url, service: service.clone() };
         Ok(Router::new()
-            .route("/api/v1/entitlements/me", get(Self::me))
-            .route("/api/v1/entitlements/catalog", get(Self::catalog))
-            .route("/api/v1/entitlements/requests", get(Self::requests).post(Self::apply))
-            .route("/api/v1/entitlements/requests/{id}", get(Self::request).delete(Self::cancel))
-            .route("/api/v1/entitlements/requests/{id}/decision", post(Self::decide))
-            .route("/api/v1/entitlements/approvals", get(Self::approvals))
-            .route("/api/v1/entitlements/grants", get(Self::grants).post(Self::grant))
-            .route("/api/v1/entitlements/grants/{id}", axum::routing::delete(Self::revoke))
-            .route("/api/v1/entitlements/managed-grants", get(Self::managed_grants))
-            .route("/api/v1/entitlements/approvers", get(Self::approvers).post(Self::add_approver))
+            .route("/api/v1/entitlement/me", get(Self::me))
+            .route("/api/v1/entitlement/catalog", get(Self::catalog))
+            .route("/api/v1/entitlement/requests", get(Self::requests).post(Self::apply))
+            .route("/api/v1/entitlement/requests/{id}", get(Self::request).delete(Self::cancel))
+            .route("/api/v1/entitlement/requests/{id}/decision", post(Self::decide))
+            .route("/api/v1/entitlement/approvals", get(Self::approvals))
+            .route("/api/v1/entitlement/grants", get(Self::grants).post(Self::grant))
+            .route("/api/v1/entitlement/grants/{id}", axum::routing::delete(Self::revoke))
+            .route("/api/v1/entitlement/managed-grants", get(Self::managed_grants))
+            .route("/api/v1/entitlement/approvers", get(Self::approvers).post(Self::add_approver))
             .route(
-                "/api/v1/entitlements/approvers/{principal_id}",
+                "/api/v1/entitlement/approvers/{principal_id}",
                 axum::routing::delete(Self::remove_approver),
             )
             .with_state(service)
@@ -165,31 +165,31 @@ impl EntitlementRoutes {
         )
     }
 
-    async fn catalog(State(service): State<Arc<Entitlements>>) -> Json<CatalogResponse> {
+    async fn catalog(State(service): State<Arc<Entitlement>>) -> Json<CatalogResponse> {
         Json(CatalogResponse {
             service: service.definitions.service.clone(),
-            entitlements: service.definitions.entitlements.clone(),
+            entitlement: service.definitions.entitlement.clone(),
             condition_types: (*service.condition_types).clone(),
         })
     }
 
     async fn grants(
-        State(service): State<Arc<Entitlements>>,
+        State(service): State<Arc<Entitlement>>,
         Extension(actor): Extension<Actor>,
     ) -> Result<Json<Vec<EntitlementGrant>>, EntitlementError> {
         Ok(Json(service.active_grants(&actor.id).await?))
     }
 
     async fn managed_grants(
-        State(service): State<Arc<Entitlements>>,
+        State(service): State<Arc<Entitlement>>,
         Extension(actor): Extension<Actor>,
     ) -> Result<Json<Vec<EntitlementGrant>>, EntitlementError> {
         require_approver(&actor)?;
-        Ok(Json(service.repository.grants(None).await.map_err(Entitlements::storage)?))
+        Ok(Json(service.repository.grants(None).await.map_err(Entitlement::storage)?))
     }
 
     async fn approvers(
-        State(service): State<Arc<Entitlements>>,
+        State(service): State<Arc<Entitlement>>,
         Extension(actor): Extension<Actor>,
     ) -> Result<Json<Vec<ApproverSummary>>, EntitlementError> {
         require_approver(&actor)?;
@@ -197,7 +197,7 @@ impl EntitlementRoutes {
         let ids =
             listed.iter().map(|(approver, _)| approver.principal_id.clone()).collect::<Vec<_>>();
         let principals =
-            service.principals.find_by_ids(&ids).await.map_err(Entitlements::storage)?;
+            service.principals.find_by_ids(&ids).await.map_err(Entitlement::storage)?;
         Ok(Json(
             listed
                 .into_iter()
@@ -217,7 +217,7 @@ impl EntitlementRoutes {
     }
 
     async fn add_approver(
-        State(service): State<Arc<Entitlements>>,
+        State(service): State<Arc<Entitlement>>,
         Extension(actor): Extension<Actor>,
         Json(body): Json<ApproverRequest>,
     ) -> Result<impl IntoResponse, EntitlementError> {
@@ -228,7 +228,7 @@ impl EntitlementRoutes {
     }
 
     async fn remove_approver(
-        State(service): State<Arc<Entitlements>>,
+        State(service): State<Arc<Entitlement>>,
         Extension(actor): Extension<Actor>,
         Path(principal_id): Path<String>,
     ) -> Result<StatusCode, EntitlementError> {
@@ -239,7 +239,7 @@ impl EntitlementRoutes {
     }
 
     async fn requests(
-        State(service): State<Arc<Entitlements>>,
+        State(service): State<Arc<Entitlement>>,
         Extension(actor): Extension<Actor>,
         Query(page): Query<PageQuery>,
     ) -> Result<Json<RequestPage>, EntitlementError> {
@@ -247,7 +247,7 @@ impl EntitlementRoutes {
     }
 
     async fn approvals(
-        State(service): State<Arc<Entitlements>>,
+        State(service): State<Arc<Entitlement>>,
         Extension(actor): Extension<Actor>,
         Query(page): Query<PageQuery>,
     ) -> Result<Json<RequestPage>, EntitlementError> {
@@ -256,7 +256,7 @@ impl EntitlementRoutes {
     }
 
     async fn page(
-        service: &Entitlements,
+        service: &Entitlement,
         principal: Option<&str>,
         pending: bool,
         page: PageQuery,
@@ -266,12 +266,12 @@ impl EntitlementRoutes {
             .repository
             .requests(principal, pending, page.before_id.as_deref(), page.limit)
             .await
-            .map_err(Entitlements::storage)?;
+            .map_err(Entitlement::storage)?;
         let next_cursor = (items.len() == page.limit as usize)
             .then(|| items.last().expect("nonempty page").id.clone());
         let ids = items.iter().map(|item| item.principal_id.clone()).collect::<Vec<_>>();
         let principals =
-            service.principals.find_by_ids(&ids).await.map_err(Entitlements::storage)?;
+            service.principals.find_by_ids(&ids).await.map_err(Entitlement::storage)?;
         let items = items
             .into_iter()
             .map(|request| {
@@ -287,7 +287,7 @@ impl EntitlementRoutes {
     }
 
     async fn request(
-        State(service): State<Arc<Entitlements>>,
+        State(service): State<Arc<Entitlement>>,
         Extension(actor): Extension<Actor>,
         Path(id): Path<String>,
     ) -> Result<Json<EntitlementRequest>, EntitlementError> {
@@ -296,14 +296,14 @@ impl EntitlementRoutes {
             .repository
             .request(&id)
             .await
-            .map_err(Entitlements::storage)?
+            .map_err(Entitlement::storage)?
             .filter(|record| actor.approver || record.principal_id == actor.id)
             .ok_or(EntitlementError::NotFound)?;
         Ok(Json(record))
     }
 
     async fn apply(
-        State(service): State<Arc<Entitlements>>,
+        State(service): State<Arc<Entitlement>>,
         Extension(actor): Extension<Actor>,
         Json(body): Json<ApplicationRequest>,
     ) -> Result<impl IntoResponse, EntitlementError> {
@@ -314,7 +314,7 @@ impl EntitlementRoutes {
     }
 
     async fn decide(
-        State(service): State<Arc<Entitlements>>,
+        State(service): State<Arc<Entitlement>>,
         Extension(actor): Extension<Actor>,
         Path(id): Path<String>,
         Json(body): Json<Decision>,
@@ -324,20 +324,20 @@ impl EntitlementRoutes {
     }
 
     async fn cancel(
-        State(service): State<Arc<Entitlements>>,
+        State(service): State<Arc<Entitlement>>,
         Extension(actor): Extension<Actor>,
         Path(id): Path<String>,
     ) -> Result<StatusCode, EntitlementError> {
         valid_id(&id)?;
-        if !service.repository.cancel(&id, &actor.id, now()).await.map_err(Entitlements::storage)? {
+        if !service.repository.cancel(&id, &actor.id, now()).await.map_err(Entitlement::storage)? {
             return Err(EntitlementError::Conflict);
         }
-        tracing::info!(event="authguard.entitlements.cancelled",request_id=%id,principal_id=%actor.id,"resource request withdrawn");
+        tracing::info!(event="authguard.entitlement.cancelled",request_id=%id,principal_id=%actor.id,"resource request withdrawn");
         Ok(StatusCode::NO_CONTENT)
     }
 
     async fn grant(
-        State(service): State<Arc<Entitlements>>,
+        State(service): State<Arc<Entitlement>>,
         Extension(actor): Extension<Actor>,
         Json(body): Json<GrantRequest>,
     ) -> Result<impl IntoResponse, EntitlementError> {
@@ -349,16 +349,16 @@ impl EntitlementRoutes {
     }
 
     async fn revoke(
-        State(service): State<Arc<Entitlements>>,
+        State(service): State<Arc<Entitlement>>,
         Extension(actor): Extension<Actor>,
         Path(id): Path<String>,
     ) -> Result<StatusCode, EntitlementError> {
         require_approver(&actor)?;
         valid_id(&id)?;
-        if !service.repository.revoke(&id, &actor.id, now()).await.map_err(Entitlements::storage)? {
+        if !service.repository.revoke(&id, &actor.id, now()).await.map_err(Entitlement::storage)? {
             return Err(EntitlementError::NotFound);
         }
-        tracing::info!(event="authguard.entitlements.revoked",grant_id=%id,reviewer_id=%actor.id,"resource entitlement revoked");
+        tracing::info!(event="authguard.entitlement.revoked",grant_id=%id,reviewer_id=%actor.id,"resource entitlement revoked");
         Ok(StatusCode::NO_CONTENT)
     }
 }
@@ -455,7 +455,7 @@ fn now() -> i64 {
     i64::try_from(authguard_common::epoch_seconds()).expect("current Unix time fits an i64")
 }
 fn unauthorized() -> Response {
-    (StatusCode::UNAUTHORIZED,[(header::WWW_AUTHENTICATE,"Bearer realm=\"authguard-entitlements\"")],Json(serde_json::json!({"code":"invalid_identity","message":"employee authentication is required"}))).into_response()
+    (StatusCode::UNAUTHORIZED,[(header::WWW_AUTHENTICATE,"Bearer realm=\"authguard-entitlement\"")],Json(serde_json::json!({"code":"invalid_identity","message":"employee authentication is required"}))).into_response()
 }
 impl IntoResponse for EntitlementError {
     fn into_response(self) -> Response {

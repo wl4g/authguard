@@ -247,6 +247,11 @@ secrets:
 # AuthN and AuthZ deployment knobs share one product root. Runtime settings
 # remain in the single authguard-config payload below.
 authguard:
+  # Deployment environment selects files/entitlement/entitlement-<environment>.yaml.
+  environment: dev
+  entitlement:
+    # Mount path of the environment-specific L1 definitions inside AuthZ.
+    mountPath: /etc/authz/entitlement.yaml
   # Shared application identities, trusted hosts and Hosted Login presentation.
   applications: {}
   # Process-level diagnostics shared by AuthN and AuthZ. These endpoints are
@@ -400,13 +405,6 @@ authguard:
         enabled: false
         interval: 30s
         labels: {}
-
-  # L0 standard JSON Schema. Set with --set-file authguard.entitlements-schema-config=<schema.json>.
-  # Every L1 definition is validated against it before registration.
-  entitlements-schema-config: ""
-  # L1 business definitions. Set with --set-file authguard.entitlements-urns-config=<definitions.json>.
-  # Mounted beside authguard.yaml; AuthZ validates with L0 then upserts at startup.
-  entitlements-urns-config: ""
 
   # The complete authguard.yaml main configuration.
   # Helm-templated: chart values and helpers can be referenced inside, so a
@@ -984,14 +982,14 @@ authguard:
         principal_kind_claim: principal_kind
         groups_claim: authguard_group_ids
       # The consumes scope granted URNs resources APIs for biz apps.
-      entitlements:
+      entitlement:
         enabled: false
-        schema_file: entitlements-schema.json
-        definitions_file: entitlements-urns.json
+        schema_file: /etc/authz/schema/entitlement.v1.schema.json
+        definitions_file: /etc/authz/entitlement.yaml
         bootstrap_approvers: [019c3a51-0000-7000-8000-000000000001]
         tls:
           enabled: true
-          trust_ca_cert_base64: "${AG_AUTHZ_ENTITLEMENTS_TLS_CA}"
+          trust_ca_cert_base64: "${AG_AUTHZ_ENTITLEMENT_TLS_CA}"
         request_timeout: 3s
       scope_delivery:
         direct_urn_limit: 32

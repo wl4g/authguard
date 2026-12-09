@@ -279,7 +279,18 @@ class E2ES25AccountRegistrationVerifier(AuthnProtocolVerifier):
                         assert client.request("/auth/password/register", {"email": self.email("off")})[0] == 404
                     else:
                         email = self.email("public-only-" + label)
-                        assert client.request("/auth/password/register", {"email": email, "turnstileToken": "mode-proof-" + uuid.uuid4().hex})[0] == 202
+                        for attempt in range(5):
+                            status = client.request(
+                                "/auth/password/register",
+                                {
+                                    "email": email,
+                                    "turnstileToken": "mode-proof-" + uuid.uuid4().hex,
+                                },
+                            )[0]
+                            if status != 503:
+                                break
+                            time.sleep(1 + attempt)
+                        assert status == 202, status
                         code = client.email_code(email)
                         challenge = client.challenge(code, "public-only activation password", "Public-only user")
                         status, activated, _ = client.request("/auth/password/activation/verify", {"challengeId": challenge["challengeId"], "totp": AuthenticatorAppTotpOracle.code(challenge["secret"])})

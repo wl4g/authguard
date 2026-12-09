@@ -8,10 +8,10 @@ use super::ClientTlsProperties;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct EntitlementsProperties {
+pub struct EntitlementProperties {
     pub enabled: bool,
     /// System bootstrap approvers seeded by deployment. Additional approvers
-    /// are managed at runtime through `/api/v1/entitlements/approvers`.
+    /// are managed at runtime through `/api/v1/entitlement/approvers`.
     pub bootstrap_approvers: Vec<String>,
     /// L0: platform-owned standard JSON Schema used to validate every L1 file.
     pub schema_file: String,
@@ -22,20 +22,20 @@ pub struct EntitlementsProperties {
     pub request_timeout: Duration,
 }
 
-impl Default for EntitlementsProperties {
+impl Default for EntitlementProperties {
     fn default() -> Self {
         Self {
             enabled: false,
             bootstrap_approvers: Vec::new(),
-            schema_file: "entitlements-schema.json".into(),
-            definitions_file: "entitlements-urns.json".into(),
+            schema_file: "/etc/authz/schema/entitlement.v1.schema.json".into(),
+            definitions_file: "/etc/authz/entitlement.yaml".into(),
             tls: ClientTlsProperties::default(),
             request_timeout: Duration::from_secs(3),
         }
     }
 }
 
-impl EntitlementsProperties {
+impl EntitlementProperties {
     /// Validates enabled dependencies without loading a disabled catalog.
     ///
     /// # Errors
@@ -50,7 +50,7 @@ impl EntitlementsProperties {
                 && !self.definitions_file.trim().is_empty()
                 && self.tls.enabled
                 && !self.request_timeout.is_zero(),
-            "authz.entitlements requires bootstrap_approvers, schema_file, definitions_file and verified TLS"
+            "authz.entitlement requires bootstrap_approvers, schema_file, definitions_file and verified TLS"
         );
         let mut unique = BTreeSet::new();
         for id in &self.bootstrap_approvers {

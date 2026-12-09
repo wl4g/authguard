@@ -74,7 +74,7 @@ pub struct DefaultAuthorizationHandler {
     /// Re-signs the JWT for the business microservice when enabled; `None`
     /// strips the original token header without replacement.
     resign: Option<ResignSigner>,
-    entitlements: Option<Arc<super::entitlements::Entitlements>>,
+    entitlement: Option<Arc<super::entitlement::Entitlement>>,
 }
 
 #[derive(Clone)]
@@ -133,16 +133,16 @@ impl DefaultAuthorizationHandler {
             scope_delivery,
             direct_context_signer,
             resign,
-            entitlements: None,
+            entitlement: None,
         }
     }
 
     #[must_use]
-    pub fn with_entitlements(
+    pub fn with_entitlement(
         mut self,
-        entitlements: Option<Arc<super::entitlements::Entitlements>>,
+        entitlement: Option<Arc<super::entitlement::Entitlement>>,
     ) -> Self {
-        self.entitlements = entitlements;
+        self.entitlement = entitlement;
         self
     }
 }
@@ -864,7 +864,7 @@ impl DefaultAuthorizationHandler {
             .transpose()
     }
 
-    async fn narrow_entitlements(
+    async fn narrow_entitlement(
         &self,
         identity: &AuthenticatedPrincipalContext,
         principal_id: &str,
@@ -872,13 +872,13 @@ impl DefaultAuthorizationHandler {
         scope: Option<&mut AuthorizationScope>,
     ) -> Result<(), CheckFailure> {
         if identity.kind == authguard_common::model::PrincipalKind::User {
-            if let (Some(entitlements), Some(scope)) = (&self.entitlements, scope) {
-                entitlements.scope(principal_id, resource, scope).await.map_err(|_| {
+            if let (Some(entitlement), Some(scope)) = (&self.entitlement, scope) {
+                entitlement.scope(principal_id, resource, scope).await.map_err(|_| {
                     CheckFailure {
                         status: HttpStatusCode::ServiceUnavailable,
                         metric_reason: "entitlement storage unavailable",
-                        code: "entitlements_unavailable",
-                        message: "resource entitlements are unavailable",
+                        code: "entitlement_unavailable",
+                        message: "resource entitlement are unavailable",
                     }
                 })?;
             }
@@ -966,7 +966,7 @@ impl DefaultAuthorizationHandler {
                 &context,
             )
         });
-        self.narrow_entitlements(
+        self.narrow_entitlement(
             &identity,
             &resolved.principal_id,
             &route.resource_urn,

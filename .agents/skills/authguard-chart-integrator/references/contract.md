@@ -256,7 +256,7 @@ password/TOTP, OIDC, wallet and WebAuthn. Federation contains one LDAP/OIDC/SAML
 and the OAuth2 provider map at `authn.federation.oauth2.providers`. Configuration keys
 are snake_case; protocol attribute values and standard claims keep their wire spelling.
 
-AuthZ is ordered `principal_discovery`, `identity`, `entitlements`, `scope_delivery`. Discovery LDAP,
+AuthZ is ordered `principal_discovery`, `identity`, `entitlement`, `scope_delivery`. Discovery LDAP,
 SCIM, Keycloak and custom entries are single configurations. Optional TLS uses
 `tls.enabled` / `trust_ca_cert_base64`; bearer `api_key` is the default HTTP
 authentication mode. `private_key_jwt` uses `token_endpoint`, `client_id`, `key_id`,
@@ -295,8 +295,8 @@ prefixes from untrusted peers are ignored. Peer discovery exposes no API port. V
 expiry, one-use/concurrency, disabled recipients, mandatory MFA and both switches through the
 unified runner (scenario 25), plus the real activation UI in scenario 40.
 
-## 9. Enterprise resource entitlements
+## 9. Enterprise resource entitlement
 
-HR/ServiceNow owns corporate directory/group provisioning; AuthGuard maps stable identities and consumes trusted group functional grants. Fine data access belongs to the business platform. When enabled, configure `authz.entitlements` with canonical USER `bootstrap_approvers` (deployment root approvers), `schema_file`, `definitions_file`, verified AuthN-session TLS trust and timeout. Additional approvers are managed at runtime via `/api/v1/entitlements/approvers`. L0 is a standard JSON Schema maintained by platform architects; L1 is the business definitions file. Supply them using `--set-file authguard-middleware.authguard.entitlements-schema-config=<schema.json>` and `--set-file authguard-middleware.authguard.entitlements-urns-config=<definitions.json>`; references relative to the YAML resolve beside it. Startup compiles L0, validates L1 and upserts only accepted definitions; a schema violation rejects registration with the failing instance path.
+HR/ServiceNow owns corporate directory/group provisioning; AuthGuard maps stable identities and consumes trusted group functional grants. Fine data access belongs to the business platform. When enabled, configure `authz.entitlement` with canonical USER `bootstrap_approvers` (deployment root approvers), `schema_file`, `definitions_file`, verified AuthN-session TLS trust and timeout. Additional approvers are managed at runtime via `/api/v1/entitlement/approvers`. L0 is a standard JSON Schema maintained by platform architects; L1 is the business definitions file. L0 and a default catalog are packaged with the image; select the complete environment catalog with `--set authguard-middleware.authguard.environment=dev|staging|pprd|prod`, which renders `files/entitlement/entitlement-<environment>.yaml` at `authguard-middleware.authguard.entitlement.mountPath`. Startup compiles L0, validates L1 and upserts only accepted definitions; a schema violation rejects registration with the failing instance path.
 
 Mount `authguard/ProfileMenuItem` in the business header and navigate to a host-owned slot loading `authguard/Profile`. Cookie sessions work at the first-party Gateway origin; other hosts may pass their current canonical USER token in `authguard_access_token` in memory. Never supply a management key to employee requests. The profile includes request history, withdrawal, one-step approvals and administrator grant/revocation; self-approval and direct self-grants are denied. Approval only intersects current functional RoleBinding data scope, preserves denies and never grants an Action. Re-login refreshes LDAP groups; current grants apply on the next protected check, subject to already-issued scope TTLs. Preserve existing `scope_delivery` settings and verify scenario 33 plus real production remotes in 42 through the unified runner.

@@ -424,13 +424,13 @@ impl RuntimeComponents {
             "authorization storage is ready"
         );
         let principals = PrincipalDiscoveryComponent::new(principal_repository.clone())?.handler();
-        let entitlements = crate::handler::entitlements::Entitlements::init(
-            &config.authz.entitlements,
+        let entitlement = crate::handler::entitlement::Entitlement::init(
+            &config.authz.entitlement,
             entitlement_repository,
             principal_repository.clone(),
         )
         .await?;
-        let employee_apis = entitlements
+        let employee_apis = entitlement
             .clone()
             .map(|service| crate::router::EntitlementRoutes::router(service, &config))
             .transpose()?;
@@ -465,7 +465,7 @@ impl RuntimeComponents {
                 .context("configure direct access-context signing key")?,
             resign,
         )
-        .with_entitlements(entitlements);
+        .with_entitlement(entitlement);
         Ok(Self { policy, principals, authorization, cache, metrics, employee_apis })
     }
 

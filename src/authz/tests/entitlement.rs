@@ -1,8 +1,8 @@
 use std::{collections::BTreeMap, str::FromStr as _, sync::Arc, time::Duration};
 
-use authguard_authz::handler::entitlements::{EntitlementError, Entitlements};
+use authguard_authz::handler::entitlement::{Entitlement, EntitlementError};
 use authguard_common::{
-    config::{EntitlementsProperties, SqliteProperties},
+    config::{EntitlementProperties, SqliteProperties},
     model::{
         AuthorizationScope, EntitlementDefinitions, EntitlementRequestStatus, IamPrincipalInfo,
         PrincipalKind, PrincipalStatus, ResourceUrn,
@@ -19,7 +19,7 @@ const UNREGISTERED: &str = "urn:iam:prod:growth:global:corp:workspace/missing/**
 fn definitions_value() -> serde_json::Value {
     serde_json::json!({
         "service": "growth",
-        "entitlements": [
+        "entitlement": [
             {"urn": TEAM, "scopes": ["read"]},
             {"urn": PROJECT, "scopes": ["read", "execute"], "conditions": {"environment": "prod"}},
             {"urn": OTHER, "scopes": ["read"]}
@@ -35,11 +35,11 @@ fn schema_value() -> serde_json::Value {
     serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
-        "required": ["service", "entitlements"],
+        "required": ["service", "entitlement"],
         "additionalProperties": false,
         "properties": {
             "service": {"type": "string"},
-            "entitlements": {
+            "entitlement": {
                 "type": "array",
                 "minItems": 1,
                 "items": {
@@ -62,10 +62,10 @@ fn schema_value() -> serde_json::Value {
 }
 
 fn write_files(definitions: &serde_json::Value) -> (String, String, std::path::PathBuf) {
-    let directory = std::env::temp_dir().join(format!("authguard-entitlements-{}", new_id()));
+    let directory = std::env::temp_dir().join(format!("authguard-entitlement-{}", new_id()));
     std::fs::create_dir_all(&directory).unwrap();
-    let schema = directory.join("entitlements-schema.json");
-    let definitions_file = directory.join("entitlements-urns.json");
+    let schema = directory.join("entitlement-schema.json");
+    let definitions_file = directory.join("entitlement-urns.json");
     std::fs::write(&schema, serde_json::to_vec(&schema_value()).unwrap()).unwrap();
     std::fs::write(&definitions_file, serde_json::to_vec(definitions).unwrap()).unwrap();
     (
@@ -75,7 +75,7 @@ fn write_files(definitions: &serde_json::Value) -> (String, String, std::path::P
     )
 }
 
-async fn service() -> (Arc<Entitlements>, String, String, String, std::path::PathBuf) {
+async fn service() -> (Arc<Entitlement>, String, String, String, std::path::PathBuf) {
     let repository = Arc::new(
         AuthzSqliteRepository::connect(&SqliteProperties {
             url: "sqlite::memory:".into(),
@@ -99,7 +99,7 @@ async fn service() -> (Arc<Entitlements>, String, String, String, std::path::Pat
             .unwrap();
     }
     let (schema_file, definitions_file, directory) = write_files(&definitions_value());
-    let config = EntitlementsProperties {
+    let config = EntitlementProperties {
         enabled: true,
         bootstrap_approvers: vec![approver.clone()],
         schema_file,
@@ -107,7 +107,7 @@ async fn service() -> (Arc<Entitlements>, String, String, String, std::path::Pat
         ..Default::default()
     };
     let service =
-        Entitlements::init(&config, repository.clone(), repository).await.unwrap().unwrap();
+        Entitlement::init(&config, repository.clone(), repository).await.unwrap().unwrap();
     (service, user, approver, other, directory)
 }
 
@@ -115,16 +115,16 @@ async fn service() -> (Arc<Entitlements>, String, String, String, std::path::Pat
 fn definitions_reject_duplicate_invalid_or_empty_entries() {
     definitions().validate().unwrap();
     let mut invalid = definitions();
-    invalid.entitlements.push(invalid.entitlements[0].clone());
+    invalid.entitlement.push(invalid.entitlement[0].clone());
     assert!(invalid.validate().is_err());
     let mut invalid = definitions();
-    invalid.entitlements[0].urn = "not-a-urn".into();
+    invalid.entitlement[0].urn = "not-a-urn".into();
     assert!(invalid.validate().is_err());
     let mut invalid = definitions();
-    invalid.entitlements[0].scopes.clear();
+    invalid.entitlement[0].scopes.clear();
     assert!(invalid.validate().is_err());
     let mut invalid = definitions();
-    invalid.entitlements[0].scopes.push("read".into());
+    invalid.entitlement[0].scopes.push("read".into());
     assert!(invalid.validate().is_err());
     let mut invalid = definitions();
     invalid.service = "Growth Service".into();
@@ -154,14 +154,14 @@ fn definitions_govern_scope_roots_without_matching_only_exact_rows() {
 fn l0_schema_accepts_arn_style_paths_of_arbitrary_depth() {
     let schema: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../etc/entitlements-schema.json"
+        "/../../etc/authz/schema/entitlement.v1.schema.json"
     )))
     .unwrap();
     let validator = jsonschema::validator_for(&schema).unwrap();
     let registration = |urn: &str| {
         serde_json::json!({
             "service": "growth",
-            "entitlements": [{"urn": urn, "scopes": ["read"]}]
+            "entitlement": [{"urn": urn, "scopes": ["read"]}]
         })
     };
     for urn in [
@@ -194,16 +194,16 @@ async fn l0_schema_rejects_nonconforming_l1_registration() {
         .unwrap(),
     );
     let mut invalid = definitions_value();
-    invalid["entitlements"][0]["urn"] = serde_json::json!("not-a-urn");
+    invalid["entitlement"][0]["urn"] = serde_json::json!("not-a-urn");
     let (schema_file, definitions_file, directory) = write_files(&invalid);
-    let config = EntitlementsProperties {
+    let config = EntitlementProperties {
         enabled: true,
         bootstrap_approvers: vec![new_id()],
         schema_file,
         definitions_file,
         ..Default::default()
     };
-    let error = Entitlements::init(&config, repository.clone(), repository)
+    let error = Entitlement::init(&config, repository.clone(), repository)
         .await
         .err()
         .expect("L0 must reject the nonconforming L1 definition");
@@ -324,7 +324,7 @@ async fn grants_intersect_roles_preserve_denies_and_revoke_without_token_refresh
     service.grant(&approver, &user, PROJECT).await.unwrap();
     let mut retired = service.as_ref().clone();
     let mut definitions = (*retired.definitions).clone();
-    definitions.entitlements.retain(|definition| definition.urn != PROJECT);
+    definitions.entitlement.retain(|definition| definition.urn != PROJECT);
     retired.definitions = Arc::new(definitions);
     assert_eq!(retired.active_grants(&user).await.unwrap().len(), 0);
     std::fs::remove_dir_all(directory).ok();
@@ -334,7 +334,7 @@ async fn grants_intersect_roles_preserve_denies_and_revoke_without_token_refresh
 async fn definition_upserts_preserve_grants_and_disabled_principals_are_rejected() {
     let (service, user, approver, _, directory) = service().await;
     let grant = service.grant(&approver, &user, TEAM).await.unwrap();
-    let definitions = definitions().entitlements;
+    let definitions = definitions().entitlement;
     service.repository.upsert_definitions("growth", &definitions).await.unwrap();
     service.repository.upsert_definitions("growth", &definitions).await.unwrap();
     assert_eq!(service.repository.grants(Some(&user)).await.unwrap()[0].id, grant.id);

@@ -1,5 +1,5 @@
 pub mod authorization;
-mod entitlements;
+mod entitlement;
 mod invitation;
 pub mod policy;
 pub mod principal;
@@ -209,7 +209,7 @@ impl HttpMetrics {
 }
 
 pub use authorization::EnvoyAuthzRoutes;
-pub use entitlements::EntitlementRoutes;
+pub use entitlement::EntitlementRoutes;
 
 #[cfg(test)]
 #[path = "../../tests/router/mod.rs"]

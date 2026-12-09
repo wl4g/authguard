@@ -174,3 +174,13 @@ app.kubernetes.io/component: web
 {{- define "authguard.gatewayPeersHost" -}}
 {{- printf "%s.%s.svc" (include "authguard.gatewayPeersName" .) .Release.Namespace -}}
 {{- end -}}
+
+{{/* The deployment environment selects its complete L1 entitlement catalog. */}}
+{{- define "authguard.entitlementFile" -}}
+{{- $path := printf "files/entitlement/entitlement-%s.yaml" .Values.authguard.environment -}}
+{{- required (printf "authguard.environment=%s requires %s" .Values.authguard.environment $path) (.Files.Get $path) -}}
+{{- end -}}
+
+{{- define "authguard.entitlementChecksum" -}}
+{{- include "authguard.entitlementFile" . | sha256sum -}}
+{{- end -}}

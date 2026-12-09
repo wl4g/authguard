@@ -140,8 +140,8 @@ class E2EOtherDefinitions:
             "verifier.authz.s32_identity_bindings",
         ),
         "33": (
-            "Enterprise LDAP groups and self-service resource entitlements",
-            "verifier.authz.s33_resource_entitlements",
+            "Enterprise LDAP groups and self-service resource entitlement",
+            "verifier.authz.s33_resource_entitlement",
         ),
         "31": (
             "AuthZ: gateway and all five business CRUD stacks",

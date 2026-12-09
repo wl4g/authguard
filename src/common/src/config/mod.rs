@@ -4,7 +4,7 @@
 mod config;
 pub mod constants;
 mod discovery;
-mod entitlements;
+mod entitlement;
 mod mobile;
 mod oidc;
 mod registration;
@@ -15,7 +15,7 @@ mod tls;
 pub use config::*;
 pub use constants::*;
 pub use discovery::*;
-pub use entitlements::EntitlementsProperties;
+pub use entitlement::EntitlementProperties;
 pub use mobile::MobileAuthnProperties;
 pub use oidc::*;
 pub use registration::*;

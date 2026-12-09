@@ -1124,7 +1124,7 @@ class E2ES01StructureVerifier(BaseVerifier):
             "gateway": (
                 "backend-tls.yaml",
                 "http-redirect-route.yaml",
-                "canonical-jwks-config.yaml",
+                "canonical-jwks-configmap.yaml",
                 "gateway.yaml",
                 "protected-route.yaml",
                 "security-policy.yaml",
@@ -1136,7 +1136,7 @@ class E2ES01StructureVerifier(BaseVerifier):
                 "_helpers.tpl",
             ),
             "platform": (
-                "runtime-config-map.yaml",
+                "runtime-configmap.yaml",
                 "secrets-store.yaml",
                 "service-account.yaml",
             ),
@@ -1270,7 +1270,7 @@ class E2ES01StructureVerifier(BaseVerifier):
             (
                 path.read_text(encoding="utf-8")
                 for path in (
-                    chart_templates / "platform/runtime-config-map.yaml",
+                    chart_templates / "platform/runtime-configmap.yaml",
                     chart_templates / "_helpers.tpl",
                 )
             )

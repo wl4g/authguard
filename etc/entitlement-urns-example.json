@@ -1,6 +1,6 @@
 {
   "service": "customer-growth",
-  "entitlements": [
+  "entitlement": [
     {
       "urn": "urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/**",
       "scopes": ["read", "execute"],

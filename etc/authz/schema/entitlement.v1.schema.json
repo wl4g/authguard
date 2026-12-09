@@ -1,17 +1,17 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:authguard:entitlements:l0",
+  "$id": "urn:authguard:entitlement:l0",
   "title": "AuthGuard entitlement metadata schema (L0)",
   "description": "Platform-owned contract. Business services register L1 definitions that must satisfy this schema; no concrete business URN or hierarchy is hard-coded here. The resource path is ARN-style: one or more slash-separated segments, each either a literal or a single-segment *, with an optional trailing **.",
   "type": "object",
-  "required": ["service", "entitlements"],
+  "required": ["service", "entitlement"],
   "additionalProperties": false,
   "properties": {
     "service": {
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9_-]{0,127}$"
     },
-    "entitlements": {
+    "entitlement": {
       "type": "array",
       "minItems": 1,
       "maxItems": 4096,

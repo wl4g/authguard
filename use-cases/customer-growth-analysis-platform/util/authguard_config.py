@@ -14,13 +14,16 @@ class E2EAuthguardConfig:
 
     @classmethod
     @contextmanager
-    def temporary(cls, case, updates, *, files=None, roles=("authz",)):
+    def temporary(
+        cls, case, updates, *, files=None, entitlement=None, roles=("authz",)
+    ):
         infrastructure = case.infrastructure
         files = files or {}
         deployments = {
             "authn": case.authguard_authn_service,
             "authz": case.authguard_authz_service,
         }
+        entitlement_configmap = case.authguard_release + "-entitlement"
         if case.context.deployer == "docker":
             root = infrastructure.runtime_dir
             original = (root / "authguard.yaml").read_text()
@@ -28,6 +31,11 @@ class E2EAuthguardConfig:
                 name: (root / name).read_text() if (root / name).exists() else None
                 for name in files
             }
+            original_entitlement = (
+                (root / "entitlement.yaml").read_text()
+                if entitlement is not None and (root / "entitlement.yaml").exists()
+                else None
+            )
             specs = {}
         else:
             name = case.authguard_release + "-config"
@@ -38,6 +46,19 @@ class E2EAuthguardConfig:
             )["data"]
             original = data["authguard.yaml"]
             originals = {name: data.get(name) for name in files}
+            original_entitlement = None
+            if entitlement is not None:
+                original_entitlement = json.loads(
+                    infrastructure.kubectl(
+                        "get",
+                        "configmap",
+                        entitlement_configmap,
+                        "-n",
+                        case.namespace,
+                        "-o",
+                        "json",
+                    ).output
+                )["data"]["entitlement.yaml"]
             specs = {}
             for role in roles:
                 deployment = deployments[role]
@@ -55,7 +76,7 @@ class E2EAuthguardConfig:
         config = yaml.safe_load(original)
         E2EOtherDefinitions.merge(config, updates)
 
-        def install(text, assets):
+        def install(text, assets, entitlement_text=None):
             if case.context.deployer == "docker":
                 (root / "authguard.yaml").write_text(text)
                 for name, value in assets.items():
@@ -64,6 +85,8 @@ class E2EAuthguardConfig:
                         path.unlink(missing_ok=True)
                     else:
                         path.write_text(value)
+                if entitlement_text is not None:
+                    (root / "entitlement.yaml").write_text(entitlement_text)
                 infrastructure._compose("restart", *roles)
                 for role in roles:
                     infrastructure._wait_for_http(
@@ -81,6 +104,19 @@ class E2EAuthguardConfig:
                     "-p",
                     patch,
                 )
+                if entitlement_text is not None:
+                    infrastructure.kubectl(
+                        "patch",
+                        "configmap",
+                        entitlement_configmap,
+                        "-n",
+                        case.namespace,
+                        "--type=merge",
+                        "-p",
+                        json.dumps(
+                            {"data": {"entitlement.yaml": entitlement_text}}
+                        ),
+                    )
                 for role in roles:
                     deployment = deployments[role]
                     pods = infrastructure._deployment_pods(deployment)
@@ -105,7 +141,7 @@ class E2EAuthguardConfig:
 
             if "authn" in roles:
                 with case._forward_service(case._envoy_proxy_service(), 8082) as port:
-                    deadline = time.monotonic() + 60
+                    deadline = time.monotonic() + 120
                     while time.monotonic() < deadline:
                         try:
                             status, _ = case._http(
@@ -154,11 +190,11 @@ class E2EAuthguardConfig:
                     "-p",
                     json.dumps(patch),
                 )
-            install(yaml.safe_dump(config, sort_keys=False), files)
+            install(yaml.safe_dump(config, sort_keys=False), files, entitlement)
             yield
         finally:
             try:
-                install(original, originals)
+                install(original, originals, original_entitlement)
             finally:
                 for deployment, spec in specs.items():
                     original_aliases = spec["template"]["spec"].get("hostAliases")

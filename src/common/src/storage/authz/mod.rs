@@ -1,8 +1,8 @@
 //! `AuthZ` persistence boundary over the complete authorization aggregate.
 
-mod entitlements;
-mod entitlements_postgres;
-mod entitlements_sqlite;
+mod entitlement;
+mod entitlement_postgres;
+mod entitlement_sqlite;
 mod role_postgres;
 mod role_sqlite;
 
@@ -13,7 +13,7 @@ use crate::model::{
     ExternalIdentityKey, IamPolicyInfo, IamPrincipalIdentityInfo, IamPrincipalInfo, PrincipalStatus,
 };
 
-pub use entitlements::{EntitlementConflict, EntitlementRepository};
+pub use entitlement::{EntitlementConflict, EntitlementRepository};
 pub use role_postgres::AuthzPostgresRepository;
 pub use role_sqlite::AuthzSqliteRepository;
 

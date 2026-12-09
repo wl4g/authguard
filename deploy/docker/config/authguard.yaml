@@ -526,14 +526,14 @@ authz:
     principal_id_claim: principal_id
     principal_kind_claim: principal_kind
     groups_claim: authguard_group_ids
-  entitlements:
+  entitlement:
     enabled: false
-    schema_file: entitlements-schema.json
-    definitions_file: entitlements-urns.json
+    schema_file: /etc/authz/schema/entitlement.v1.schema.json
+    definitions_file: /etc/authz/entitlement.yaml
     bootstrap_approvers: [019c3a51-0000-7000-8000-000000000001]
     tls:
       enabled: true
-      trust_ca_cert_base64: "${AG_AUTHZ_ENTITLEMENTS_TLS_CA}"
+      trust_ca_cert_base64: "${AG_AUTHZ_ENTITLEMENT_TLS_CA}"
     request_timeout: 3s
   scope_delivery:
     direct_urn_limit: 32

@@ -9,13 +9,5 @@ metadata:
 data:
   authguard.yaml: |
 {{ $renderedConfig | nindent 4 }}
-{{- with (index .Values.authguard "entitlements-schema-config") }}
-  entitlements-schema.json: |
-{{ . | nindent 4 }}
-{{- end }}
-{{- with (index .Values.authguard "entitlements-urns-config") }}
-  entitlements-urns.json: |
-{{ . | nindent 4 }}
-{{- end }}
 
 {{- end }}

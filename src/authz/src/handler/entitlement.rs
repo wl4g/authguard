@@ -2,7 +2,7 @@
 use std::{collections::BTreeMap, str::FromStr as _, sync::Arc};
 
 use authguard_common::{
-    config::EntitlementsProperties,
+    config::EntitlementProperties,
     model::{
         AuthorizationScope, EntitlementApprover, EntitlementConditionType, EntitlementDefinition,
         EntitlementDefinitions, EntitlementGrant, EntitlementRequest, EntitlementRequestStatus,
@@ -12,8 +12,8 @@ use authguard_common::{
 };
 
 #[derive(Clone)]
-pub struct Entitlements {
-    pub config: EntitlementsProperties,
+pub struct Entitlement {
+    pub config: EntitlementProperties,
     pub definitions: Arc<EntitlementDefinitions>,
     pub condition_types: Arc<BTreeMap<String, EntitlementConditionType>>,
     pub repository: Arc<dyn EntitlementRepository>,
@@ -34,14 +34,14 @@ pub enum EntitlementError {
     Unavailable,
 }
 
-impl Entitlements {
+impl Entitlement {
     /// Loads the L0 standard JSON Schema, validates the L1 registration with it,
     /// then publishes the definitions. No definition bypasses L0 validation.
     ///
     /// # Errors
     /// Rejects invalid schema/definition files with a concrete instance path.
     pub async fn init(
-        config: &EntitlementsProperties,
+        config: &EntitlementProperties,
         repository: Arc<dyn EntitlementRepository>,
         principals: Arc<dyn PrincipalRepository>,
     ) -> anyhow::Result<Option<Arc<Self>>> {
@@ -57,7 +57,7 @@ impl Entitlements {
         let condition_types = Self::condition_types(&schema)?;
         let bytes = std::fs::read(&config.definitions_file)?;
         anyhow::ensure!(bytes.len() <= 1_048_576, "entitlement L1 definitions exceed 1 MiB");
-        let instance: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let instance: serde_json::Value = serde_yaml::from_slice(&bytes)?;
         if let Some(error) = validator.iter_errors(&instance).next() {
             anyhow::bail!(
                 "entitlement L1 registration rejected at {}: {error}",
@@ -66,7 +66,7 @@ impl Entitlements {
         }
         let definitions: EntitlementDefinitions = serde_json::from_value(instance)?;
         definitions.validate()?;
-        repository.upsert_definitions(&definitions.service, &definitions.entitlements).await?;
+        repository.upsert_definitions(&definitions.service, &definitions.entitlement).await?;
         Ok(Some(Arc::new(Self {
             config: config.clone(),
             definitions: Arc::new(definitions),
@@ -81,7 +81,7 @@ impl Entitlements {
     ) -> anyhow::Result<BTreeMap<String, EntitlementConditionType>> {
         let empty = serde_json::Map::new();
         let properties = schema
-            .pointer("/properties/entitlements/items/properties/conditions/properties")
+            .pointer("/properties/entitlement/items/properties/conditions/properties")
             .and_then(serde_json::Value::as_object)
             .unwrap_or(&empty);
         let mut types = BTreeMap::new();
@@ -264,7 +264,7 @@ impl Entitlements {
         if !self.repository.create_request(&request).await.map_err(Self::storage)? {
             return Err(EntitlementError::Conflict);
         }
-        tracing::info!(event="authguard.entitlements.requested",request_id=%request.id,principal_id,resource_urn=urn,"resource entitlement requested");
+        tracing::info!(event="authguard.entitlement.requested",request_id=%request.id,principal_id,resource_urn=urn,"resource entitlement requested");
         Ok(request)
     }
 
@@ -315,7 +315,7 @@ impl Entitlements {
             .map_err(Self::storage)?
             .ok_or(EntitlementError::NotFound)?;
         tracing::info!(
-            event = "authguard.entitlements.decided",
+            event = "authguard.entitlement.decided",
             request_id = id,
             reviewer_id = actor,
             approved,
@@ -352,7 +352,7 @@ impl Entitlements {
         if !self.repository.grant(&grant).await.map_err(Self::storage)? {
             return Err(EntitlementError::Conflict);
         }
-        tracing::info!(event="authguard.entitlements.granted",grant_id=%grant.id,principal_id,reviewer_id=actor,resource_urn=urn,"resource entitlement granted");
+        tracing::info!(event="authguard.entitlement.granted",grant_id=%grant.id,principal_id,reviewer_id=actor,resource_urn=urn,"resource entitlement granted");
         Ok(grant)
     }
 
@@ -408,7 +408,7 @@ impl Entitlements {
         match error.downcast::<EntitlementConflict>() {
             Ok(_) => EntitlementError::Conflict,
             Err(error) => {
-                tracing::error!(event="authguard.entitlements.storage_failed",%error,"entitlement storage operation failed");
+                tracing::error!(event="authguard.entitlement.storage_failed",%error,"entitlement storage operation failed");
                 EntitlementError::Unavailable
             }
         }

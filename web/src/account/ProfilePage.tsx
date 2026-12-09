@@ -4,7 +4,7 @@ import { useAuth } from '../core/AuthContext'
 import { useI18n, type MessageKey } from '../shared/i18n'
 import * as profileMenu from '../shared/authguard_profile_menu'
 import { SecurityPage } from './SecurityPage'
-import { entitlement, type Employee, type EntitlementCatalog, type EntitlementDefinition, type EntitlementGrant, type EntitlementRequest, type RequestPage } from './entitlements'
+import { entitlement, type Employee, type EntitlementCatalog, type EntitlementDefinition, type EntitlementGrant, type EntitlementRequest, type RequestPage } from './entitlement'
 
 export function ProfilePage({ authguard_embedded = false }: { authguard_embedded?: boolean }) {
   const { authentication } = useAuth()
@@ -40,7 +40,7 @@ export function ProfilePage({ authguard_embedded = false }: { authguard_embedded
         employee.is_approver ? entitlement<EntitlementGrant[]>('/managed-grants', token) : [],
       ])
       if (current !== generation.current) return
-      setMe(employee); setDefinitions(catalog.entitlements); setGrants(currentGrants); setRequests(history)
+      setMe(employee); setDefinitions(catalog.entitlement); setGrants(currentGrants); setRequests(history)
       setApprovals(pending); setManagedGrants(allGrants); setLoaded(true)
     } catch (cause) { if (current === generation.current) setError(cause instanceof Error ? cause.message : t('apiError')) }
   }, [token, t])
@@ -81,8 +81,8 @@ export function ProfilePage({ authguard_embedded = false }: { authguard_embedded
         {(['resources', 'security', ...(me?.is_approver ? ['approvals'] : [])] as const).map(value => <button key={value} type="button" role="tab" aria-selected={tab === value} className={tab === value ? 'authguard-active' : ''} data-testid={`profile-${value}`} onClick={() => setTab(value as typeof tab)}>{t(value === 'resources' ? 'resourceAccess' : value === 'security' ? 'accountSecurity' : 'accessApprovals')}</button>)}
       </div>
       {error && <div className="authguard-error-banner" role="alert">{error}</div>}
-      {tab === 'security' ? <SecurityPage authguard_embedded/> : !loaded ? <p role="status">{error ? t('entitlementsUnavailable') : t('connecting')}</p> : tab === 'resources' ? <>
-        <p>{t('entitlementsHint')}</p>
+      {tab === 'security' ? <SecurityPage authguard_embedded/> : !loaded ? <p role="status">{error ? t('entitlementUnavailable') : t('connecting')}</p> : tab === 'resources' ? <>
+        <p>{t('entitlementHint')}</p>
         <div className="authguard-profile-columns">
           <section className="authguard-panel"><h2>{t('requestResources')}</h2>
             <form onSubmit={(event: FormEvent) => { event.preventDefault(); void mutate('/requests', 'POST', { resource_urn: selected, reason }) }}>
