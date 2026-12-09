@@ -672,7 +672,7 @@ class OidcTopology:
         # Build only this topology's runtime settings; never expand commented examples.
         config["authn"]["canonical"].setdefault("token", {})
         standalone = config["authn"]["standalone"]
-        standalone.setdefault("oidc", {})
+        standalone.setdefault("oidc_server", {})
         for feature in ("wallet", "webauthn"):
             if feature in standalone:
                 standalone[feature]["enabled"] = False

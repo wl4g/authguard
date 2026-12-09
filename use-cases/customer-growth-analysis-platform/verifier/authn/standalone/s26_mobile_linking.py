@@ -3,9 +3,14 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from urllib import parse
 
 from verifier.authn.authn_protocol import AuthnProtocolVerifier
+from verifier.authn.standalone.account import (
+    AuthenticatorAppTotpOracle,
+    StandaloneAccount,
+)
 
 
 class E2ES26MobileLinkingVerifier(AuthnProtocolVerifier):
@@ -19,6 +24,37 @@ class E2ES26MobileLinkingVerifier(AuthnProtocolVerifier):
         primary = self.context.state["standalone"]
         phone = f"+8613{int.from_bytes(os.urandom(4), 'big') % 10**8:08d}"
         with self._forward_service(self._envoy_proxy_service(), 8082) as port:
+            if self._jwt_claims(primary.access_token).get("exp", 0) < time.time() + 120:
+                counter = AuthenticatorAppTotpOracle.counter()
+                if counter <= primary.last_totp_counter:
+                    time.sleep(
+                        (primary.last_totp_counter + 1)
+                        * AuthenticatorAppTotpOracle.step_seconds
+                        - time.time()
+                        + 1
+                    )
+                fresh = self.canonical_login(
+                    *self.post(
+                        port,
+                        "/auth/password/verify",
+                        {
+                            "login": primary.login,
+                            "password": primary.password,
+                            "totp": AuthenticatorAppTotpOracle.code(primary.totp_secret),
+                        },
+                    ),
+                    expected_amr=["pwd", "otp"],
+                    expected_acr="urn:authguard:acr:mfa",
+                    expected_principal_id=primary.principal_id,
+                )
+                primary = StandaloneAccount(
+                    primary.login,
+                    primary.password,
+                    primary.totp_secret,
+                    primary.principal_id,
+                    fresh.access_token,
+                    AuthenticatorAppTotpOracle.counter(),
+                )
             status, payload = self.post(
                 port, "/auth/mobile/link/challenge", {"phone": phone}
             )
