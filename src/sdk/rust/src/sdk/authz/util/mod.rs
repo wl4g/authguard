@@ -340,7 +340,8 @@ fn apply_deny(
         if deny_scope.where_clause == "0=1" {
             continue;
         }
-        scope.where_clause = format!("({}) AND NOT ({})", scope.where_clause, deny_scope.where_clause);
+        scope.where_clause =
+            format!("({}) AND NOT ({})", scope.where_clause, deny_scope.where_clause);
         scope.params.extend(deny_scope.params);
     }
     Ok(scope)
@@ -381,7 +382,8 @@ pub fn compile_entitlement_scope(
             if pair.len() < 2 {
                 break;
             }
-            let (PathPattern::Exact(field), PathPattern::Exact(value)) = (&pair[0], &pair[1]) else {
+            let (PathPattern::Exact(field), PathPattern::Exact(value)) = (&pair[0], &pair[1])
+            else {
                 continue;
             };
             let column = filter

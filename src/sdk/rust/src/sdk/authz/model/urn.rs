@@ -159,11 +159,7 @@ impl UrnPattern {
 impl fmt::Display for UrnPattern {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let path = self.path.iter().map(ToString::to_string).collect::<Vec<_>>().join("/");
-        write!(
-            f,
-            "urn:iam:{}:{}:{}:{}",
-            self.service, self.tenant, self.region, path
-        )
+        write!(f, "urn:iam:{}:{}:{}:{}", self.service, self.tenant, self.region, path)
     }
 }
 

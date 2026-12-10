@@ -65,7 +65,11 @@ impl AccessGrantSet {
 
     #[must_use]
     pub fn empty() -> Self {
-        Self { allow_resource_urns: Vec::new(), deny_resource_urns: Vec::new(), entitlement: Vec::new() }
+        Self {
+            allow_resource_urns: Vec::new(),
+            deny_resource_urns: Vec::new(),
+            entitlement: Vec::new(),
+        }
     }
 
     #[must_use]

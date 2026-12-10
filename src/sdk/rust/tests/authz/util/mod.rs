@@ -303,12 +303,9 @@ fn ignores_deny_for_different_service() {
 
 #[test]
 fn compiles_all_segment_wildcards_to_allow_all() {
-    let scope = util::compile_scope(
-        &customer_growth_job_mapping(),
-        ["urn:iam:*:*:*:**"],
-        [] as [&str; 0],
-    )
-    .unwrap();
+    let scope =
+        util::compile_scope(&customer_growth_job_mapping(), ["urn:iam:*:*:*:**"], [] as [&str; 0])
+            .unwrap();
 
     assert_scope(&scope, "1=1", &[]);
 }
@@ -418,7 +415,8 @@ fn compiles_entitlement_records_into_parameterized_row_filters() {
             ]),
         }),
     }];
-    let scope = util::compile_entitlement_scope(&records, "jobs", &customer_growth_job_mapping()).unwrap();
+    let scope =
+        util::compile_entitlement_scope(&records, "jobs", &customer_growth_job_mapping()).unwrap();
     assert_eq!(
         scope.where_clause,
         "tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?"
@@ -428,7 +426,9 @@ fn compiles_entitlement_records_into_parameterized_row_filters() {
         vec!["example-corp", "global", "customer-insights", "retention-analytics"]
     );
     assert_eq!(
-        util::compile_entitlement_scope(&records, "runs", &customer_growth_job_mapping()).unwrap().where_clause,
+        util::compile_entitlement_scope(&records, "runs", &customer_growth_job_mapping())
+            .unwrap()
+            .where_clause,
         "0=1"
     );
 
@@ -439,7 +439,9 @@ fn compiles_entitlement_records_into_parameterized_row_filters() {
         resource_filter: None,
     }];
     assert_eq!(
-        util::compile_entitlement_scope(&default, "jobs", &customer_growth_job_mapping()).unwrap().where_clause,
+        util::compile_entitlement_scope(&default, "jobs", &customer_growth_job_mapping())
+            .unwrap()
+            .where_clause,
         "tenant_id = ? AND region = ? AND workspace = ? AND project = ?"
     );
 
@@ -452,5 +454,10 @@ fn compiles_entitlement_records_into_parameterized_row_filters() {
             field_map: BTreeMap::from([("job".to_string(), "job_id = 'x'".to_string())]),
         }),
     }];
-    assert!(util::compile_entitlement_scope(&unsafe_record, "jobs", &customer_growth_job_mapping()).is_err());
+    assert!(util::compile_entitlement_scope(
+        &unsafe_record,
+        "jobs",
+        &customer_growth_job_mapping()
+    )
+    .is_err());
 }

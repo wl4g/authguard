@@ -145,10 +145,7 @@ impl ResourceSqlMapping {
     ///
     /// Returns `None` when the record cannot address rows through this mapping.
     #[must_use]
-    pub fn compile_urn_segments(
-        &self,
-        pattern: &UrnPattern,
-    ) -> Option<(Vec<String>, Vec<String>)> {
+    pub fn compile_urn_segments(&self, pattern: &UrnPattern) -> Option<(Vec<String>, Vec<String>)> {
         let mut clauses = Vec::new();
         let mut params = Vec::new();
         if !compile_segment(&self.service, &pattern.service, &mut clauses, &mut params)
