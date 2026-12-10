@@ -47,6 +47,7 @@ fn retains_canonical_oauth_scope_without_exposing_identity_protocol_fields() {
         .expect("canonical workload");
     assert_eq!(context.kind, PrincipalKind::Workload);
     assert_eq!(context.scopes.len(), 0);
+    assert_eq!(context.trusted_claims.get("scope").map(String::as_str), Some("api"));
     assert!(!context.trusted_claims.contains_key("principal_kind"));
     assert!(!context.trusted_claims.contains_key("client_id"));
 }

@@ -332,7 +332,6 @@ fn is_boundary_claim(name: &str) -> bool {
             | "client_id"
             | "tenant"
             | "region"
-            | "scope"
             | "authguard_scope"
     )
 }
