@@ -5,7 +5,8 @@ pub use crate::sdk::authz::model::{SqlCompileError, UrnError};
 use crate::sdk::authz::{
     access::{self, AccessError},
     model::{
-        AccessContext, AccessContextError, RequestAccess, ResourceSqlMapping, SqlScope, UrnPattern,
+        AccessContext, AccessContextError, EntitlementAccessRecord, PathPattern, RequestAccess,
+        ResourceSqlMapping, SqlScope, UrnPattern,
     },
 };
 
@@ -106,7 +107,7 @@ impl From<SqlCompileError> for CurrentScopeError {
 /// # Errors
 ///
 /// Returns [`UrnError`] when the URN does not follow Authguard's supported
-/// `urn:iam:<partition>:<service>:<region>:<tenant>:<path>` form.
+/// `urn:iam:<service>:<tenant>:<region>:<path>` form.
 pub fn parse_urn_pattern(raw: &str) -> Result<UrnPattern, UrnError> {
     UrnPattern::from_str(raw)
 }
@@ -245,6 +246,8 @@ fn sql_compile_error_category(error: &SqlCompileError) -> &'static str {
     match error {
         SqlCompileError::InvalidPattern(_) => "invalid_pattern",
         SqlCompileError::UnsupportedRemainderPattern(_) => "unsupported_remainder_pattern",
+        SqlCompileError::UnsafeIdentifier(_) => "unsafe_identifier",
+        SqlCompileError::MissingTable(_) => "missing_table",
     }
 }
 
@@ -272,4 +275,158 @@ where
             parse_urn_pattern(raw).map_err(|_| SqlCompileError::InvalidPattern(raw.to_string()))
         })
         .collect()
+}
+
+/// Validates the current action and compiles granted entitlement records for a table.
+///
+/// # Errors
+///
+/// Returns an access error for missing or mismatched context and a compile error
+/// for records that cannot be represented safely as SQL predicates.
+pub fn current_scope_for_table(
+    expected_action: &str,
+    table: &str,
+    mapping: &ResourceSqlMapping,
+) -> Result<SqlScope, CurrentScopeError> {
+    let request_access = access::require_current_access()?;
+    scope_for_table(&request_access, expected_action, table, mapping)
+}
+
+/// Validates an explicit request access value and compiles its SQL scope.
+///
+/// # Errors
+///
+/// Returns an action mismatch or SQL compilation error.
+pub fn scope_for_table(
+    request_access: &RequestAccess,
+    expected_action: &str,
+    table: &str,
+    mapping: &ResourceSqlMapping,
+) -> Result<SqlScope, CurrentScopeError> {
+    if request_access.action != expected_action {
+        tracing::debug!(
+            event = "authguard.sql_scope.action_mismatch",
+            principal_id = %request_access.principal_id,
+            expected_action,
+            actual_action = %request_access.action,
+        );
+        return Err(AccessError::ActionMismatch {
+            expected: expected_action.to_string(),
+            actual: request_access.action.clone(),
+        }
+        .into());
+    }
+    if request_access.grants.entitlement.is_empty() {
+        return Ok(compile_scope(
+            mapping,
+            request_access.grants.allow_resource_urns.iter().map(String::as_str),
+            request_access.grants.deny_resource_urns.iter().map(String::as_str),
+        )?);
+    }
+    let scope = compile_entitlement_scope(&request_access.grants.entitlement, table, mapping)?;
+    Ok(apply_deny(scope, mapping, &request_access.grants.deny_resource_urns)?)
+}
+
+fn apply_deny(
+    mut scope: SqlScope,
+    mapping: &ResourceSqlMapping,
+    deny: &[String],
+) -> Result<SqlScope, SqlCompileError> {
+    for raw in deny {
+        let deny_scope = compile_scope(mapping, [raw.as_str()], [] as [&str; 0])?;
+        if deny_scope.where_clause == "1=1" {
+            return Ok(SqlScope::deny_all());
+        }
+        if deny_scope.where_clause == "0=1" {
+            continue;
+        }
+        scope.where_clause =
+            format!("({}) AND NOT ({})", scope.where_clause, deny_scope.where_clause);
+        scope.params.extend(deny_scope.params);
+    }
+    Ok(scope)
+}
+
+/// Compiles granted entitlement policy records into a parameterized SQL scope.
+///
+/// Each record applies only to its declared table (or the default final path
+/// segment). Path pairs map to `field = value`; `field_map` renames columns and
+/// single/glob wildcards contribute no predicate.
+///
+/// # Errors
+///
+/// Rejects malformed URNs and unsafe table/column identifiers.
+pub fn compile_entitlement_scope(
+    records: &[EntitlementAccessRecord],
+    table: &str,
+    mapping: &ResourceSqlMapping,
+) -> Result<SqlScope, SqlCompileError> {
+    if !valid_sql_identifier(table) {
+        return Err(SqlCompileError::UnsafeIdentifier(table.to_string()));
+    }
+    let mut scopes = Vec::new();
+    for record in records {
+        let pattern = UrnPattern::from_str(&record.urn)
+            .map_err(|error| SqlCompileError::InvalidPattern(error.to_string()))?;
+        let filter = record.resource_filter.as_ref();
+        let target = filter
+            .map(|filter| filter.table.as_str())
+            .or_else(|| default_entitlement_table(&pattern.path));
+        if target != Some(table) {
+            continue;
+        }
+        let Some((mut clauses, mut params)) = mapping.compile_urn_segments(&pattern) else {
+            continue;
+        };
+        for pair in pattern.path.chunks(2) {
+            if pair.len() < 2 {
+                break;
+            }
+            let (PathPattern::Exact(field), PathPattern::Exact(value)) = (&pair[0], &pair[1])
+            else {
+                continue;
+            };
+            let column = filter
+                .and_then(|filter| filter.field_map.get(field))
+                .map_or(field.as_str(), String::as_str);
+            if !valid_sql_identifier(column) {
+                return Err(SqlCompileError::UnsafeIdentifier(column.to_string()));
+            }
+            clauses.push(format!("{column} = ?"));
+            params.push(value.clone());
+        }
+        scopes.push(if clauses.is_empty() {
+            SqlScope::allow_all()
+        } else {
+            SqlScope { where_clause: clauses.join(" AND "), params }
+        });
+    }
+    if scopes.is_empty() {
+        return Ok(SqlScope::deny_all());
+    }
+    let mut scope = scopes.remove(0);
+    for other in scopes {
+        if scope.where_clause == "1=1" || other.where_clause == "1=1" {
+            scope = SqlScope::allow_all();
+            break;
+        }
+        scope.where_clause = format!("({}) OR ({})", scope.where_clause, other.where_clause);
+        scope.params.extend(other.params);
+    }
+    Ok(scope)
+}
+
+fn default_entitlement_table(path: &[PathPattern]) -> Option<&str> {
+    if path.len() % 2 == 1 {
+        if let Some(PathPattern::Exact(table)) = path.last() {
+            return Some(table);
+        }
+    }
+    None
+}
+
+fn valid_sql_identifier(value: &str) -> bool {
+    let mut bytes = value.bytes();
+    bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }

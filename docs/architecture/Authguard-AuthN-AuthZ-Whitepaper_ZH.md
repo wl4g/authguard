@@ -400,7 +400,7 @@ HR/Central IAM 在集团目录创建员工，ServiceNow 审批更新 AD Group，
 
 业务顶栏的 **Profile** 菜单加载独立联邦模块 `authguard/Profile`。员工选择已注册的 L1 entitlement URN 并填写申请理由；`authz.entitlement.bootstrap_approvers` 仅预置部署级（root）审批人，后续通过 `GET/POST /api/v1/entitlement/approvers` 与 `DELETE /api/v1/entitlement/approvers/{principal_id}` 动态管理。只有现有审批人可管理该列表，bootstrap 条目不能通过 API 删除，每次增删均写审计。一次审批即可，禁止自审批或直接为自己授权；申请、决定和授权通过事务持久化并保留审计标识，不引入完整工作流。员工 API 使用自身认证会话，不要求持有管理 API Key。
 
-`authz.entitlement` 采用两层模型。**L0**（`schema_file`）是业务端平台架构师维护的标准 JSON Schema（draft 2020-12），定义允许的 `service`、URN 模板、`scopes` 枚举及 `conditions` 键与类型（`cidr_list`、`enum`、`time_window`），且 MUST NOT 硬编码具体业务 URN。**L1**（`definitions_file`）由各业务微服务编写为 `{service, entitlement:[{urn, scopes, conditions}]}`。AuthGuard 启动时加载 L0，用标准 JSON Schema 校验器编译，并对任何违反 L0 的 L1 返回具体实例路径并拒绝注册；只有通过校验的定义才会持久化并由 `/catalog` 暴露。运行时翻译仅限 L0 白名单（`cidr_list` → IP 包含判断，`enum` → 等值判断），未声明的条件类型直接拒绝。镜像内置 L0 与默认目录；Chart 通过 `authguard.environment`（`dev|staging|pprd|prod`）选择 `files/entitlement/entitlement-<environment>.yaml` 完整环境目录，并挂载到 `authguard.entitlement.mountPath`。
+`authz.entitlement` 采用两层策略记录模型。**L0**（`schema_file`）由平台架构师维护，是标准 JSON Schema（draft 2020-12），定义 `service`、`urn:iam:<service>:<tenant>:<region>:<resource-path>` 模板（`*` 可出现在任意单段，`**` 仅允许末尾）、唯一 `scope`、可选 `method`、条件键（`environment`、`ip_range`、`time_window`、`http`）及声明式 `resource_filter`（`table`、`field_map`）。**L1**（`definitions_file`）注册 `{service, entitlement:[{urn, scope, method?, conditions, resource_filter?}]}`；违反 L0 时返回具体实例路径并拒绝注册。网关执行四闸：service audience、tenant、region（`global` 跳过）和 path/method/scope/conditions；路径匹配优先级为精确 > `*` > `**`，同级按注册顺序。canonical Token 只携带已授权的 `scope`；Redis 的 service/tenant/region 集合加速前三闸。conditions 只做 allow/deny，不生成 SQL。镜像内置 L0 与默认目录；Chart 通过 `authguard.environment`（`dev|staging|pprd|prod`）选择 `files/entitlement/entitlement-<environment>.yaml` 并挂载到 `authguard.entitlement.mountPath`。业务 SDK 将命中记录的路径对（奇数段=字段、偶数段=值、末段=表名）翻译为参数化 SQL，`resource_filter.field_map` 用于列名映射，单段/多段通配不产生谓词。
 
 目录根前缀内 USER 请求的有效数据范围为 **功能 RoleBinding 范围 ∩ 当前资源授权 − 显式拒绝**。资源审批不创建 Action、Role 或功能权限；WORKLOAD 和目录根之外的资源保持原有策略。AuthZ 在每次受保护请求检查当前授权，登录 JWT 仍只承载身份；已签发的直接 scope 或引用 scope 仅在其有限 TTL 内可用。重新登录刷新目录组关系，LDAP 移除成员不能瞬时撤销已签发的身份 JWT。`scope_delivery` 继续负责运行时 scope 传输，与授权申请生命周期分开。
 
@@ -424,8 +424,8 @@ R 表示读取，CUD 表示 Create/Update/Delete（创建、更新、删除）�
 AuthZ 通过 Check 决策驱动 Envoy 拦截，CUD 业务请求仍转发给业务服务。当前实现对查询和 CUD 均执行 `ext_authz`；SDK 根据已签发的 scope 求值数据范围，不另行加载完整策略目录。
 
 ```text
-urn:iam:<partition>:<service>:<region>:<tenant>:<resource-path>
-urn:iam:prod:crm:global:tenant-a:store/001/customer/123
+urn:iam:<service>:<tenant>:<region>:<resource-path>
+urn:iam:crm:tenant-a:global:store/001/customer/123
 ```
 
 该格式与 parent/wildcard 语义属于 AuthGuard，RFC 8141 仅定义通用 URN 语法。exact URN 不含 wildcard；pattern 的 `*` 匹配单段，`**` 仅允许出现在资源路径末段；不支持任意 regex。父资源继承与集合列表授权 MUST 使用一致的范围语义。

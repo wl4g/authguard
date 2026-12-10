@@ -428,6 +428,7 @@ impl RuntimeComponents {
             &config.authz.entitlement,
             entitlement_repository,
             principal_repository.clone(),
+            cache.clone(),
         )
         .await?;
         let employee_apis = entitlement

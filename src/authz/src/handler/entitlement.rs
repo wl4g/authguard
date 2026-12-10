@@ -1,12 +1,13 @@
-//! L0-validated entitlement definitions and data grants, separate from functional roles.
-use std::{collections::BTreeMap, str::FromStr as _, sync::Arc};
+//! L0-validated entitlement records, four-gate evaluation and data grants.
+use std::{collections::BTreeMap, sync::Arc};
 
 use authguard_common::{
+    cache::IAuthorizationCache,
     config::EntitlementProperties,
     model::{
-        AuthorizationScope, EntitlementApprover, EntitlementConditionType, EntitlementDefinition,
-        EntitlementDefinitions, EntitlementGrant, EntitlementRequest, EntitlementRequestStatus,
-        PrincipalKind, PrincipalStatus, ResourceUrn, UrnPattern,
+        EntitlementAccessRecord, EntitlementApprover, EntitlementDefinitions, EntitlementGrant,
+        EntitlementMatch, EntitlementMatchError, EntitlementRecord, EntitlementRequest,
+        EntitlementRequestContext, EntitlementRequestStatus, PrincipalKind, PrincipalStatus,
     },
     storage::{EntitlementConflict, EntitlementRepository, PrincipalRepository},
 };
@@ -15,9 +16,9 @@ use authguard_common::{
 pub struct Entitlement {
     pub config: EntitlementProperties,
     pub definitions: Arc<EntitlementDefinitions>,
-    pub condition_types: Arc<BTreeMap<String, EntitlementConditionType>>,
     pub repository: Arc<dyn EntitlementRepository>,
     pub principals: Arc<dyn PrincipalRepository>,
+    pub cache: Arc<dyn IAuthorizationCache>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -36,14 +37,15 @@ pub enum EntitlementError {
 
 impl Entitlement {
     /// Loads the L0 standard JSON Schema, validates the L1 registration with it,
-    /// then publishes the definitions. No definition bypasses L0 validation.
+    /// then publishes the records. No record bypasses L0 validation.
     ///
     /// # Errors
-    /// Rejects invalid schema/definition files with a concrete instance path.
+    /// Rejects invalid schema/record files with a concrete instance path.
     pub async fn init(
         config: &EntitlementProperties,
         repository: Arc<dyn EntitlementRepository>,
         principals: Arc<dyn PrincipalRepository>,
+        cache: Arc<dyn IAuthorizationCache>,
     ) -> anyhow::Result<Option<Arc<Self>>> {
         if !config.enabled {
             return Ok(None);
@@ -54,9 +56,8 @@ impl Entitlement {
         let schema: serde_json::Value = serde_json::from_slice(&schema_bytes)?;
         let validator = jsonschema::validator_for(&schema)
             .map_err(|error| anyhow::anyhow!("invalid entitlement L0 schema: {error}"))?;
-        let condition_types = Self::condition_types(&schema)?;
         let bytes = std::fs::read(&config.definitions_file)?;
-        anyhow::ensure!(bytes.len() <= 1_048_576, "entitlement L1 definitions exceed 1 MiB");
+        anyhow::ensure!(bytes.len() <= 1_048_576, "entitlement L1 records exceed 1 MiB");
         let instance: serde_json::Value = serde_yaml::from_slice(&bytes)?;
         if let Some(error) = validator.iter_errors(&instance).next() {
             anyhow::bail!(
@@ -66,43 +67,39 @@ impl Entitlement {
         }
         let definitions: EntitlementDefinitions = serde_json::from_value(instance)?;
         definitions.validate()?;
-        repository.upsert_definitions(&definitions.service, &definitions.entitlement).await?;
+        repository.upsert_records(&definitions.service, &definitions.entitlement).await?;
         Ok(Some(Arc::new(Self {
             config: config.clone(),
             definitions: Arc::new(definitions),
-            condition_types: Arc::new(condition_types),
             repository,
             principals,
+            cache,
         })))
     }
 
-    fn condition_types(
-        schema: &serde_json::Value,
-    ) -> anyhow::Result<BTreeMap<String, EntitlementConditionType>> {
-        let empty = serde_json::Map::new();
-        let properties = schema
-            .pointer("/properties/entitlement/items/properties/conditions/properties")
-            .and_then(serde_json::Value::as_object)
-            .unwrap_or(&empty);
-        let mut types = BTreeMap::new();
-        for (name, spec) in properties {
-            let kind = if spec.get("enum").is_some() {
-                EntitlementConditionType::Equality
-            } else if spec.get("type").and_then(serde_json::Value::as_str) == Some("array")
-                && spec.pointer("/items/format").and_then(serde_json::Value::as_str) == Some("cidr")
-            {
-                EntitlementConditionType::CidrList
-            } else if spec.get("type").and_then(serde_json::Value::as_str) == Some("object")
-                && spec.pointer("/properties/start").is_some()
-                && spec.pointer("/properties/end").is_some()
-            {
-                EntitlementConditionType::TimeWindow
-            } else {
-                anyhow::bail!("L0 condition `{name}` has no supported runtime type");
-            };
-            types.insert(name.clone(), kind);
-        }
-        Ok(types)
+    /// Evaluates the gateway four gates for one verified request.
+    ///
+    /// # Errors
+    /// Denies the request when a covering record exists but no gate matches.
+    pub fn authorize(
+        &self,
+        context: &EntitlementRequestContext<'_>,
+    ) -> Result<Option<EntitlementMatch>, EntitlementMatchError> {
+        self.definitions.match_request(context)
+    }
+
+    /// Returns records granted to the principal for the request's data scope.
+    #[must_use]
+    pub fn access_for(
+        &self,
+        context: &EntitlementRequestContext<'_>,
+    ) -> Vec<EntitlementAccessRecord> {
+        self.definitions.access_for(context)
+    }
+
+    #[must_use]
+    pub fn record(&self, scope: &str) -> Option<&EntitlementRecord> {
+        self.definitions.record(scope)
     }
 
     /// A Principal is an approver when it is a bootstrap approver or was added
@@ -206,10 +203,10 @@ impl Entitlement {
         Ok(())
     }
 
-    fn definition(&self, urn: &str) -> Result<&EntitlementDefinition, EntitlementError> {
+    fn definition(&self, scope: &str) -> Result<&EntitlementRecord, EntitlementError> {
         self.definitions
-            .definition(urn)
-            .ok_or(EntitlementError::Invalid("resource is not registered by an L1 definition"))
+            .record(scope)
+            .ok_or(EntitlementError::Invalid("scope is not a registered entitlement record"))
     }
 
     /// # Errors
@@ -229,31 +226,26 @@ impl Entitlement {
     }
 
     /// # Errors
-    /// Rejects invalid/unavailable resources, duplicate pending requests and storage failures.
+    /// Rejects unknown scopes, duplicate active grants and storage failures.
     pub async fn request(
         &self,
         principal_id: &str,
-        urn: &str,
+        scope: &str,
         reason: &str,
     ) -> Result<EntitlementRequest, EntitlementError> {
-        self.definition(urn)?;
+        self.definition(scope)?;
         if reason.trim().is_empty() || reason.len() > 1024 {
             return Err(EntitlementError::Invalid("a reason of at most 1024 bytes is required"));
         }
-        let pattern = UrnPattern::from_str(urn)
-            .map_err(|_| EntitlementError::Invalid("invalid resource URN"))?;
         for grant in self.active_grants(principal_id).await? {
-            if UrnPattern::from_str(&grant.resource_urn)
-                .map_err(|_| EntitlementError::Unavailable)?
-                .contains_pattern(&pattern)
-            {
+            if grant.scope == scope {
                 return Err(EntitlementError::Conflict);
             }
         }
         let request = EntitlementRequest {
             id: authguard_common::utils::new_id(),
             principal_id: principal_id.into(),
-            resource_urn: urn.into(),
+            scope: scope.into(),
             reason: reason.trim().into(),
             status: EntitlementRequestStatus::Pending,
             reviewer_id: None,
@@ -264,7 +256,7 @@ impl Entitlement {
         if !self.repository.create_request(&request).await.map_err(Self::storage)? {
             return Err(EntitlementError::Conflict);
         }
-        tracing::info!(event="authguard.entitlement.requested",request_id=%request.id,principal_id,resource_urn=urn,"resource entitlement requested");
+        tracing::info!(event="authguard.entitlement.requested",request_id=%request.id,principal_id,scope,"resource entitlement requested");
         Ok(request)
     }
 
@@ -296,7 +288,7 @@ impl Entitlement {
         }
         if approved {
             self.require_user(&request.principal_id).await?;
-            self.definition(&request.resource_urn)?;
+            self.definition(&request.scope)?;
         }
         let result = self
             .repository
@@ -314,6 +306,9 @@ impl Entitlement {
             .await
             .map_err(Self::storage)?
             .ok_or(EntitlementError::NotFound)?;
+        if approved {
+            self.refresh_access_sets(&result.principal_id).await;
+        }
         tracing::info!(
             event = "authguard.entitlement.decided",
             request_id = id,
@@ -325,12 +320,12 @@ impl Entitlement {
     }
 
     /// # Errors
-    /// Rejects unauthorized actors, invalid recipients/resources and duplicate grants.
+    /// Rejects unauthorized actors, invalid recipients/scopes and duplicate grants.
     pub async fn grant(
         &self,
         actor: &str,
         principal_id: &str,
-        urn: &str,
+        scope: &str,
     ) -> Result<EntitlementGrant, EntitlementError> {
         if !self.is_approver(actor).await? {
             return Err(EntitlementError::Forbidden);
@@ -339,11 +334,11 @@ impl Entitlement {
         if recipient.id == actor {
             return Err(EntitlementError::Forbidden);
         }
-        self.definition(urn)?;
+        self.definition(scope)?;
         let grant = EntitlementGrant {
             id: authguard_common::utils::new_id(),
             principal_id: recipient.id,
-            resource_urn: urn.into(),
+            scope: scope.into(),
             granted_by: actor.into(),
             created_at: now(),
             revoked_by: None,
@@ -352,7 +347,8 @@ impl Entitlement {
         if !self.repository.grant(&grant).await.map_err(Self::storage)? {
             return Err(EntitlementError::Conflict);
         }
-        tracing::info!(event="authguard.entitlement.granted",grant_id=%grant.id,principal_id,reviewer_id=actor,resource_urn=urn,"resource entitlement granted");
+        self.refresh_access_sets(&grant.principal_id).await;
+        tracing::info!(event="authguard.entitlement.granted",grant_id=%grant.id,principal_id,reviewer_id=actor,scope,"resource entitlement granted");
         Ok(grant)
     }
 
@@ -365,42 +361,8 @@ impl Entitlement {
         let grants = self.repository.grants(Some(principal_id)).await.map_err(Self::storage)?;
         Ok(grants
             .into_iter()
-            .filter(|grant| self.definitions.definition(&grant.resource_urn).is_some())
+            .filter(|grant| self.definitions.record(&grant.scope).is_some())
             .collect())
-    }
-
-    /// Narrows a functional role's scope; an entitlement never adds an action.
-    ///
-    /// # Errors
-    /// Rejects unavailable storage or malformed persisted URNs.
-    pub async fn scope(
-        &self,
-        principal_id: &str,
-        resource: &ResourceUrn,
-        scope: &mut AuthorizationScope,
-    ) -> Result<(), EntitlementError> {
-        if !self.definitions.governs(resource) {
-            return Ok(());
-        }
-        let grants = self.repository.grants(Some(principal_id)).await.map_err(Self::storage)?;
-        let mut allowed = Vec::new();
-        for binding in &scope.allow_resource_urns {
-            let binding =
-                UrnPattern::from_str(binding).map_err(|_| EntitlementError::Unavailable)?;
-            for grant in &grants {
-                if self.definitions.definition(&grant.resource_urn).is_some() {
-                    let granted = UrnPattern::from_str(&grant.resource_urn)
-                        .map_err(|_| EntitlementError::Unavailable)?;
-                    if let Some(intersection) = binding.intersection(&granted) {
-                        allowed.push(intersection.to_string());
-                    }
-                }
-            }
-        }
-        allowed.sort();
-        allowed.dedup();
-        scope.allow_resource_urns = allowed;
-        Ok(())
     }
 
     #[must_use]
@@ -413,8 +375,52 @@ impl Entitlement {
             }
         }
     }
+
+    /// Token claims derived from active grants.
+    ///
+    /// # Errors
+    /// Returns a storage error when grants cannot be read.
+    pub async fn access_for_principal(
+        &self,
+        principal_id: &str,
+    ) -> Result<Vec<authguard_common::model::EntitlementAccess>, EntitlementError> {
+        self.repository.access_for_principal(principal_id).await.map_err(Self::storage)
+    }
+
+    /// Rebuilds the principal's service/tenant/region access sets.
+    pub async fn refresh_access_sets(&self, principal_id: &str) {
+        let Ok(access) = self.repository.access_for_principal(principal_id).await else {
+            return;
+        };
+        let unique = |values: Vec<&str>| {
+            let mut values = values.into_iter().map(str::to_string).collect::<Vec<_>>();
+            values.sort();
+            values.dedup();
+            values
+        };
+        let services = unique(access.iter().map(|item| item.service.as_str()).collect());
+        let tenants = unique(access.iter().map(|item| item.tenant.as_str()).collect());
+        let regions = unique(access.iter().map(|item| item.region.as_str()).collect());
+        let prefix = format!("entitlement:access:{principal_id}");
+        for (suffix, values) in [("service", services), ("tenant", tenants), ("region", regions)] {
+            if let Err(error) = self
+                .cache
+                .replace_set(
+                    &format!("{prefix}:{suffix}"),
+                    &values,
+                    std::time::Duration::from_secs(600),
+                )
+                .await
+            {
+                tracing::warn!(event="authguard.entitlement.access_set_failed", principal_id, %error, "entitlement access-set refresh failed");
+            }
+        }
+    }
 }
 
 fn now() -> i64 {
     i64::try_from(authguard_common::epoch_seconds()).expect("current Unix time fits an i64")
 }
+
+#[allow(dead_code)]
+fn condition_names(_: &BTreeMap<String, serde_json::Value>) {}

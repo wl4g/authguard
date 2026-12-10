@@ -243,16 +243,16 @@ func ValidateAccessContext(accessContext model.AccessContext, now uint64) error 
 }
 
 func ParseURNPattern(raw string) (model.URNPattern, error) {
-	parts := strings.SplitN(raw, ":", 7)
-	if len(parts) != 7 || parts[0] != "urn" || parts[1] != "iam" || parts[6] == "" || strings.Contains(parts[6], ":") {
+	parts := strings.SplitN(raw, ":", 6)
+	if len(parts) != 6 || parts[0] != "urn" || parts[1] != "iam" || parts[5] == "" || strings.Contains(parts[5], ":") {
 		return model.URNPattern{}, fmt.Errorf("invalid authguard urn: %s", raw)
 	}
-	for _, segment := range parts[2:6] {
+	for _, segment := range parts[2:5] {
 		if segment == "" || strings.Contains(segment, "*") && segment != "*" {
 			return model.URNPattern{}, fmt.Errorf("invalid authguard urn segment in %s", raw)
 		}
 	}
-	path := strings.Split(parts[6], "/")
+	path := strings.Split(parts[5], "/")
 	for i, seg := range path {
 		if seg == "" {
 			return model.URNPattern{}, fmt.Errorf("empty resource path segment in %s", raw)
@@ -264,7 +264,7 @@ func ParseURNPattern(raw string) (model.URNPattern, error) {
 			return model.URNPattern{}, fmt.Errorf("partial wildcard is not supported: %s", seg)
 		}
 	}
-	return model.URNPattern{Partition: parts[2], Service: parts[3], Region: parts[4], Tenant: parts[5], Path: path}, nil
+	return model.URNPattern{Service: parts[2], Tenant: parts[3], Region: parts[4], Path: path}, nil
 }
 
 func CompileScope(mapping model.ResourceSQLMapping, allow []string, deny []string) (model.SqlScope, error) {
@@ -340,10 +340,9 @@ func scopeKind(scope model.SqlScope) string {
 func compilePattern(mapping model.ResourceSQLMapping, pattern model.URNPattern) (model.SqlScope, bool, error) {
 	clauses := make([]string, 0, len(mapping.Path)+4)
 	args := make([]any, 0, len(mapping.Path)+4)
-	if !compileSegment(mapping.Partition, pattern.Partition, &clauses, &args) ||
-		!compileSegment(mapping.Service, pattern.Service, &clauses, &args) ||
-		!compileSegment(mapping.Region, pattern.Region, &clauses, &args) ||
-		!compileSegment(mapping.Tenant, pattern.Tenant, &clauses, &args) {
+	if !compileSegment(mapping.Service, pattern.Service, &clauses, &args) ||
+		!compileSegment(mapping.Tenant, pattern.Tenant, &clauses, &args) ||
+		!compileSegment(mapping.Region, pattern.Region, &clauses, &args) {
 		return model.SqlScope{}, false, nil
 	}
 	ok, err := compilePath(mapping.Path, pattern.Path, &clauses, &args)
@@ -446,4 +445,91 @@ func orScopes(scopes []model.SqlScope) model.SqlScope {
 		args = append(args, scope.Args...)
 	}
 	return model.SqlScope{Where: strings.Join(parts, " OR "), Args: args}
+}
+
+// CompileEntitlementScope compiles granted policy records into a parameterized
+// SQL scope for table. Each record applies only to its declared table (or the
+// default final path segment); path pairs map to field = value and wildcards
+// contribute no predicate.
+func CompileEntitlementScope(records []model.EntitlementAccessRecord, table string, mapping model.ResourceSQLMapping) (model.SqlScope, error) {
+	if !validSQLIdentifier(table) {
+		return model.SqlScope{}, fmt.Errorf("unsafe SQL table identifier: %s", table)
+	}
+	scopes := make([]model.SqlScope, 0, len(records))
+	for _, record := range records {
+		pattern, err := ParseURNPattern(record.URN)
+		if err != nil {
+			return model.SqlScope{}, err
+		}
+		target, ok := entitlementTable(pattern.Path, record.ResourceFilter)
+		if !ok || target != table {
+			continue
+		}
+		clauses := make([]string, 0, len(pattern.Path)+4)
+		args := make([]any, 0, len(pattern.Path)+4)
+		if !compileSegment(mapping.Service, pattern.Service, &clauses, &args) ||
+			!compileSegment(mapping.Tenant, pattern.Tenant, &clauses, &args) ||
+			!compileSegment(mapping.Region, pattern.Region, &clauses, &args) {
+			continue
+		}
+		for index := 0; index+1 < len(pattern.Path); index += 2 {
+			field, value := pattern.Path[index], pattern.Path[index+1]
+			if field == "*" || value == "*" || field == "**" || value == "**" {
+				continue
+			}
+			column := field
+			if record.ResourceFilter != nil {
+				if mapped, exists := record.ResourceFilter.FieldMap[field]; exists {
+					column = mapped
+				}
+			}
+			if !validSQLIdentifier(column) {
+				return model.SqlScope{}, fmt.Errorf("unsafe SQL column identifier: %s", column)
+			}
+			clauses = append(clauses, column+" = ?")
+			args = append(args, value)
+		}
+		if len(clauses) == 0 {
+			scopes = append(scopes, model.SqlScope{Where: "1=1", Args: []any{}})
+		} else {
+			scopes = append(scopes, model.SqlScope{Where: strings.Join(clauses, " AND "), Args: args})
+		}
+	}
+	if len(scopes) == 0 {
+		return model.SqlScope{Where: "0=1", Args: []any{}}, nil
+	}
+	scope := scopes[0]
+	for _, other := range scopes[1:] {
+		if scope.Where == "1=1" || other.Where == "1=1" {
+			scope = model.SqlScope{Where: "1=1", Args: []any{}}
+			break
+		}
+		scope.Where = "(" + scope.Where + ") OR (" + other.Where + ")"
+		scope.Args = append(scope.Args, other.Args...)
+	}
+	return scope, nil
+}
+
+func entitlementTable(path []string, filter *model.ResourceFilter) (string, bool) {
+	if filter != nil {
+		return filter.Table, true
+	}
+	if len(path)%2 == 1 && path[len(path)-1] != "*" && path[len(path)-1] != "**" {
+		return path[len(path)-1], true
+	}
+	return "", false
+}
+
+func validSQLIdentifier(value string) bool {
+	if value == "" {
+		return false
+	}
+	for index, character := range value {
+		letter := character == '_' || character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z'
+		digit := character >= '0' && character <= '9'
+		if index == 0 && !letter || index > 0 && !letter && !digit {
+			return false
+		}
+	}
+	return true
 }

@@ -28,6 +28,18 @@ pub struct AuthenticatedPrincipalContext {
     pub acr: Option<String>,
     #[serde(default)]
     pub amr: Vec<String>,
+    /// Service audiences granted by active entitlement records.
+    #[serde(default)]
+    pub audiences: Vec<String>,
+    /// Tenant claims carried by the canonical token.
+    #[serde(default)]
+    pub tenants: Vec<String>,
+    /// Region claims carried by the canonical token.
+    #[serde(default)]
+    pub regions: Vec<String>,
+    /// Entitlement policy record scopes carried by the canonical token.
+    #[serde(default)]
+    pub scopes: Vec<String>,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -147,6 +159,10 @@ impl AuthenticatedPrincipalContext {
         }
         let acr = object.get("acr").and_then(Value::as_str).map(str::to_string);
         let amr = read_string_array(object.get("amr"))?;
+        let audiences = read_audience(object.get("aud"))?;
+        let tenants = read_scalar_or_array(object.get("tenant"))?;
+        let regions = read_scalar_or_array(object.get("region"))?;
+        let scopes = read_scope(object.get("authguard_scope"))?;
         let totp = amr.iter().any(|value| value == "mfa")
             || amr.iter().any(|value| value == "pwd") && amr.iter().any(|value| value == "otp");
         trusted_claims.insert("mfa".to_string(), totp.to_string());
@@ -157,6 +173,10 @@ impl AuthenticatedPrincipalContext {
             trusted_claims,
             acr,
             amr,
+            audiences,
+            tenants,
+            regions,
+            scopes,
         })
     }
 }
@@ -251,6 +271,35 @@ fn read_string_array(value: Option<&Value>) -> Result<Vec<String>, IdentityError
     }
 }
 
+fn read_audience(value: Option<&Value>) -> Result<Vec<String>, IdentityError> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::String(value)) => Ok(vec![value.clone()]),
+        Some(Value::Array(_)) => read_string_array(value),
+        Some(_) => Err(IdentityError::InvalidJson),
+    }
+}
+
+fn read_scalar_or_array(value: Option<&Value>) -> Result<Vec<String>, IdentityError> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::String(value)) => Ok(vec![value.clone()]),
+        Some(Value::Array(_)) => read_string_array(value),
+        Some(_) => Err(IdentityError::InvalidJson),
+    }
+}
+
+fn read_scope(value: Option<&Value>) -> Result<Vec<String>, IdentityError> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::String(value)) => {
+            Ok(value.split_ascii_whitespace().map(str::to_string).collect())
+        }
+        Some(Value::Array(_)) => read_string_array(value),
+        Some(_) => Err(IdentityError::InvalidJson),
+    }
+}
+
 fn scalar_claim(value: &Value) -> Option<String> {
     match value {
         Value::String(value) => Some(value.clone()),
@@ -281,6 +330,9 @@ fn is_boundary_claim(name: &str) -> bool {
             | "amr"
             | "authguardOrigin"
             | "client_id"
+            | "tenant"
+            | "region"
+            | "authguard_scope"
     )
 }
 

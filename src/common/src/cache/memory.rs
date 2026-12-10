@@ -10,6 +10,7 @@ use crate::epoch_seconds;
 
 pub struct MemoryAuthorizationCache {
     scopes: Mutex<MemoryScopes>,
+    sets: Mutex<HashMap<String, MemorySet>>,
     values: Mutex<HashMap<String, MemoryValue>>,
     max_capacity: usize,
     default_ttl: Duration,
@@ -31,6 +32,11 @@ struct MemoryValue {
     expires_at_epoch_seconds: u64,
 }
 
+struct MemorySet {
+    values: std::collections::HashSet<String>,
+    expires_at_epoch_seconds: u64,
+}
+
 impl MemoryAuthorizationCache {
     #[must_use]
     pub fn new(config: &MemoryCacheProperties) -> Self {
@@ -39,6 +45,7 @@ impl MemoryAuthorizationCache {
                 entries: HashMap::with_capacity(config.initial_capacity.min(config.max_capacity)),
                 next_access_sequence: 0,
             }),
+            sets: Mutex::new(HashMap::new()),
             values: Mutex::new(HashMap::new()),
             max_capacity: config.max_capacity,
             default_ttl: config.ttl,
@@ -158,6 +165,30 @@ impl IAuthorizationCache for MemoryAuthorizationCache {
             scope.last_access_sequence = next_access_sequence;
             scope.encoded_context.clone()
         }))
+    }
+
+    async fn replace_set(&self, key: &str, values: &[String], ttl: Duration) -> anyhow::Result<()> {
+        let now = epoch_seconds();
+        let mut sets = self.sets.lock().await;
+        sets.retain(|_, set| set.expires_at_epoch_seconds > now);
+        if !sets.contains_key(key) && sets.len() >= self.max_capacity {
+            anyhow::bail!("authorization set cache capacity is exhausted");
+        }
+        sets.insert(
+            key.to_string(),
+            MemorySet {
+                values: values.iter().cloned().collect(),
+                expires_at_epoch_seconds: Self::expires_at(ttl.min(self.default_ttl)),
+            },
+        );
+        Ok(())
+    }
+
+    async fn set_contains(&self, key: &str, value: &str) -> anyhow::Result<Option<bool>> {
+        let now = epoch_seconds();
+        let mut sets = self.sets.lock().await;
+        sets.retain(|_, set| set.expires_at_epoch_seconds > now);
+        Ok(sets.get(key).map(|set| set.values.contains(value)))
     }
 
     async fn ping(&self) -> anyhow::Result<()> {

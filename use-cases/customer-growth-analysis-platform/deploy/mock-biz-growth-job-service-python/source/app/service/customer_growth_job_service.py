@@ -64,7 +64,7 @@ class CustomerGrowthJobService:
 
 
 def _scope_for_action(action: str) -> SqlScope:
-    return AuthguardAuthzClient.current_scope_for_action(action, customer_growth_job_mapping())
+    return AuthguardAuthzClient.current_scope_for_table(action, "jobs", customer_growth_job_mapping())
 
 
 def _to_entity(request: CreateCustomerGrowthJobRequest) -> CustomerGrowthJobEntity:

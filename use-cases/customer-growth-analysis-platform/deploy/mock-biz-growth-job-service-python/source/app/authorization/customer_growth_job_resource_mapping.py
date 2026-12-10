@@ -8,10 +8,9 @@ ACTION_DELETE = "customer-growth.job.delete"
 
 def customer_growth_job_mapping() -> ResourceSqlMapping:
     return ResourceSqlMapping(
-        SegmentMap.constant("prod"),
         SegmentMap.constant("customer-growth"),
-        SegmentMap.column("region"),
         SegmentMap.column("tenant_id"),
+        SegmentMap.column("region"),
         (
             PathMap.literal("workspace"),
             PathMap.column("workspace_id"),

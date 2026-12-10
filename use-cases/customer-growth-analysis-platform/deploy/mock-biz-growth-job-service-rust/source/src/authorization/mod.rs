@@ -8,10 +8,9 @@ pub const ACTION_DELETE: &str = "customer-growth.job.delete";
 #[must_use]
 pub fn customer_growth_job_mapping() -> ResourceSqlMapping {
     ResourceSqlMapping {
-        partition: SegmentMap::constant("prod"),
         service: SegmentMap::constant("customer-growth"),
-        region: SegmentMap::column("region"),
         tenant: SegmentMap::column("tenant_id"),
+        region: SegmentMap::column("region"),
         path: vec![
             PathMap::literal("workspace"),
             PathMap::column("workspace_id"),

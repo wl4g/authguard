@@ -101,7 +101,7 @@ func (s *CustomerGrowthJobService) ListVisibleJobs(ctx context.Context, request 
 }
 
 func (s *CustomerGrowthJobService) scopeForAction(ctx context.Context, action string) (model.SqlScope, error) {
-	return s.authz.CurrentScopeForAction(ctx, action, authorization.CustomerGrowthJobResourceMapping())
+	return s.authz.CurrentScopeForTable(ctx, action, "jobs", authorization.CustomerGrowthJobResourceMapping())
 }
 
 func toEntity(request dto.CreateCustomerGrowthJobRequest) entity.CustomerGrowthJobEntity {

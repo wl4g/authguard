@@ -14,7 +14,9 @@ from sdk.authz.access import require_current, require_current_access
 from sdk.authz.model import (
     ACCESS_CONTEXT_VERSION,
     AccessContext,
+    EntitlementAccessRecord,
     RequestAccess,
+    ResourceFilter,
     ResourceSqlMapping,
     SegmentMap,
     SqlScope,
@@ -115,6 +117,24 @@ def encode_access_context(access_context: AccessContext) -> str:
         "resource_urn": access_context.resource_urn,
         "allow_resource_urns": list(access_context.allow_resource_urns),
         "deny_resource_urns": list(access_context.deny_resource_urns),
+        "entitlement": [
+            {
+                "urn": record.urn,
+                "scope": record.scope,
+                **({"method": record.method} if record.method else {}),
+                **(
+                    {
+                        "resource_filter": {
+                            "table": record.resource_filter.table,
+                            "field_map": record.resource_filter.field_map,
+                        }
+                    }
+                    if record.resource_filter
+                    else {}
+                ),
+            }
+            for record in access_context.entitlement
+        ],
         "policy_revision": access_context.policy_revision,
         "issued_at_epoch_seconds": access_context.issued_at_epoch_seconds,
         "expires_at_epoch_seconds": access_context.expires_at_epoch_seconds,
@@ -165,6 +185,7 @@ def _decode_access_context(encoded: str) -> AccessContext:
             resource_urn=_string(payload["resource_urn"]),
             allow_resource_urns=allow,
             deny_resource_urns=deny,
+            entitlement=_entitlement(payload.get("entitlement")),
             policy_revision=_integer(payload["policy_revision"]),
             issued_at_epoch_seconds=_integer(payload["issued_at_epoch_seconds"]),
             expires_at_epoch_seconds=_integer(payload["expires_at_epoch_seconds"]),
@@ -266,13 +287,13 @@ def validate_access_context(access_context: AccessContext, now: int | None = Non
 
 
 def parse_urn_pattern(raw: str) -> UrnPattern:
-    parts = raw.split(":", 6)
-    if len(parts) != 7 or parts[0] != "urn" or parts[1] != "iam" or ":" in parts[6]:
+    parts = raw.split(":", 5)
+    if len(parts) != 6 or parts[0] != "urn" or parts[1] != "iam" or ":" in parts[5]:
         raise ValueError(f"invalid authguard urn: {raw}")
-    for segment in parts[2:6]:
+    for segment in parts[2:5]:
         if not segment or ("*" in segment and segment != "*"):
             raise ValueError(f"invalid authguard urn segment: {raw}")
-    path = tuple(parts[6].split("/"))
+    path = tuple(parts[5].split("/"))
     if not path or any(not segment for segment in path):
         raise ValueError(f"empty resource path segment: {raw}")
     for index, segment in enumerate(path):
@@ -280,7 +301,7 @@ def parse_urn_pattern(raw: str) -> UrnPattern:
             raise ValueError("** is only allowed as final path segment")
         if "*" in segment and segment not in {"*", "**"}:
             raise ValueError(f"partial wildcard is not supported: {segment}")
-    return UrnPattern(parts[2], parts[3], parts[4], parts[5], path)
+    return UrnPattern(parts[2], parts[3], parts[4], path)
 
 
 def compile_scope(mapping: ResourceSqlMapping, allow: Sequence[str], deny: Sequence[str]) -> SqlScope:
@@ -370,13 +391,11 @@ def scope_for_action(
 def _compile_pattern(mapping: ResourceSqlMapping, pattern: UrnPattern) -> SqlScope | None:
     clauses: list[str] = []
     args: list[str] = []
-    if not _compile_segment(mapping.partition, pattern.partition, clauses, args):
-        return None
     if not _compile_segment(mapping.service, pattern.service, clauses, args):
         return None
-    if not _compile_segment(mapping.region, pattern.region, clauses, args):
-        return None
     if not _compile_segment(mapping.tenant, pattern.tenant, clauses, args):
+        return None
+    if not _compile_segment(mapping.region, pattern.region, clauses, args):
         return None
     if not _compile_path(mapping, pattern.path, clauses, args):
         return None
@@ -452,3 +471,130 @@ def _or(scopes: list[SqlScope]) -> SqlScope:
     if any(scope.where == "1=1" for scope in scopes):
         return SqlScope("1=1")
     return SqlScope(" OR ".join(f"({scope.where})" for scope in scopes), tuple(arg for scope in scopes for arg in scope.args))
+
+
+def current_scope_for_table(
+    action: str, table: str, mapping: ResourceSqlMapping
+) -> SqlScope:
+    request_access = require_current_access()
+    return scope_for_table(request_access, action, table, mapping)
+
+
+def scope_for_table(
+    request_access: RequestAccess,
+    expected_action: str,
+    table: str,
+    mapping: ResourceSqlMapping,
+) -> SqlScope:
+    if request_access.action != expected_action:
+        raise PermissionError("action mismatch")
+    if not request_access.grants.entitlement:
+        return compile_scope(
+            mapping,
+            request_access.grants.allow_resource_urns,
+            request_access.grants.deny_resource_urns,
+        )
+    scope = compile_entitlement_scope(request_access.grants.entitlement, table, mapping)
+    for raw in request_access.grants.deny_resource_urns:
+        deny_scope = compile_scope(mapping, (raw,), ())
+        if deny_scope.where == "1=1":
+            return SqlScope("0=1", ())
+        if deny_scope.where == "0=1":
+            continue
+        scope = SqlScope(
+            f"({scope.where}) AND NOT ({deny_scope.where})",
+            scope.args + deny_scope.args,
+        )
+    return scope
+
+
+def compile_entitlement_scope(
+    records: Sequence[EntitlementAccessRecord], table: str, mapping: ResourceSqlMapping
+) -> SqlScope:
+    if not _valid_identifier(table):
+        raise ValueError(f"unsafe SQL table identifier: {table}")
+    scopes: list[tuple[list[str], list[str]]] = []
+    for record in records:
+        pattern = parse_urn_pattern(record.urn)
+        resource_filter = record.resource_filter
+        target = resource_filter.table if resource_filter else _default_table(pattern.path)
+        if target != table:
+            continue
+        clauses: list[str] = []
+        args: list[str] = []
+        if not _compile_segment(mapping.service, pattern.service, clauses, args):
+            continue
+        if not _compile_segment(mapping.tenant, pattern.tenant, clauses, args):
+            continue
+        if not _compile_segment(mapping.region, pattern.region, clauses, args):
+            continue
+        for index in range(0, len(pattern.path) - 1, 2):
+            field, value = pattern.path[index], pattern.path[index + 1]
+            if field in {"*", "**"} or value in {"*", "**"}:
+                continue
+            column = (
+                resource_filter.field_map.get(field, field)
+                if resource_filter
+                else field
+            )
+            if not _valid_identifier(column):
+                raise ValueError(f"unsafe SQL column identifier: {column}")
+            clauses.append(f"{column} = ?")
+            args.append(value)
+        scopes.append((clauses, args))
+    if not scopes:
+        return SqlScope("0=1", ())
+    if any(not clauses for clauses, _ in scopes):
+        return SqlScope("1=1", ())
+    if len(scopes) == 1:
+        clauses, args = scopes[0]
+        return SqlScope(" AND ".join(clauses), tuple(args))
+    where: list[str] = []
+    params: list[str] = []
+    for clauses, args in scopes:
+        where.append(" AND ".join(clauses))
+        params.extend(args)
+    return SqlScope(" OR ".join(f"({clause})" for clause in where), tuple(params))
+
+
+def _default_table(path: tuple[str, ...]) -> str | None:
+    if len(path) % 2 == 1 and path[-1] not in {"*", "**"}:
+        return path[-1]
+    return None
+
+
+def _valid_identifier(value: str) -> bool:
+    return bool(value) and (value[0].isalpha() or value[0] == "_") and all(
+        character.isalnum() or character == "_" for character in value[1:]
+    )
+
+
+def _entitlement(value: object) -> tuple[EntitlementAccessRecord, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise ValueError("access context entitlement must be an array")
+    records: list[EntitlementAccessRecord] = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise ValueError("access context entitlement record must be an object")
+        resource_filter = item.get("resource_filter")
+        records.append(
+            EntitlementAccessRecord(
+                urn=_string(item["urn"]),
+                scope=_string(item["scope"]),
+                method=_string(item["method"]) if item.get("method") else None,
+                resource_filter=(
+                    ResourceFilter(
+                        table=_string(resource_filter["table"]),
+                        field_map={
+                            _string(key): _string(column)
+                            for key, column in resource_filter.get("field_map", {}).items()
+                        },
+                    )
+                    if resource_filter
+                    else None
+                ),
+            )
+        )
+    return tuple(records)

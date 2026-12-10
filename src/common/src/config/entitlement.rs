@@ -10,6 +10,8 @@ use super::ClientTlsProperties;
 #[serde(default, deny_unknown_fields)]
 pub struct EntitlementProperties {
     pub enabled: bool,
+    /// Deployment environment evaluated by `conditions.environment`.
+    pub environment: String,
     /// System bootstrap approvers seeded by deployment. Additional approvers
     /// are managed at runtime through `/api/v1/entitlement/approvers`.
     pub bootstrap_approvers: Vec<String>,
@@ -26,6 +28,7 @@ impl Default for EntitlementProperties {
     fn default() -> Self {
         Self {
             enabled: false,
+            environment: "dev".into(),
             bootstrap_approvers: Vec::new(),
             schema_file: "/etc/authz/schema/entitlement.v1.schema.json".into(),
             definitions_file: "/etc/authz/entitlement.yaml".into(),
@@ -45,12 +48,13 @@ impl EntitlementProperties {
             return Ok(());
         }
         anyhow::ensure!(
-            !self.bootstrap_approvers.is_empty()
+            !self.environment.trim().is_empty()
+                && !self.bootstrap_approvers.is_empty()
                 && !self.schema_file.trim().is_empty()
                 && !self.definitions_file.trim().is_empty()
                 && self.tls.enabled
                 && !self.request_timeout.is_zero(),
-            "authz.entitlement requires bootstrap_approvers, schema_file, definitions_file and verified TLS"
+            "authz.entitlement requires environment, bootstrap_approvers, schema_file, definitions_file and verified TLS"
         );
         let mut unique = BTreeSet::new();
         for id in &self.bootstrap_approvers {

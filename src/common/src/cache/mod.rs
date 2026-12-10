@@ -40,6 +40,10 @@ pub trait IAuthorizationCache: Send + Sync {
         ttl: Duration,
     ) -> anyhow::Result<()>;
     async fn load_scope(&self, token: &str) -> anyhow::Result<Option<String>>;
+    /// Replaces one access-set key with `values` and refreshes its TTL.
+    async fn replace_set(&self, key: &str, values: &[String], ttl: Duration) -> anyhow::Result<()>;
+    /// Returns `None` when the set has expired, otherwise membership.
+    async fn set_contains(&self, key: &str, value: &str) -> anyhow::Result<Option<bool>>;
     async fn ping(&self) -> anyhow::Result<()>;
 }
 

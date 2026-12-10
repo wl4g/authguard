@@ -13,7 +13,7 @@ fn extracts_only_canonical_identity_and_safe_scalar_claims() {
     assert_eq!(context.principal_id, "P123");
     assert_eq!(context.stable_group_ids, ["G1", "G2"]);
     assert!(!context.trusted_claims.contains_key("provider"));
-    assert_eq!(context.trusted_claims.get("tenant").map(String::as_str), Some("acme"));
+    assert_eq!(context.tenants, ["acme"]);
     assert_eq!(context.trusted_claims.get("mfa").map(String::as_str), Some("true"));
 }
 
@@ -46,7 +46,24 @@ fn retains_canonical_oauth_scope_without_exposing_identity_protocol_fields() {
     let context = AuthenticatedPrincipalContext::from_verified_jwt(&format!("x.{payload}.x"))
         .expect("canonical workload");
     assert_eq!(context.kind, PrincipalKind::Workload);
+    assert_eq!(context.scopes.len(), 0);
     assert_eq!(context.trusted_claims.get("scope").map(String::as_str), Some("api"));
     assert!(!context.trusted_claims.contains_key("principal_kind"));
     assert!(!context.trusted_claims.contains_key("client_id"));
+}
+
+#[test]
+fn parses_entitlement_claims_for_the_four_gates() {
+    let payload = URL_SAFE_NO_PAD.encode(
+        br#"{"principal_id":"P123","principal_kind":"USER","authguard_group_ids":[],"aud":["authguard:authn","customer-growth"],"tenant":["example-corp"],"region":"global","authguard_scope":["job.get","job.admin"]}"#,
+    );
+    let context = AuthenticatedPrincipalContext::from_verified_jwt(&format!("x.{payload}.x"))
+        .expect("canonical context");
+    assert_eq!(context.audiences, ["authguard:authn", "customer-growth"]);
+    assert_eq!(context.tenants, ["example-corp"]);
+    assert_eq!(context.regions, ["global"]);
+    assert_eq!(context.scopes, ["job.get", "job.admin"]);
+    assert!(!context.trusted_claims.contains_key("authguard_scope"));
+    assert!(!context.trusted_claims.contains_key("tenant"));
+    assert!(!context.trusted_claims.contains_key("region"));
 }

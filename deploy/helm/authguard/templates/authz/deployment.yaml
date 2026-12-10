@@ -66,6 +66,8 @@ spec:
             {{- include "authguard.roleSecretEnv" $role | nindent 12 }}
             - name: AUTHGUARD__AUTHZ__ENTITLEMENT__DEFINITIONS_FILE
               value: {{ .Values.authguard.entitlement.mountPath | quote }}
+            - name: AUTHGUARD__AUTHZ__ENTITLEMENT__ENVIRONMENT
+              value: {{ .Values.authguard.environment | quote }}
           ports:
             - { name: authz-grpc, containerPort: {{ include "authguard.serverPort" (dict "root" . "role" "authz" "bind" "ext_auth_grpc_bind") }}, protocol: TCP }
             - { name: scope-grpc, containerPort: {{ include "authguard.serverPort" (dict "root" . "role" "authz" "bind" "scope_grpc_bind") }}, protocol: TCP }

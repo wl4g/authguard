@@ -823,10 +823,10 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
             signature = key.sign(value.encode(), padding.PKCS1v15(), hashes.SHA256())
             return value + "." + base64.urlsafe_b64encode(signature).rstrip(b"=").decode()
 
-        context = encode({"version": 3, "principal_id": principal, "action": "customer-growth.job.read",
-                          "resource_urn": "urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/*",
-                          "allow_resource_urns": ["urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/*"],
-                          "deny_resource_urns": [], "policy_revision": 1,
+        context = encode({"version": 4, "principal_id": principal, "action": "customer-growth.job.read",
+                          "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*",
+                          "allow_resource_urns": ["urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"],
+                          "deny_resource_urns": [], "entitlement": [], "policy_revision": 1,
                           "issued_at_epoch_seconds": now, "expires_at_epoch_seconds": now + 30})
         signing_input = "agctx1." + context
         signature = hmac.new(b"e2e-authguard-access-context-hmac-key", signing_input.encode(), hashlib.sha256).digest()

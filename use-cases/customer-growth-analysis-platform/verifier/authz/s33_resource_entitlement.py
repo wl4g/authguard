@@ -28,9 +28,10 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
     title = (
         "Enterprise LDAP groups, self-service resource requests and one-step approvals"
     )
-    ROOT = "urn:iam:prod:customer-growth:*:*:**"
-    PROJECT = "urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/**"
-    LEAF = "urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
+    ROOT = "urn:iam:customer-growth:*:*:**"
+    PROJECT = "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/**"
+    LEAF = "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
+    SCOPE = "job.one"
 
     def verifier(self, context):
         return self.execute(self.run)
@@ -98,14 +99,17 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         if self.approver.claims["exp"] < time.time() + 90:
             self.approver = self.login_oidc("direct-reader")
         deadline = time.monotonic() + 75
+        last = None
         while time.monotonic() < deadline:
             try:
-                if self.request("/me", self.employee.access_token)[0] == 200:
+                status, body, _ = self.request("/me", self.employee.access_token)
+                last = (status, body)
+                if status == 200:
                     return
-            except OSError:
-                pass
+            except OSError as error:
+                last = error
             time.sleep(0.3)
-        raise RuntimeError("Gateway employee API did not recover after the AuthZ roll")
+        raise RuntimeError(f"Gateway employee API did not recover after the AuthZ roll: {last}")
 
     def chart_catalog(self):
         chart = E2EOtherDefinitions.PROJECT_ROOT / "deploy/helm/authguard"
@@ -210,8 +214,17 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                 definitions["entitlement"].append(
                     {
                         "urn": self.LEAF,
-                        "scopes": ["read", "execute"],
-                        "conditions": {"environment": "prod"},
+                        "scope": self.SCOPE,
+                        "method": "GET",
+                        "conditions": {"environment": ["dev"]},
+                        "resource_filter": {
+                            "table": "jobs",
+                            "field_map": {
+                                "workspace": "workspace_id",
+                                "project": "project_id",
+                                "job": "job_id",
+                            },
+                        },
                     }
                 )
                 config = {
@@ -392,7 +405,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                     "/grants",
                     self.approver.access_token,
                     "POST",
-                    {"principal_id": principal_id, "resource_urn": self.LEAF},
+                    {"principal_id": principal_id, "scope": self.SCOPE},
                 )[0]
                 == 403
             )
@@ -407,7 +420,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                 "/grants",
                 self.employee.access_token,
                 "POST",
-                {"principal_id": self.employee.principal_id, "resource_urn": self.LEAF},
+                {"principal_id": self.employee.principal_id, "scope": self.SCOPE},
             )[0]
             == 403
         )
@@ -416,7 +429,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                 "/grants",
                 self.approver.access_token,
                 "POST",
-                {"principal_id": self.approver_id.upper(), "resource_urn": self.LEAF},
+                {"principal_id": self.approver_id.upper(), "scope": self.SCOPE},
             )[0]
             == 403
         )
@@ -431,12 +444,12 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                     "/requests",
                     self.employee.access_token,
                     "POST",
-                    {"resource_urn": urn, "reason": reason},
+                    {"scope": urn, "reason": reason},
                 )[0]
                 == 400
             )
         body = {
-            "resource_urn": self.LEAF,
+            "scope": self.SCOPE,
             "reason": "spoof",
             "principal_id": self.approver_id,
         }
@@ -450,7 +463,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
             self.request(
                 "/requests",
                 method="POST",
-                body={"resource_urn": self.LEAF, "reason": "csrf"},
+                body={"scope": self.SCOPE, "reason": "csrf"},
                 headers={**cookie, "Origin": "https://attacker.example"},
             )[0]
             == 403
@@ -459,10 +472,10 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
             assert (
                 self.request("/requests" + query, self.employee.access_token)[0] == 400
             )
-        self.rows([])
+        self.rows([], status=403)
 
     def lifecycle(self):
-        body = {"resource_urn": self.LEAF, "reason": "Need daily churn analytics"}
+        body = {"scope": self.SCOPE, "reason": "Need daily churn analytics"}
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(
                 pool.map(
@@ -520,7 +533,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                     range(2),
                 )
             )
-        assert sorted(result[0] for result in results) == [200, 409]
+        assert sorted(result[0] for result in results) == [200, 409], results
         history = self.request("/requests?limit=1", self.employee.access_token)[1]
         assert len(history["items"]) == 1 and history["next_cursor"]
         older = self.request(
@@ -664,8 +677,8 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                 employee.locator(
                     'input[data-testid="entitlement-resource"]'
                 ).evaluate_all(
-                    "(nodes, urn) => nodes.find(node => node.value === urn).click()",
-                    self.LEAF,
+                    "(nodes, scope) => nodes.find(node => node.value === scope).click()",
+                    self.SCOPE,
                 )
                 employee.get_by_test_id("entitlement-reason").fill(
                     "Quarterly retention analysis needs daily churn data"
@@ -715,16 +728,17 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
             finally:
                 browser.close()
 
-    def rows(self, expected):
+    def rows(self, expected, status=200):
         for host in E2EOtherDefinitions.WORKLOAD_HOSTS.values():
-            status, body = self._http(
+            actual, body = self._http(
                 self.port,
                 host,
                 "/customer-growth/jobs",
                 headers={"Authorization": "Bearer " + self.employee.access_token},
             )
-            assert status == 200, (host, status, body)
-            self._expect_job_ids(host, body, expected)
+            assert actual == status, (host, actual, body)
+            if status == 200:
+                self._expect_job_ids(host, body, expected)
 
     def bounds(self):
         for host in E2EOtherDefinitions.WORKLOAD_HOSTS.values():
@@ -813,7 +827,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         changed["entitlement"] = [
             definition
             for definition in changed["entitlement"]
-            if definition["urn"] != self.LEAF
+            if definition.get("scope") != self.SCOPE
         ]
         with E2EAuthguardConfig.temporary(
             self,
@@ -827,11 +841,11 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                     "/requests",
                     self.employee.access_token,
                     "POST",
-                    {"resource_urn": self.LEAF, "reason": "disabled"},
+                    {"scope": self.SCOPE, "reason": "disabled"},
                 )[0]
                 == 400
             )
-            self.rows([])
+            self.rows([], status=403)
             # Disabled grants stay visible to administrators for explicit revocation.
             grant = next(
                 grant
@@ -853,12 +867,13 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                 == 204
             )
         self.await_api()
-        self.rows([])
+        self.employee = self.login_ldap()
+        self.rows([], status=403)
         grant = self.request(
             "/grants",
             self.approver.access_token,
             "POST",
-            {"principal_id": self.employee.principal_id, "resource_urn": self.LEAF},
+            {"principal_id": self.employee.principal_id, "scope": self.SCOPE},
         )
         assert grant[0] == 201, grant
         assert (
@@ -866,10 +881,11 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                 "/grants",
                 self.approver.access_token,
                 "POST",
-                {"principal_id": self.employee.principal_id, "resource_urn": self.LEAF},
+                {"principal_id": self.employee.principal_id, "scope": self.SCOPE},
             )[0]
             == 409
         )
+        self.employee = self.login_ldap()
         self.rows([1])
         assert (
             self.request(
@@ -877,7 +893,8 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
             )[0]
             == 204
         )
-        self.rows([])
+        self.employee = self.login_ldap()
+        self.rows([], status=403)
 
     def disabled(self):
         status, pending, _ = self.request(
@@ -885,7 +902,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
             self.employee.access_token,
             "POST",
             {
-                "resource_urn": self.LEAF,
+                "scope": self.SCOPE,
                 "reason": "Pending when employment is suspended",
             },
         )

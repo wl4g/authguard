@@ -18,11 +18,11 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
     notification_path = "/notifications/customer-growth"
     notification_action = "customer-growth.notification.send"
     notification_resource = (
-        "urn:iam:prod:notification:global:example-corp:channel/customer-growth"
+        "urn:iam:notification:example-corp:global:channel/customer-growth"
     )
     analysis_action = "customer-growth.analysis.execute"
     analysis_resource = (
-        "urn:iam:prod:customer-growth:global:example-corp:analysis/customer-growth"
+        "urn:iam:customer-growth:example-corp:global:analysis/customer-growth"
     )
 
     def verifier(self, context):

@@ -73,8 +73,8 @@ public class CustomerGrowthJobService {
   }
 
   private SqlScope scopeForAction(String action) {
-    return AuthguardAuthzClient.currentScopeForAction(
-        action, CustomerGrowthJobResourceMappings.customerGrowthJob());
+    return AuthguardAuthzClient.currentScopeForTable(
+        action, "jobs", CustomerGrowthJobResourceMappings.customerGrowthJob());
   }
 
   private CustomerGrowthJobEntity toEntity(CreateCustomerGrowthJobRequest request) {

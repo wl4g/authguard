@@ -183,7 +183,6 @@ class AuthnProtocolVerifier(BaseVerifier):
         now = int(time.time())
         required = {
             "iss": self.authn_issuer,
-            "aud": "customer-growth-analysis-platform",
             "sub": principal_id,
             "principal_id": principal_id,
             "principal_kind": "USER",
@@ -194,6 +193,11 @@ class AuthnProtocolVerifier(BaseVerifier):
             for key, value in required.items()
             if claims.get(key) != value
         }
+        audiences = claims.get("aud")
+        if isinstance(audiences, str):
+            audiences = [audiences]
+        if not isinstance(audiences, list) or "customer-growth-analysis-platform" not in audiences:
+            mismatch["aud"] = ("customer-growth-analysis-platform", claims.get("aud"))
         if mismatch or not isinstance(principal_id, str) or (not principal_id):
             raise RuntimeError(f"canonical AuthGuard JWT mismatch: {mismatch}")
         if expected_principal_id is not None and principal_id != expected_principal_id:
@@ -373,7 +377,7 @@ class AuthnProtocolVerifier(BaseVerifier):
                     "principal_id": principal_id,
                     "role_id": role["id"],
                     "effect": "ALLOW",
-                    "resource_urn": "urn:iam:prod:customer-growth:*:example-corp:**",
+                    "resource_urn": "urn:iam:customer-growth:example-corp:*:**",
                 }
             )
             status, body = self._api_http(

@@ -3,8 +3,8 @@
 use async_trait::async_trait;
 
 use crate::model::{
-    EntitlementApprover, EntitlementDefinition, EntitlementGrant, EntitlementRequest,
-    EntitlementRequestStatus,
+    EntitlementAccess, EntitlementApprover, EntitlementGrant, EntitlementRecord,
+    EntitlementRequest, EntitlementRequestStatus,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -21,11 +21,15 @@ pub(super) fn operation_error(error: sqlx::Error) -> anyhow::Error {
 
 #[async_trait]
 pub trait EntitlementRepository: Send + Sync {
-    async fn upsert_definitions(
+    async fn upsert_records(
         &self,
         service: &str,
-        definitions: &[EntitlementDefinition],
+        records: &[EntitlementRecord],
     ) -> anyhow::Result<()>;
+    async fn access_for_principal(
+        &self,
+        principal_id: &str,
+    ) -> anyhow::Result<Vec<EntitlementAccess>>;
     async fn request(&self, id: &str) -> anyhow::Result<Option<EntitlementRequest>>;
     async fn requests(
         &self,
@@ -57,7 +61,7 @@ pub trait EntitlementRepository: Send + Sync {
 pub(super) struct StoredRequest {
     id: uuid::Uuid,
     principal_id: uuid::Uuid,
-    resource_urn: String,
+    scope: String,
     reason: String,
     #[sqlx(try_from = "String")]
     status: EntitlementRequestStatus,
@@ -72,7 +76,7 @@ impl From<StoredRequest> for EntitlementRequest {
         Self {
             id: value.id.to_string(),
             principal_id: value.principal_id.to_string(),
-            resource_urn: value.resource_urn,
+            scope: value.scope,
             reason: value.reason,
             status: value.status,
             reviewer_id: value.reviewer_id.map(|id| id.to_string()),
@@ -87,7 +91,7 @@ impl From<StoredRequest> for EntitlementRequest {
 pub(super) struct StoredGrant {
     id: uuid::Uuid,
     principal_id: uuid::Uuid,
-    resource_urn: String,
+    scope: String,
     granted_by: uuid::Uuid,
     created_at: i64,
     revoked_by: Option<uuid::Uuid>,
@@ -99,7 +103,7 @@ impl From<StoredGrant> for EntitlementGrant {
         Self {
             id: value.id.to_string(),
             principal_id: value.principal_id.to_string(),
-            resource_urn: value.resource_urn,
+            scope: value.scope,
             granted_by: value.granted_by.to_string(),
             created_at: value.created_at,
             revoked_by: value.revoked_by.map(|id| id.to_string()),

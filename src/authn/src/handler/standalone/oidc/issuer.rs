@@ -215,9 +215,16 @@ impl OidcIssuer {
             .iter()
             .map(|(name, value)| (name.clone(), json!(value)))
             .collect::<serde_json::Map<_, _>>();
+        let mut audiences = vec![profile.audience.to_string()];
+        for audience in &principal.audiences {
+            if !audiences.iter().any(|value| value == audience) {
+                audiences.push(audience.clone());
+            }
+        }
+        let audience = if audiences.len() == 1 { json!(audiences[0]) } else { json!(audiences) };
         claims.extend([
             ("iss".to_string(), json!(self.config.canonical.token.issuer)),
-            ("aud".to_string(), json!(profile.audience)),
+            ("aud".to_string(), audience),
             ("sub".to_string(), json!(principal.principal_id)),
             ("principal_id".to_string(), json!(principal.principal_id)),
             ("principal_kind".to_string(), json!(principal.kind.as_str())),
@@ -234,6 +241,29 @@ impl OidcIssuer {
         }
         if !profile.scope.is_empty() {
             claims.insert("scope".into(), json!(profile.scope));
+        }
+        if !principal.scopes.is_empty() {
+            claims.insert("authguard_scope".into(), json!(principal.scopes));
+        }
+        if !principal.tenants.is_empty() {
+            claims.insert(
+                "tenant".into(),
+                if principal.tenants.len() == 1 {
+                    json!(principal.tenants[0])
+                } else {
+                    json!(principal.tenants)
+                },
+            );
+        }
+        if !principal.regions.is_empty() {
+            claims.insert(
+                "region".into(),
+                if principal.regions.len() == 1 {
+                    json!(principal.regions[0])
+                } else {
+                    json!(principal.regions)
+                },
+            );
         }
         if let Some(acr) = &principal.acr {
             claims.insert("acr".to_string(), json!(acr));

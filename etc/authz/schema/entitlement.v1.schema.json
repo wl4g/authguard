@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:authguard:entitlement:l0",
-  "title": "AuthGuard entitlement metadata schema (L0)",
-  "description": "Platform-owned contract. Business services register L1 definitions that must satisfy this schema; no concrete business URN or hierarchy is hard-coded here. The resource path is ARN-style: one or more slash-separated segments, each either a literal or a single-segment *, with an optional trailing **.",
+  "title": "AuthGuard entitlement policy record schema (L0)",
+  "description": "Platform-owned contract. Business services register URN policy records that must satisfy this schema. URNs are urn:iam:<service>:<tenant>:<region>:<resource-path>; paths allow single-segment * anywhere and a trailing ** only.",
   "type": "object",
   "required": ["service", "entitlement"],
   "additionalProperties": false,
@@ -17,44 +17,103 @@
       "maxItems": 4096,
       "items": {
         "type": "object",
-        "required": ["urn", "scopes"],
+        "required": ["urn", "scope"],
         "additionalProperties": false,
         "properties": {
           "urn": {
             "type": "string",
             "maxLength": 2048,
-            "pattern": "^urn:iam:(dev|staging|prod):[a-z0-9-]+:[a-z0-9-]+:[a-z0-9-]+:(?:(?:[^:*/\\s]+|\\*)(?:/(?:[^:*/\\s]+|\\*))*(?:/\\*\\*)?|\\*\\*)$"
+            "pattern": "^urn:iam:[a-z0-9-]+:[a-z0-9-]+:[a-z0-9-]+:(?:(?:[^:*/\\s]+|\\*)(?:/(?:[^:*/\\s]+|\\*))*(?:/\\*\\*)?|\\*\\*)$"
           },
-          "scopes": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": 16,
-            "uniqueItems": true,
-            "items": {"enum": ["read", "write", "execute", "admin"]}
+          "scope": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
           },
-          "conditions": {
-            "type": "object",
-            "maxProperties": 16,
-            "additionalProperties": false,
-            "properties": {
-              "ip_range": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": 64,
-                "items": {"type": "string", "format": "cidr", "pattern": "^[0-9a-fA-F:./]+$"}
-              },
-              "environment": {"enum": ["dev", "staging", "prod"]},
-              "time_window": {
-                "type": "object",
-                "required": ["start", "end"],
-                "additionalProperties": false,
-                "properties": {
-                  "start": {"type": "string", "format": "date-time"},
-                  "end": {"type": "string", "format": "date-time"}
-                }
-              }
+          "method": {
+            "type": "string",
+            "maxLength": 16,
+            "pattern": "^[A-Z]+$"
+          },
+          "conditions": {"$ref": "#/$defs/conditions"},
+          "resource_filter": {"$ref": "#/$defs/resource_filter"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "conditions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "environment": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"}
+        },
+        "ip_range": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {"type": "string", "format": "cidr", "pattern": "^[0-9a-fA-F:./]+$"}
+        },
+        "time_window": {
+          "type": "object",
+          "required": ["start", "end"],
+          "additionalProperties": false,
+          "properties": {
+            "start": {"type": "string", "format": "date-time"},
+            "end": {"type": "string", "format": "date-time"},
+            "timezone": {"type": "string", "maxLength": 64}
+          }
+        },
+        "http": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "methods": {
+              "type": "array",
+              "maxItems": 16,
+              "items": {"enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]}
+            },
+            "path_prefix": {"type": "string", "maxLength": 1024, "pattern": "^/"},
+            "query_params": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {"$ref": "#/$defs/http_match"}
+            },
+            "headers": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {"$ref": "#/$defs/http_match"}
             }
           }
+        }
+      }
+    },
+    "http_match": {
+      "type": "object",
+      "required": ["name", "op"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1, "maxLength": 128},
+        "op": {
+          "enum": ["exists", "not_exists", "equals", "contains", "prefix", "suffix", "regex"]
+        },
+        "value": {"type": "string", "maxLength": 4096}
+      }
+    },
+    "resource_filter": {
+      "type": "object",
+      "required": ["table"],
+      "additionalProperties": false,
+      "properties": {
+        "table": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+        "field_map": {
+          "type": "object",
+          "maxProperties": 64,
+          "additionalProperties": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}
         }
       }
     }

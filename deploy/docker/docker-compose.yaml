@@ -61,6 +61,7 @@ services:
       AG_RUNTIME_CONFIG_ENV_FILE: /run/secret/authguard/authz.env
       AUTHGUARD__MGMT__OTEL__ENABLED: ${AUTHGUARD_OTEL_ENABLED:-true}
       AUTHGUARD__MGMT__OTEL__ENDPOINT: ${AUTHGUARD_OTEL_ENDPOINT:-https://jaeger:4317}
+      AUTHGUARD__AUTHZ__ENTITLEMENT__ENVIRONMENT: ${AUTHGUARD_ENVIRONMENT:-dev}
     volumes:
     - ${AUTHGUARD_AUTHZ_ENV_FILE:-./authz.env}:/run/secret/authguard/authz.env:ro
     - ${AUTHGUARD_ENTITLEMENT_FILE:-./config/entitlement-dev.yaml}:/etc/authz/entitlement.yaml:ro

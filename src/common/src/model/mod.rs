@@ -17,8 +17,10 @@ pub use crate::utils::{
 };
 pub use credential::{CredentialIdentity, CredentialKind, CredentialModelError, IamCredential};
 pub use entitlement::{
-    EntitlementApprover, EntitlementConditionType, EntitlementDefinition, EntitlementDefinitions,
-    EntitlementGrant, EntitlementRequest, EntitlementRequestStatus,
+    EntitlementAccess, EntitlementAccessRecord, EntitlementApprover, EntitlementConditions,
+    EntitlementDefinitions, EntitlementGrant, EntitlementMatch, EntitlementMatchError,
+    EntitlementRecord, EntitlementRequest, EntitlementRequestContext, EntitlementRequestStatus,
+    HttpConditions, HttpMatch, MatchOp, ResourceFilter, TimeWindow,
 };
 pub use identity::{
     gateway_token, AuthenticatedPrincipalContext, AuthenticationResult, BoundIdentity,

@@ -190,9 +190,13 @@ class OAuth2LoginVerifier(AuthnProtocolVerifier):
             "username",
             "email",
         }
+        audiences = claims.get("aud")
+        if isinstance(audiences, str):
+            audiences = [audiences]
         if (
             claims.get("iss") != self.authn_issuer
-            or claims.get("aud") != "customer-growth-analysis-platform"
+            or not isinstance(audiences, list)
+            or "customer-growth-analysis-platform" not in audiences
             or claims.get("principal_id") != principal.get("principalId")
             or (claims.get("principal_kind") != "USER")
             or (claims.get("authguard_group_ids") != [])

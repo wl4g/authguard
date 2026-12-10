@@ -528,6 +528,7 @@ authz:
     groups_claim: authguard_group_ids
   entitlement:
     enabled: false
+    environment: dev
     schema_file: /etc/authz/schema/entitlement.v1.schema.json
     definitions_file: /etc/authz/entitlement.yaml
     bootstrap_approvers: [019c3a51-0000-7000-8000-000000000001]

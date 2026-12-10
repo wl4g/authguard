@@ -43,6 +43,12 @@ class AuthguardAuthzClient:
         return util.current_scope_for_action(action, mapping)
 
     @staticmethod
+    def current_scope_for_table(
+        action: str, table: str, mapping: ResourceSqlMapping
+    ) -> SqlScope:
+        return util.current_scope_for_table(action, table, mapping)
+
+    @staticmethod
     def scope_for_action(
         access: RequestAccess, action: str, mapping: ResourceSqlMapping
     ) -> SqlScope:

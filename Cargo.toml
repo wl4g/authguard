@@ -26,6 +26,7 @@ bitcoin = { version = "0.32", features = ["base64", "secp-recovery"] }
 bip322 = "0.0.12"
 bs58 = "0.5"
 chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
 clap = { version = "4.5", features = ["derive", "env"] }
 config = { version = "0.15", default-features = false, features = ["convert-case", "yaml"] }
 envoy-types = "=0.7.0"
@@ -36,6 +37,7 @@ humantime-serde = "1.1"
 hmac = "0.12"
 hex = "0.4"
 ipnet = { version = "2.11", features = ["serde"] }
+regex = "1"
 ldap3 = { version = "0.12.1", default-features = false, features = ["tls-rustls-ring"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls", "pool"] }
 opentelemetry = "0.32"

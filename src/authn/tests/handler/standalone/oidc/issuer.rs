@@ -25,6 +25,10 @@ fn every_protocol_uses_the_same_canonical_jwt_claims() {
         trusted_claims: HashMap::new(),
         acr: None,
         amr: Vec::new(),
+        audiences: Vec::new(),
+        tenants: Vec::new(),
+        regions: Vec::new(),
+        scopes: Vec::new(),
     };
     let authenticated_at = Utc.timestamp_opt(1_700_000_000, 0).single().expect("timestamp");
     let authentication = AuthenticationResult::new(
@@ -100,10 +104,59 @@ fn authority_session_deadline_caps_the_local_sso_session() {
         trusted_claims: HashMap::new(),
         acr: None,
         amr: vec!["saml".into()],
+        audiences: Vec::new(),
+        tenants: Vec::new(),
+        regions: Vec::new(),
+        scopes: Vec::new(),
     };
     authentication.valid_until = Some(Utc::now() + chrono::Duration::seconds(60));
     let session = issuer.session(&authentication, principal.clone()).unwrap();
     assert!(session.expires_at <= authguard_common::epoch_seconds() + 60);
     authentication.valid_until = Some(Utc::now() - chrono::Duration::seconds(1));
     assert!(issuer.session(&authentication, principal).is_err());
+}
+
+#[test]
+fn canonical_token_emits_entitlement_audience_tenant_region_and_scope_claims() {
+    let mut config = AuthnProperties::default();
+    config.standalone.password.enabled = true;
+    config.canonical.token.private_key_base64 =
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, TEST_PRIVATE_KEY);
+    let issuer = OidcIssuer::from_config(&config).expect("token issuer");
+    let principal = AuthenticatedPrincipalContext {
+        principal_id: "01a2347d-6762-72ab-aa5e-eda3f2f01672".to_string(),
+        kind: PrincipalKind::User,
+        stable_group_ids: Vec::new(),
+        trusted_claims: HashMap::new(),
+        acr: None,
+        amr: vec!["pwd".into()],
+        audiences: vec!["customer-growth".into()],
+        tenants: vec!["example-corp".into()],
+        regions: vec!["global".into()],
+        scopes: vec!["job.get".into()],
+    };
+    let token = issuer
+        .issue(
+            &principal,
+            &AuthenticationResult::new(
+                authguard_common::model::ExternalIdentity {
+                    provider: "standalone".into(),
+                    issuer: "authguard:standalone".into(),
+                    subject: principal.principal_id.clone(),
+                    claims: BTreeMap::new(),
+                },
+                ["pwd"],
+                None,
+                Utc::now(),
+            ),
+        )
+        .expect("token");
+    let payload = token.split('.').nth(1).expect("payload");
+    let claims: Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).expect("base64url payload"))
+            .expect("JSON claims");
+    assert!(claims["aud"].as_array().unwrap().iter().any(|value| value == "customer-growth"));
+    assert_eq!(claims["tenant"], "example-corp");
+    assert_eq!(claims["region"], "global");
+    assert_eq!(claims["authguard_scope"], serde_json::json!(["job.get"]));
 }

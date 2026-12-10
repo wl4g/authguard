@@ -15,10 +15,9 @@ public final class CustomerGrowthJobResourceMappings {
 
   public static ResourceSqlMapping customerGrowthJob() {
     return new ResourceSqlMapping(
-        SegmentMap.constant("prod"),
         SegmentMap.constant("customer-growth"),
-        SegmentMap.column("region"),
         SegmentMap.column("tenant_id"),
+        SegmentMap.column("region"),
         List.of(
             PathMap.literal("workspace"),
             PathMap.column("workspace_id"),

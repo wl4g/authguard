@@ -22,9 +22,9 @@ import org.junit.jupiter.api.Test;
 
 class AuthguardUtilsTest {
   private static final String EXACT_JOB =
-      "urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score";
+      "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score";
   private static final String JOB_WILDCARD =
-      "urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/*";
+      "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*";
 
   @AfterEach
   void clearContext() {
@@ -37,10 +37,10 @@ class AuthguardUtilsTest {
 
     assertScope(
         scope,
-        "region = ? AND tenant_id = ? AND workspace_id = ? AND project_id = ? AND job_id = ?",
+        "tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ? AND job_id = ?",
         List.of(
-            "global",
             "example-corp",
+            "global",
             "customer-insights",
             "retention-analytics",
             "daily-churn-risk-score"));
@@ -52,8 +52,8 @@ class AuthguardUtilsTest {
 
     assertScope(
         scope,
-        "region = ? AND tenant_id = ? AND workspace_id = ? AND project_id = ?",
-        List.of("global", "example-corp", "customer-insights", "retention-analytics"));
+        "tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?",
+        List.of("example-corp", "global", "customer-insights", "retention-analytics"));
   }
 
   @Test
@@ -63,27 +63,27 @@ class AuthguardUtilsTest {
             .compile(
                 List.of(
                     JOB_WILDCARD,
-                    "urn:iam:prod:customer-growth:global:example-corp:workspace/campaign-analytics/project/campaign-attribution/job/daily-channel-attribution"),
+                    "urn:iam:customer-growth:example-corp:global:workspace/campaign-analytics/project/campaign-attribution/job/daily-channel-attribution"),
                 List.of(
-                    "urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"));
+                    "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"));
 
     assertScope(
         scope,
-        "((region = ? AND tenant_id = ? AND workspace_id = ? AND project_id = ?) OR "
-            + "(region = ? AND tenant_id = ? AND workspace_id = ? AND project_id = ? AND job_id = ?)) "
-            + "AND NOT (region = ? AND tenant_id = ? AND workspace_id = ? AND project_id = ? AND job_id = ?)",
+        "((tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?) OR "
+            + "(tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ? AND job_id = ?)) "
+            + "AND NOT (tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ? AND job_id = ?)",
         List.of(
-            "global",
             "example-corp",
+            "global",
             "customer-insights",
             "retention-analytics",
-            "global",
             "example-corp",
+            "global",
             "campaign-analytics",
             "campaign-attribution",
             "daily-channel-attribution",
-            "global",
             "example-corp",
+            "global",
             "customer-insights",
             "retention-analytics",
             "vip-retention-risk-audit"));
@@ -94,7 +94,7 @@ class AuthguardUtilsTest {
     SqlScope scope =
         customerGrowthJobMapping()
             .compile(
-                List.of(), List.of("urn:iam:prod:customer-growth:global:example-corp:**"));
+                List.of(), List.of("urn:iam:customer-growth:example-corp:global:**"));
 
     assertScope(scope, "0=1", List.of());
   }
@@ -105,13 +105,13 @@ class AuthguardUtilsTest {
         objectMapping()
             .compile(
                 List.of(
-                    "urn:iam:prod:object-store:us-west-2:example-corp:bucket/audit-exports/object/2026/08/**"),
+                    "urn:iam:object-store:example-corp:us-west-2:bucket/audit-exports/object/2026/08/**"),
                 List.of());
 
     assertScope(
         scope,
-        "region = ? AND account_id = ? AND bucket = ? AND (object_key = ? OR object_key LIKE ?)",
-        List.of("us-west-2", "example-corp", "audit-exports", "2026/08", "2026/08/%"));
+        "account_id = ? AND region = ? AND bucket = ? AND (object_key = ? OR object_key LIKE ?)",
+        List.of("example-corp", "us-west-2", "audit-exports", "2026/08", "2026/08/%"));
   }
 
   @Test
@@ -122,7 +122,7 @@ class AuthguardUtilsTest {
             objectMapping()
                 .compile(
                     List.of(
-                        "urn:iam:prod:object-store:us-west-2:example-corp:bucket/audit-exports/object/*/report.json"),
+                        "urn:iam:object-store:example-corp:us-west-2:bucket/audit-exports/object/*/report.json"),
                     List.of()));
   }
 
@@ -142,7 +142,7 @@ class AuthguardUtilsTest {
     String json =
         new String(Base64.getUrlDecoder().decode(encoded), StandardCharsets.UTF_8);
 
-    assertTrue(json.contains("\"version\":3"));
+    assertTrue(json.contains("\"version\":4"));
     assertTrue(json.contains("\"principal_id\":\"revenue-analyst\""));
     assertTrue(json.contains("\"policy_revision\":1"));
     assertFalse(json.contains("\"subject_id\""));
@@ -155,7 +155,7 @@ class AuthguardUtilsTest {
     String noncanonicalJson =
         """
         {
-          "version": 3,
+          "version": 4,
           "subject_id": "noncanonical-revenue-analyst",
           "action": "customer-growth.job.read",
           "resource_urn": "%s",
@@ -183,8 +183,8 @@ class AuthguardUtilsTest {
 
     assertScope(
         scope,
-        "region = ? AND tenant_id = ? AND workspace_id = ? AND project_id = ?",
-        List.of("global", "example-corp", "customer-insights", "retention-analytics"));
+        "tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?",
+        List.of("example-corp", "global", "customer-insights", "retention-analytics"));
   }
 
   @Test
@@ -203,8 +203,8 @@ class AuthguardUtilsTest {
 
     assertScope(
         scope,
-        "region = ? AND tenant_id = ? AND workspace_id = ? AND project_id = ?",
-        List.of("global", "example-corp", "customer-insights", "retention-analytics"));
+        "tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?",
+        List.of("example-corp", "global", "customer-insights", "retention-analytics"));
   }
 
   @Test
@@ -222,10 +222,9 @@ class AuthguardUtilsTest {
   void parsesDescriptiveResourceUrnComponents() {
     var pattern = AuthguardUtils.parseUrnPattern(EXACT_JOB);
 
-    assertEquals("prod", pattern.partition());
     assertEquals("customer-growth", pattern.service());
-    assertEquals("global", pattern.region());
     assertEquals("example-corp", pattern.tenant());
+    assertEquals("global", pattern.region());
     assertEquals(
         List.of(
             "workspace",
@@ -244,25 +243,25 @@ class AuthguardUtilsTest {
 
   @Test
   void rejectsUrnWithoutResourcePath() {
-    assertParseFails("urn:iam:prod:customer-growth:global:example-corp:");
+    assertParseFails("urn:iam:customer-growth:example-corp:global:");
   }
 
   @Test
   void rejectsEmptyResourcePathSegment() {
     assertParseFails(
-        "urn:iam:prod:customer-growth:global:example-corp:workspace//project/retention-analytics");
+        "urn:iam:customer-growth:example-corp:global:workspace//project/retention-analytics");
   }
 
   @Test
   void rejectsPartialSegmentWildcard() {
     assertParseFails(
-        "urn:iam:prod:customer-growth:global:example-corp:workspace/revenue-*/project/retention-analytics");
+        "urn:iam:customer-growth:example-corp:global:workspace/revenue-*/project/retention-analytics");
   }
 
   @Test
   void rejectsNonTerminalGlobstar() {
     assertParseFails(
-        "urn:iam:prod:customer-growth:global:example-corp:workspace/**/job/daily-churn-risk-score");
+        "urn:iam:customer-growth:example-corp:global:workspace/**/job/daily-churn-risk-score");
   }
 
   @Test
@@ -271,7 +270,7 @@ class AuthguardUtilsTest {
         customerGrowthJobMapping()
             .compile(
                 List.of(
-                    "urn:iam:prod:billing:global:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"),
+                    "urn:iam:billing:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"),
                 List.of());
 
     assertScope(scope, "0=1", List.of());
@@ -283,14 +282,14 @@ class AuthguardUtilsTest {
         customerGrowthJobMapping()
             .compile(
                 List.of(EXACT_JOB),
-                List.of("urn:iam:prod:billing:global:example-corp:**"));
+                List.of("urn:iam:billing:example-corp:global:**"));
 
     assertScope(
         scope,
-        "region = ? AND tenant_id = ? AND workspace_id = ? AND project_id = ? AND job_id = ?",
+        "tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ? AND job_id = ?",
         List.of(
-            "global",
             "example-corp",
+            "global",
             "customer-insights",
             "retention-analytics",
             "daily-churn-risk-score"));
@@ -299,7 +298,7 @@ class AuthguardUtilsTest {
   @Test
   void compilesAllSegmentWildcardsToAllowAll() {
     SqlScope scope =
-        customerGrowthJobMapping().compile(List.of("urn:iam:*:*:*:*:**"), List.of());
+        customerGrowthJobMapping().compile(List.of("urn:iam:*:*:*:**"), List.of());
 
     assertScope(scope, "1=1", List.of());
   }
@@ -308,7 +307,7 @@ class AuthguardUtilsTest {
   void globalDenyWildcardCollapsesScopeToDenyAll() {
     SqlScope scope =
         customerGrowthJobMapping()
-            .compile(List.of(EXACT_JOB), List.of("urn:iam:*:*:*:*:**"));
+            .compile(List.of(EXACT_JOB), List.of("urn:iam:*:*:*:**"));
 
     assertScope(scope, "0=1", List.of());
   }
@@ -319,13 +318,13 @@ class AuthguardUtilsTest {
         objectMapping()
             .compile(
                 List.of(
-                    "urn:iam:prod:object-store:us-west-2:example-corp:bucket/audit-exports/object/2026/08/report.json"),
+                    "urn:iam:object-store:example-corp:us-west-2:bucket/audit-exports/object/2026/08/report.json"),
                 List.of());
 
     assertScope(
         scope,
-        "region = ? AND account_id = ? AND bucket = ? AND object_key = ?",
-        List.of("us-west-2", "example-corp", "audit-exports", "2026/08/report.json"));
+        "account_id = ? AND region = ? AND bucket = ? AND object_key = ?",
+        List.of("example-corp", "us-west-2", "audit-exports", "2026/08/report.json"));
   }
 
   @Test
@@ -353,15 +352,14 @@ class AuthguardUtilsTest {
         EXACT_JOB,
         List.of(JOB_WILDCARD),
         List.of(
-            "urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"));
+            "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"));
   }
 
   private static ResourceSqlMapping customerGrowthJobMapping() {
     return new ResourceSqlMapping(
-        SegmentMap.constant("prod"),
         SegmentMap.constant("customer-growth"),
-        SegmentMap.column("region"),
         SegmentMap.column("tenant_id"),
+        SegmentMap.column("region"),
         List.of(
             PathMap.literal("workspace"),
             PathMap.column("workspace_id"),
@@ -373,14 +371,45 @@ class AuthguardUtilsTest {
 
   private static ResourceSqlMapping objectMapping() {
     return new ResourceSqlMapping(
-        SegmentMap.constant("prod"),
         SegmentMap.constant("object-store"),
-        SegmentMap.column("region"),
         SegmentMap.column("account_id"),
+        SegmentMap.column("region"),
         List.of(
             PathMap.literal("bucket"),
             PathMap.column("bucket"),
             PathMap.literal("object"),
             PathMap.remainderColumn("object_key")));
+  }
+
+  @Test
+  void compilesEntitlementRecordsIntoParameterizedRowFilters() {
+    var record =
+        new com.wl4g.authguard.sdk.authz.model.AuthguardTypes.EntitlementAccessRecord(
+            "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*",
+            "job.get",
+            "GET",
+            new com.wl4g.authguard.sdk.authz.model.AuthguardTypes.ResourceFilter(
+                "jobs",
+                java.util.Map.of(
+                    "workspace", "workspace_id", "project", "project_id", "job", "job_id")));
+    var scope = AuthguardUtils.compileEntitlementScope(List.of(record), "jobs", customerGrowthJobMapping());
+    assertEquals(
+        "tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?", scope.where());
+    assertEquals(
+        List.of("example-corp", "global", "customer-insights", "retention-analytics"),
+        scope.args());
+    assertEquals(
+        "0=1", AuthguardUtils.compileEntitlementScope(List.of(record), "runs", customerGrowthJobMapping()).where());
+
+    var unsafe =
+        new com.wl4g.authguard.sdk.authz.model.AuthguardTypes.EntitlementAccessRecord(
+            "urn:iam:customer-growth:example-corp:global:job/1",
+            "job.unsafe",
+            null,
+            new com.wl4g.authguard.sdk.authz.model.AuthguardTypes.ResourceFilter(
+                "jobs", java.util.Map.of("job", "job_id = 'x'")));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> AuthguardUtils.compileEntitlementScope(List.of(unsafe), "jobs", customerGrowthJobMapping()));
   }
 }

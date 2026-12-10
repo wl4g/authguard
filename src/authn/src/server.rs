@@ -9,7 +9,9 @@ use crate::handler::standalone::oidc::OidcIssuer;
 use crate::provider::password::totp::TotpService;
 use crate::provider::principal::PrincipalProvider;
 use authguard_common::cache::ICache;
-use authguard_common::storage::{CredentialRepository, IdentityBindingRepository};
+use authguard_common::storage::{
+    CredentialRepository, EntitlementRepository, IdentityBindingRepository,
+};
 use std::sync::Arc;
 
 pub struct AuthnServer {
@@ -91,21 +93,33 @@ impl AuthnServer {
 
     pub(crate) async fn open_repositories(
         storage: &authguard_common::config::StorageProperties,
-    ) -> anyhow::Result<(Arc<dyn IdentityBindingRepository>, Arc<dyn CredentialRepository>)> {
+    ) -> anyhow::Result<(
+        Arc<dyn IdentityBindingRepository>,
+        Arc<dyn CredentialRepository>,
+        Arc<dyn EntitlementRepository>,
+    )> {
         Ok(match storage.provider.to_ascii_lowercase().as_str() {
             "sqlite" => {
                 let repository = Arc::new(
                     authguard_common::storage::AuthnSqliteRepository::connect(&storage.sqlite)
                         .await?,
                 );
-                (repository.clone(), repository)
+                let entitlement = Arc::new(
+                    authguard_common::storage::AuthzSqliteRepository::connect(&storage.sqlite)
+                        .await?,
+                );
+                (repository.clone(), repository, entitlement)
             }
             "postgres" => {
                 let repository = Arc::new(
                     authguard_common::storage::AuthnPostgresRepository::connect(&storage.postgres)
                         .await?,
                 );
-                (repository.clone(), repository)
+                let entitlement = Arc::new(
+                    authguard_common::storage::AuthzPostgresRepository::connect(&storage.postgres)
+                        .await?,
+                );
+                (repository.clone(), repository, entitlement)
             }
             provider => anyhow::bail!("unsupported IAM storage provider `{provider}`"),
         })
@@ -116,9 +130,12 @@ impl AuthnServer {
     pub(crate) async fn init() -> anyhow::Result<Self> {
         let config = AppConfig::get();
         let authn = config.get_authn();
-        let (identities, credentials) = Self::open_repositories(config.get_storage()).await?;
-        let principals =
-            Arc::new(PrincipalProvider::new(authn.canonical.account_linking.clone(), identities));
+        let (identities, credentials, entitlements) =
+            Self::open_repositories(config.get_storage()).await?;
+        let principals = Arc::new(
+            PrincipalProvider::new(authn.canonical.account_linking.clone(), identities)
+                .with_entitlements(entitlements),
+        );
         let oidc = Arc::new(OidcIssuer::from_config(authn)?);
         let required = !authn.provider_configs().is_empty()
             || (authn.standalone.password.enabled

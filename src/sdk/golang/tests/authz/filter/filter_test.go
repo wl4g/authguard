@@ -353,9 +353,9 @@ func sampleAccessContext() model.AccessContext {
 	return model.NewAccessContext(
 		"revenue-analyst",
 		"customer-growth.job.read",
-		"urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
-		[]string{"urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/*"},
-		[]string{"urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"},
+		"urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
+		[]string{"urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"},
+		[]string{"urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"},
 		1,
 		30*time.Second,
 	)
