@@ -5,9 +5,10 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 public final class AuthguardTypes {
-  public static final int ACCESS_CONTEXT_VERSION = 3;
+  public static final int ACCESS_CONTEXT_VERSION = 4;
 
   private AuthguardTypes() {}
 
@@ -61,14 +62,14 @@ public final class AuthguardTypes {
   }
 
   public record UrnPattern(
-      String partition, String service, String region, String tenant, List<String> path) {
+      String service, String tenant, String region, List<String> path) {
     public UrnPattern {
       path = List.copyOf(path);
     }
   }
 
   public record ResourceSqlMapping(
-      SegmentMap partition, SegmentMap service, SegmentMap region, SegmentMap tenant, List<PathMap> path) {
+      SegmentMap service, SegmentMap tenant, SegmentMap region, List<PathMap> path) {
     public ResourceSqlMapping {
       path = List.copyOf(path);
     }
@@ -78,14 +79,36 @@ public final class AuthguardTypes {
     }
   }
 
-  public record AccessGrantSet(List<String> allowResourceUrns, List<String> denyResourceUrns) {
+  public record ResourceFilter(
+      @JsonProperty("table") String table,
+      @JsonProperty("field_map") Map<String, String> fieldMap) {
+    public ResourceFilter {
+      fieldMap = fieldMap == null ? Map.of() : Map.copyOf(fieldMap);
+    }
+  }
+
+  public record EntitlementAccessRecord(
+      @JsonProperty("urn") String urn,
+      @JsonProperty("scope") String scope,
+      @JsonProperty("method") String method,
+      @JsonProperty("resource_filter") ResourceFilter resourceFilter) {}
+
+  public record AccessGrantSet(
+      List<String> allowResourceUrns,
+      List<String> denyResourceUrns,
+      @JsonProperty("entitlement") List<EntitlementAccessRecord> entitlement) {
     public AccessGrantSet {
       allowResourceUrns = List.copyOf(allowResourceUrns);
       denyResourceUrns = List.copyOf(denyResourceUrns);
+      entitlement = entitlement == null ? List.of() : List.copyOf(entitlement);
+    }
+
+    public AccessGrantSet(List<String> allowResourceUrns, List<String> denyResourceUrns) {
+      this(allowResourceUrns, denyResourceUrns, List.of());
     }
 
     public static AccessGrantSet empty() {
-      return new AccessGrantSet(List.of(), List.of());
+      return new AccessGrantSet(List.of(), List.of(), List.of());
     }
   }
 
@@ -103,12 +126,37 @@ public final class AuthguardTypes {
       @JsonProperty("resource_urn") String resourceUrn,
       @JsonProperty("allow_resource_urns") List<String> allowResourceUrns,
       @JsonProperty("deny_resource_urns") List<String> denyResourceUrns,
+      @JsonProperty("entitlement") List<EntitlementAccessRecord> entitlement,
       @JsonProperty("policy_revision") long policyRevision,
       @JsonProperty("issued_at_epoch_seconds") long issuedAtEpochSeconds,
       @JsonProperty("expires_at_epoch_seconds") long expiresAtEpochSeconds) {
     public AccessContext {
       allowResourceUrns = List.copyOf(allowResourceUrns);
       denyResourceUrns = List.copyOf(denyResourceUrns);
+      entitlement = entitlement == null ? List.of() : List.copyOf(entitlement);
+    }
+
+    public AccessContext(
+        int version,
+        String principalId,
+        String action,
+        String resourceUrn,
+        List<String> allowResourceUrns,
+        List<String> denyResourceUrns,
+        long policyRevision,
+        long issuedAtEpochSeconds,
+        long expiresAtEpochSeconds) {
+      this(
+          version,
+          principalId,
+          action,
+          resourceUrn,
+          allowResourceUrns,
+          denyResourceUrns,
+          List.of(),
+          policyRevision,
+          issuedAtEpochSeconds,
+          expiresAtEpochSeconds);
     }
 
     public static AccessContext active(
@@ -125,13 +173,14 @@ public final class AuthguardTypes {
           resourceUrn,
           allowResourceUrns,
           denyResourceUrns,
+          List.of(),
           1,
           now,
           now + Duration.ofSeconds(30).toSeconds());
     }
 
     public AccessGrantSet grantSet() {
-      return new AccessGrantSet(allowResourceUrns, denyResourceUrns);
+      return new AccessGrantSet(allowResourceUrns, denyResourceUrns, entitlement);
     }
 
     public RequestAccess requestAccess() {

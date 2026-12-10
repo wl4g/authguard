@@ -197,7 +197,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                         "methods": ["GET"],
                         "hosts": ["localhost"],
                         "path": "/customer-growth/jobs/{job_id}",
-                        "resource_urn": "urn:iam:e2e:tenant-api:global:tenant-a:workspace/default/job/{job_id}",
+                        "resource_urn": "urn:iam:tenant-api:tenant-a:global:workspace/default/job/{job_id}",
                         "parent_urns": [],
                     }
                 ],
@@ -205,7 +205,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
         )
         role = create("roles", {"name": "Reader", "action_ids": ["access.read"]})
         self.reader_role = role["id"]
-        resource = "urn:iam:e2e:tenant-api:global:tenant-a:workspace/default/job/daily"
+        resource = "urn:iam:tenant-api:tenant-a:global:workspace/default/job/daily"
         self.read_resource = resource
         binding = create(
             "role-bindings",

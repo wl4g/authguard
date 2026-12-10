@@ -465,7 +465,7 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
             if principal not in authorization_verifier
         ]:
             errors.append(f"phase 17 row-access oracle is incomplete: {missing}")
-        urn_prefix = "urn:iam:prod:customer-growth:"
+        urn_prefix = "urn:iam:customer-growth:"
         for scenario in scenarios:
             referenced_ids = set(scenario.get("expected_job_ids", []))
             if not referenced_ids.issubset(database_ids):

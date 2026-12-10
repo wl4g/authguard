@@ -34,14 +34,14 @@ request 四元组只负责识别 action 和生成资源 URN，不作为最终授
 最终决策：
 
 ```text
-urn:iam:<partition>:<service>:<region>:<tenant>:<resource-path>
+urn:iam:<service>:<tenant>:<region>:<resource-path>
 ```
 
 示例：
 
 ```text
-urn:iam:prod:flowgent:global:default:agent-flow/security-autonomy-fixer
-urn:iam:prod:sigbot:global:strategy:bot/customer-support
+urn:iam:flowgent:default:global:agent-flow/security-autonomy-fixer
+urn:iam:sigbot:strategy:global:bot/customer-support
 ```
 
 这是基于 RFC 8141 URN 语法风格的内部统一资源名称。URN 只表达资源身份，不表达 IP、method、query、MFA、时间等条件。
@@ -110,8 +110,8 @@ current subject
 例如用户拥有：
 
 ```text
-reader on urn:iam:prod:flowgent:global:default:agent-flow/security-autonomy-fixer
-reader on urn:iam:prod:flowgent:global:security:agent-flow/*
+reader on urn:iam:flowgent:default:global:agent-flow/security-autonomy-fixer
+reader on urn:iam:flowgent:security:global:agent-flow/*
 ```
 
 Flowgent adapter 可编译为：
@@ -357,17 +357,17 @@ GitHub 映射：
 ```text
 org       -> tenant/domain
 team      -> iam_group
-repo      -> urn:iam:prod:github:global:{org}:repo/{repo}
+repo      -> urn:iam:github:{org}:global:repo/{repo}
 repo role -> iam_role
 ```
 
 S3 映射：
 
 ```text
-bucket                    -> urn:iam:prod:s3:global:{account}:bucket/{bucket}
-object                    -> urn:iam:prod:s3:global:{account}:bucket/{bucket}/object/{key}
-regional access point     -> urn:iam:prod:s3:{region}:{account}:access-point/{name}
-multi-region access point -> urn:iam:prod:s3:global:{account}:multi-region-access-point/{name}
+bucket                    -> urn:iam:s3:{account}:global:bucket/{bucket}
+object                    -> urn:iam:s3:{account}:global:bucket/{bucket}/object/{key}
+regional access point     -> urn:iam:s3:{account}:{region}:access-point/{name}
+multi-region access point -> urn:iam:s3:{account}:global:multi-region-access-point/{name}
 ```
 
 因此差异被限制在 Resource Adapter 和 URN 生成规则里；IAM evaluator 不需要知道它正在处理 GitHub repo 还是 S3 object。
@@ -387,7 +387,7 @@ S3:         object 继承 bucket 或 access point 授权
 如果 matcher 只返回叶子资源，例如：
 
 ```text
-urn:iam:prod:flowgent:global:security:agent-flow/fixer/run/run-123
+urn:iam:flowgent:security:global:agent-flow/fixer/run/run-123
 ```
 
 那么 namespace 级授权只能通过两种方式实现：

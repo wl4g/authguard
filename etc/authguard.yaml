@@ -536,6 +536,7 @@ authz:
   # Platform-owned resource requests and one-step decisions; this does not grant actions.
   entitlement:
     enabled: false
+    environment: dev
     # L0 is a standard JSON Schema maintained by business-side platform architects; L1 is the
     # business definitions file. L1 must pass L0 validation before registration.
     schema_file: /etc/authz/schema/entitlement.v1.schema.json

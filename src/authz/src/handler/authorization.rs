@@ -327,6 +327,7 @@ impl DefaultAuthorizationHandler {
                 resource_urn: route.resource_urn.to_string(),
                 allow_resource_urns: scoped.allow_resource_urns,
                 deny_resource_urns: scoped.deny_resource_urns,
+                entitlement: scoped.entitlement,
                 policy_revision,
             },
             now,
@@ -403,6 +404,7 @@ impl DefaultAuthorizationHandler {
                 resource_urn: direct_context.resource_urn,
                 allow_resource_urns: direct_context.allow_resource_urns,
                 deny_resource_urns: direct_context.deny_resource_urns,
+                entitlement: direct_context.entitlement,
                 policy_revision: direct_context.policy_revision,
             },
             now,
@@ -572,6 +574,7 @@ struct WorkloadRequest {
     method: String,
     host: String,
     path: String,
+    query: Option<String>,
     headers: HeaderMap,
     source_ip: Option<IpAddr>,
     secure_transport: bool,
@@ -597,8 +600,11 @@ impl TryFrom<CheckRequest> for WorkloadRequest {
             http.host
         };
         let secure_transport = http.scheme.eq_ignore_ascii_case("https");
-        let path = http.path.split('?').next().unwrap_or("/").to_string();
-        Ok(Self { method: http.method, host, path, headers, source_ip, secure_transport })
+        let (path, query) = match http.path.split_once('?') {
+            Some((path, query)) => (path.to_string(), Some(query.to_string())),
+            None => (http.path, None),
+        };
+        Ok(Self { method: http.method, host, path, query, headers, source_ip, secure_transport })
     }
 }
 
@@ -867,23 +873,117 @@ impl DefaultAuthorizationHandler {
     async fn narrow_entitlement(
         &self,
         identity: &AuthenticatedPrincipalContext,
-        principal_id: &str,
-        resource: &authguard_common::model::ResourceUrn,
+        request: &WorkloadRequest,
+        service: &str,
+        resource_path: Vec<String>,
         scope: Option<&mut AuthorizationScope>,
     ) -> Result<(), CheckFailure> {
-        if identity.kind == authguard_common::model::PrincipalKind::User {
-            if let (Some(entitlement), Some(scope)) = (&self.entitlement, scope) {
-                entitlement.scope(principal_id, resource, scope).await.map_err(|_| {
-                    CheckFailure {
-                        status: HttpStatusCode::ServiceUnavailable,
-                        metric_reason: "entitlement storage unavailable",
-                        code: "entitlement_unavailable",
-                        message: "resource entitlement are unavailable",
-                    }
-                })?;
+        let (Some(entitlement), Some(scope)) = (&self.entitlement, scope) else {
+            return Ok(());
+        };
+        // Workload SAs use their functional role bindings; entitlement records
+        // govern employee data access and are carried by the canonical USER token.
+        if identity.kind != authguard_common::model::PrincipalKind::User {
+            return Ok(());
+        }
+        if entitlement.definitions.service != service {
+            return Ok(());
+        }
+        self.check_entitlement_access_set(identity, service).await?;
+        let context = authguard_common::model::EntitlementRequestContext {
+            service: service.to_string(),
+            audiences: identity.audiences.clone(),
+            tenants: identity.tenants.clone(),
+            regions: identity.regions.clone(),
+            scopes: identity.scopes.clone(),
+            method: request.method.clone(),
+            path: request.path.clone(),
+            resource_path,
+            query: request.query.clone(),
+            headers: &request.headers,
+            source_ip: request.source_ip,
+            environment: entitlement.config.environment.clone(),
+            now: chrono::Utc::now(),
+        };
+        match entitlement.authorize(&context) {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => {
+                scope.entitlement = entitlement.access_for(&context);
+                Ok(())
             }
+            Err(_) => Err(CheckFailure {
+                status: HttpStatusCode::Forbidden,
+                metric_reason: "entitlement denied",
+                code: "entitlement_denied",
+                message: "request is not authorized by an entitlement record",
+            }),
+        }
+    }
+
+    /// Redis-first preprocessing for the service/tenant/region gates.
+    async fn check_entitlement_access_set(
+        &self,
+        identity: &AuthenticatedPrincipalContext,
+        service: &str,
+    ) -> Result<(), CheckFailure> {
+        let prefix = format!("entitlement:access:{}", identity.principal_id);
+        let service_key = format!("{prefix}:service");
+        match self.cache.set_contains(&service_key, service).await {
+            Ok(Some(false)) if !identity.audiences.iter().any(|audience| audience == service) => {
+                return Err(CheckFailure {
+                    status: HttpStatusCode::Forbidden,
+                    metric_reason: "entitlement denied",
+                    code: "entitlement_denied",
+                    message: "request is not authorized by an entitlement record",
+                });
+            }
+            Ok(None) => {
+                let ttl = std::time::Duration::from_secs(600);
+                for (suffix, values) in [
+                    ("service", identity.audiences.clone()),
+                    ("tenant", identity.tenants.clone()),
+                    ("region", identity.regions.clone()),
+                ] {
+                    if let Err(error) =
+                        self.cache.replace_set(&format!("{prefix}:{suffix}"), &values, ttl).await
+                    {
+                        tracing::warn!(%error, principal_id = %identity.principal_id, "entitlement access-set seed failed");
+                    }
+                }
+            }
+            _ => {}
         }
         Ok(())
+    }
+
+    fn resolve_catalog_route(
+        catalog: &super::policy::CompiledPolicy,
+        request: &WorkloadRequest,
+        identity: &AuthenticatedPrincipalContext,
+    ) -> Result<ResolvedHttpRoute, CheckFailure> {
+        match catalog.resolve_http_route(
+            &request.method,
+            &request.host,
+            &request.path,
+            &identity.trusted_claims,
+        ) {
+            Ok(route) => Ok(route),
+            Err(HttpMappingError::NotMapped) => Err(CheckFailure {
+                status: HttpStatusCode::Forbidden,
+                metric_reason: "route not mapped",
+                code: "route_not_mapped",
+                message: "request route has no authorization mapping",
+            }),
+            Err(error) => {
+                tracing::warn!(error = %error, "failed to resolve HTTP authorization route");
+                Err(CheckFailure {
+                    status: HttpStatusCode::Forbidden,
+                    metric_reason: "invalid request",
+                    code: "invalid_route_mapping",
+                    message: "request route mapping is invalid",
+                })
+            }
+        }
     }
 
     async fn evaluate_request(
@@ -909,31 +1009,7 @@ impl DefaultAuthorizationHandler {
         );
         let catalog = self.policy.compiled_catalog();
         span.record("authguard.policy.revision", catalog.policy().revision);
-        let route = match catalog.resolve_http_route(
-            &request.method,
-            &request.host,
-            &request.path,
-            &identity.trusted_claims,
-        ) {
-            Ok(route) => route,
-            Err(HttpMappingError::NotMapped) => {
-                return Err(CheckFailure {
-                    status: HttpStatusCode::Forbidden,
-                    metric_reason: "route not mapped",
-                    code: "route_not_mapped",
-                    message: "request route has no authorization mapping",
-                });
-            }
-            Err(error) => {
-                tracing::warn!(error = %error, "failed to resolve HTTP authorization route");
-                return Err(CheckFailure {
-                    status: HttpStatusCode::Forbidden,
-                    metric_reason: "invalid request",
-                    code: "invalid_route_mapping",
-                    message: "request route mapping is invalid",
-                });
-            }
-        };
+        let route = Self::resolve_catalog_route(&catalog, request, &identity)?;
         span.record("authguard.route.id", route.route_id.as_str());
         span.record("authguard.action", route.action.as_str());
         span.record("authguard.resource.service", route.resource_urn.service.as_str());
@@ -968,8 +1044,9 @@ impl DefaultAuthorizationHandler {
         });
         self.narrow_entitlement(
             &identity,
-            &resolved.principal_id,
-            &route.resource_urn,
+            request,
+            &route.resource_urn.service,
+            route.resource_urn.path.clone(),
             authorization_scope.as_mut(),
         )
         .await?;

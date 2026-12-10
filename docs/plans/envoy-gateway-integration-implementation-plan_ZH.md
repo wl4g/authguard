@@ -173,10 +173,10 @@ Keycloak 是可支持的 external enterprise IdP integration，不是 Authguard 
   "methods": ["GET"],
   "hosts": ["growth.example.com"],
   "path": "/api/v1/customer-growth/jobs/{job_id}",
-  "resource_urn": "urn:iam:prod:customer-growth:global:{tenant_id}:workspace/customer-insights/project/retention-analytics/job/{job_id}",
+  "resource_urn": "urn:iam:customer-growth:{tenant_id}:global:workspace/customer-insights/project/retention-analytics/job/{job_id}",
   "parent_urns": [
-    "urn:iam:prod:customer-growth:global:{tenant_id}:workspace/customer-insights/project/retention-analytics",
-    "urn:iam:prod:customer-growth:global:{tenant_id}:workspace/customer-insights"
+    "urn:iam:customer-growth:{tenant_id}:global:workspace/customer-insights/project/retention-analytics",
+    "urn:iam:customer-growth:{tenant_id}:global:workspace/customer-insights"
   ]
 }
 ```

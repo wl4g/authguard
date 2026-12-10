@@ -11,10 +11,9 @@ const (
 
 func CustomerGrowthJobResourceMapping() model.ResourceSQLMapping {
 	return model.ResourceSQLMapping{
-		Partition: model.ConstSegment("prod"),
-		Service:   model.ConstSegment("customer-growth"),
-		Region:    model.ColumnSegment("region"),
-		Tenant:    model.ColumnSegment("tenant_id"),
+		Service: model.ConstSegment("customer-growth"),
+		Tenant:  model.ColumnSegment("tenant_id"),
+		Region:  model.ColumnSegment("region"),
 		Path: []model.PathMap{
 			model.LiteralPath("workspace"),
 			model.ColumnPath("workspace_id"),

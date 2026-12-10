@@ -74,6 +74,10 @@ fn resign_token_claims_mark_authguard_origin_and_keep_scalar_claims() {
         ]),
         acr: Some("urn:mfa".to_string()),
         amr: vec!["pwd".to_string(), "mfa".to_string()],
+        audiences: Vec::new(),
+        tenants: Vec::new(),
+        regions: Vec::new(),
+        scopes: Vec::new(),
     };
     let claims = DefaultAuthorizationHandler::resign_token_claims(
         &identity,
@@ -144,6 +148,7 @@ fn gateway_credentials_do_not_cross_the_business_cookie_boundary() {
         method: "GET".into(),
         host: "app.example.com".into(),
         path: "/api".into(),
+        query: None,
         headers: HeaderMap::new(),
         source_ip: None,
         secure_transport: true,

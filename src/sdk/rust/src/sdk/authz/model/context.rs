@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hmac::{Hmac, Mac as _};
@@ -5,7 +7,26 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use thiserror::Error;
 
-pub const ACCESS_CONTEXT_VERSION: u8 = 3;
+pub const ACCESS_CONTEXT_VERSION: u8 = 4;
+
+/// Declarative row-filter override returned by the gateway.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceFilter {
+    pub table: String,
+    #[serde(default)]
+    pub field_map: BTreeMap<String, String>,
+}
+
+/// One granted entitlement policy record delivered in the access context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntitlementAccessRecord {
+    pub urn: String,
+    pub scope: String,
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub resource_filter: Option<ResourceFilter>,
+}
 pub const ACCESS_CONTEXT_SIGNING_KEY_ENV: &str =
     "AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY";
 const SIGNED_CONTEXT_PREFIX: &str = "agctx1";
@@ -18,6 +39,7 @@ pub struct AccessContextInput {
     pub resource_urn: String,
     pub allow_resource_urns: Vec<String>,
     pub deny_resource_urns: Vec<String>,
+    pub entitlement: Vec<super::EntitlementAccessRecord>,
     pub policy_revision: u64,
 }
 
@@ -29,6 +51,8 @@ pub struct AccessContext {
     pub resource_urn: String,
     pub allow_resource_urns: Vec<String>,
     pub deny_resource_urns: Vec<String>,
+    #[serde(default)]
+    pub entitlement: Vec<super::EntitlementAccessRecord>,
     pub policy_revision: u64,
     pub issued_at_epoch_seconds: u64,
     pub expires_at_epoch_seconds: u64,
@@ -159,6 +183,7 @@ impl AccessContext {
             resource_urn: input.resource_urn,
             allow_resource_urns: input.allow_resource_urns,
             deny_resource_urns: input.deny_resource_urns,
+            entitlement: input.entitlement,
             policy_revision: input.policy_revision,
             issued_at_epoch_seconds,
             expires_at_epoch_seconds: issued_at_epoch_seconds.saturating_add(ttl.as_secs()),

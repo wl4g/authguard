@@ -73,4 +73,17 @@ impl AuthguardAuthzClient {
     ) -> Result<SqlScope, CurrentScopeError> {
         util::scope_for_action(access, action, mapping)
     }
+
+    /// Validates the action and compiles entitlement-aware SQL scope for `table`.
+    ///
+    /// # Errors
+    /// Returns an action mismatch or SQL compilation error.
+    pub fn scope_for_table(
+        access: &RequestAccess,
+        action: &str,
+        table: &str,
+        mapping: &ResourceSqlMapping,
+    ) -> Result<SqlScope, CurrentScopeError> {
+        util::scope_for_table(access, action, table, mapping)
+    }
 }

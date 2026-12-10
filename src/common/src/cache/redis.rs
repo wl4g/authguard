@@ -113,6 +113,29 @@ impl IAuthorizationCache for RedisAuthorizationCache {
         Ok(connection.get(self.scope_key(token)).await?)
     }
 
+    async fn replace_set(&self, key: &str, values: &[String], ttl: Duration) -> anyhow::Result<()> {
+        let mut connection = self.connection.clone();
+        let cache_key = self.cache_key(key);
+        let mut pipe = redis::pipe();
+        pipe.cmd("DEL").arg(&cache_key).ignore();
+        if !values.is_empty() {
+            pipe.cmd("SADD").arg(&cache_key).arg(values).ignore();
+            pipe.cmd("EXPIRE").arg(&cache_key).arg(ttl.as_secs().max(1)).ignore();
+        }
+        pipe.query_async::<()>(&mut connection).await?;
+        Ok(())
+    }
+
+    async fn set_contains(&self, key: &str, value: &str) -> anyhow::Result<Option<bool>> {
+        let mut connection = self.connection.clone();
+        let cache_key = self.cache_key(key);
+        let exists: bool = connection.exists(&cache_key).await?;
+        if !exists {
+            return Ok(None);
+        }
+        Ok(Some(connection.sismember(cache_key, value).await?))
+    }
+
     async fn ping(&self) -> anyhow::Result<()> {
         let mut connection = self.connection.clone();
         redis::cmd("PING").query_async::<String>(&mut connection).await?;

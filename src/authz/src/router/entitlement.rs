@@ -1,12 +1,11 @@
 //! Self-service resource access uses verified employee identity, never the management key.
 #![allow(clippy::unused_async, clippy::unused_async_trait_impl)] // Axum handlers return futures.
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use authguard_common::{
     config::AppConfigProperties,
     model::{
-        AuthenticatedPrincipalContext, EntitlementConditionType, EntitlementDefinition,
-        EntitlementGrant, EntitlementRequest,
+        AuthenticatedPrincipalContext, EntitlementGrant, EntitlementRecord, EntitlementRequest,
     },
     utils::{parse_id, tls::client_trust},
 };
@@ -44,7 +43,7 @@ struct Session {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApplicationRequest {
-    resource_urn: String,
+    scope: String,
     reason: String,
 }
 
@@ -60,7 +59,7 @@ struct Decision {
 #[serde(deny_unknown_fields)]
 struct GrantRequest {
     principal_id: String,
-    resource_urn: String,
+    scope: String,
 }
 
 #[derive(Deserialize)]
@@ -99,8 +98,7 @@ struct RequestSummary {
 #[derive(Serialize)]
 struct CatalogResponse {
     service: String,
-    entitlement: Vec<EntitlementDefinition>,
-    condition_types: BTreeMap<String, EntitlementConditionType>,
+    entitlement: Vec<EntitlementRecord>,
 }
 
 #[derive(Serialize)]
@@ -169,7 +167,6 @@ impl EntitlementRoutes {
         Json(CatalogResponse {
             service: service.definitions.service.clone(),
             entitlement: service.definitions.entitlement.clone(),
-            condition_types: (*service.condition_types).clone(),
         })
     }
 
@@ -309,7 +306,7 @@ impl EntitlementRoutes {
     ) -> Result<impl IntoResponse, EntitlementError> {
         Ok((
             StatusCode::CREATED,
-            Json(service.request(&actor.id, &body.resource_urn, &body.reason).await?),
+            Json(service.request(&actor.id, &body.scope, &body.reason).await?),
         ))
     }
 
@@ -344,7 +341,7 @@ impl EntitlementRoutes {
         valid_id(&body.principal_id)?;
         Ok((
             StatusCode::CREATED,
-            Json(service.grant(&actor.id, &body.principal_id, &body.resource_urn).await?),
+            Json(service.grant(&actor.id, &body.principal_id, &body.scope).await?),
         ))
     }
 

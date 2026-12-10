@@ -132,7 +132,7 @@ impl AuthorizationEvaluator {
         allow_resource_urns.dedup();
         deny_resource_urns.sort();
         deny_resource_urns.dedup();
-        AuthorizationScope { allow_resource_urns, deny_resource_urns }
+        AuthorizationScope { allow_resource_urns, deny_resource_urns, entitlement: Vec::new() }
     }
 
     fn principal_matches(

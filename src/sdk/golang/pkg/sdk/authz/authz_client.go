@@ -59,6 +59,14 @@ func (client *AuthguardAuthzClient) CurrentScopeForAction(ctx context.Context, a
 	return access.CurrentScopeForAction(ctx, action, mapping)
 }
 
+func (client *AuthguardAuthzClient) CurrentScopeForTable(ctx context.Context, action, table string, mapping model.ResourceSQLMapping) (model.SqlScope, error) {
+	return access.CurrentScopeForTable(ctx, action, table, mapping)
+}
+
+func (client *AuthguardAuthzClient) ScopeForTable(request model.RequestAccess, action, table string, mapping model.ResourceSQLMapping) (model.SqlScope, error) {
+	return access.ScopeForTable(request, action, table, mapping)
+}
+
 func (client *AuthguardAuthzClient) ScopeForAction(request model.RequestAccess, action string, mapping model.ResourceSQLMapping) (model.SqlScope, error) {
 	return access.ScopeForAction(request, action, mapping)
 }

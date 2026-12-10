@@ -80,6 +80,8 @@ pub struct AuthorizationDecision {
 pub struct AuthorizationScope {
     pub allow_resource_urns: Vec<String>,
     pub deny_resource_urns: Vec<String>,
+    #[serde(default)]
+    pub entitlement: Vec<crate::model::EntitlementAccessRecord>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

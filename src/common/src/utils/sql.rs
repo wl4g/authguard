@@ -76,10 +76,9 @@ impl PathMap {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceSqlMapping {
-    pub partition: SegmentMap,
     pub service: SegmentMap,
-    pub region: SegmentMap,
     pub tenant: SegmentMap,
+    pub region: SegmentMap,
     pub path: Vec<PathMap>,
 }
 
@@ -142,16 +141,13 @@ impl ResourceSqlMapping {
         let mut clauses = Vec::new();
         let mut params = Vec::new();
 
-        if !compile_segment(&self.partition, &pattern.partition, &mut clauses, &mut params) {
-            return Ok(None);
-        }
         if !compile_segment(&self.service, &pattern.service, &mut clauses, &mut params) {
             return Ok(None);
         }
-        if !compile_segment(&self.region, &pattern.region, &mut clauses, &mut params) {
+        if !compile_segment(&self.tenant, &pattern.tenant, &mut clauses, &mut params) {
             return Ok(None);
         }
-        if !compile_segment(&self.tenant, &pattern.tenant, &mut clauses, &mut params) {
+        if !compile_segment(&self.region, &pattern.region, &mut clauses, &mut params) {
             return Ok(None);
         }
         if !self.compile_path(&pattern.path, &mut clauses, &mut params)? {

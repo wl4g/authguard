@@ -102,7 +102,7 @@ fn policy() -> IamPolicyInfo {
                 methods: vec!["GET".to_string()],
                 hosts: vec!["api.example.com".to_string()],
                 path: "/customer-growth/jobs/{job_id}".to_string(),
-                resource_urn: "urn:iam:prod:customer-growth:global:{tenant_id}:workspace/growth/project/acquisition/job/{job_id}".to_string(),
+                resource_urn: "urn:iam:customer-growth:{tenant_id}:global:workspace/growth/project/acquisition/job/{job_id}".to_string(),
                 parent_urns: Vec::new(),
             }],
         }],
@@ -117,7 +117,7 @@ fn policy() -> IamPolicyInfo {
             principal_id: GROUP_ID.to_string(),
             role_id: "01a2347d-676e-7516-a62d-40e712239e86".to_string(),
             effect: Effect::Allow,
-            resource_urn: "urn:iam:prod:customer-growth:global:example-corp:workspace/growth/project/acquisition/job/*".to_string(),
+            resource_urn: "urn:iam:customer-growth:example-corp:global:workspace/growth/project/acquisition/job/*".to_string(),
             conditions: AuthorizationConditionSpec::default(),
         }],
     }
@@ -345,6 +345,10 @@ async fn canonical_principal_ids_drive_resolution() {
         trusted_claims: HashMap::new(),
         acr: None,
         amr: Vec::new(),
+        audiences: Vec::new(),
+        tenants: Vec::new(),
+        regions: Vec::new(),
+        scopes: Vec::new(),
     };
     let second = authguard_common::AuthenticatedPrincipalContext {
         principal_id: "01a2347d-6778-7309-85aa-94ebad3dea09".to_string(),
@@ -366,6 +370,10 @@ async fn unknown_group_principal_is_ignored() {
         trusted_claims: HashMap::new(),
         acr: None,
         amr: Vec::new(),
+        audiences: Vec::new(),
+        tenants: Vec::new(),
+        regions: Vec::new(),
+        scopes: Vec::new(),
     };
 
     let resolved = principals.resolve_request(&identity).await.expect("known primary principal");
@@ -402,7 +410,7 @@ async fn explicit_user_deny_overrides_group_allow_on_the_envoy_path() {
                 principal_id: USER_ID.to_string(),
                 role_id: "01a2347d-676e-7516-a62d-40e712239e86".to_string(),
                 effect: Effect::Deny,
-                resource_urn: "urn:iam:prod:customer-growth:global:example-corp:workspace/growth/project/acquisition/job/daily-acquisition-score".to_string(),
+                resource_urn: "urn:iam:customer-growth:example-corp:global:workspace/growth/project/acquisition/job/daily-acquisition-score".to_string(),
                 conditions: AuthorizationConditionSpec::default(),
             },
         )
@@ -752,7 +760,7 @@ async fn action_role_and_role_binding_support_complete_api_crud() {
         "principal_id":USER_ID,
         "role_id":"01a2347d-676f-7fdd-8087-2c2b0ae39d9f",
         "effect":"ALLOW",
-        "resource_urn":"urn:iam:prod:customer-growth:global:example-corp:workspace/growth/project/acquisition/job/*",
+        "resource_urn":"urn:iam:customer-growth:example-corp:global:workspace/growth/project/acquisition/job/*",
         "conditions":{}
     });
     let create_binding = app
@@ -922,7 +930,7 @@ async fn api_authorize_route_delegates_allow_and_default_deny_decisions() {
 
     let allowed = app
         .clone()
-        .oneshot(request("urn:iam:prod:customer-growth:global:example-corp:workspace/growth/project/acquisition/job/daily-acquisition-score"))
+        .oneshot(request("urn:iam:customer-growth:example-corp:global:workspace/growth/project/acquisition/job/daily-acquisition-score"))
         .await
         .expect("allow decision");
     assert_eq!(allowed.status(), StatusCode::OK);
@@ -931,7 +939,7 @@ async fn api_authorize_route_delegates_allow_and_default_deny_decisions() {
     assert_eq!(allowed["role_binding_id"], "01a2347d-6771-737e-9f8d-39a4436ead41");
 
     let denied = app
-        .oneshot(request("urn:iam:prod:customer-growth:global:another-company:workspace/growth/project/acquisition/job/daily-acquisition-score"))
+        .oneshot(request("urn:iam:customer-growth:another-company:global:workspace/growth/project/acquisition/job/daily-acquisition-score"))
         .await
         .expect("deny decision");
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);

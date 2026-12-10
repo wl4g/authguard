@@ -3,6 +3,7 @@ package com.wl4g.authguard.sdk.authz.util;
 import static com.wl4g.authguard.sdk.authz.model.AuthguardTypes.ACCESS_CONTEXT_VERSION;
 
 import com.wl4g.authguard.sdk.authz.access.AuthguardAccess;
+import com.wl4g.authguard.sdk.authz.model.AuthguardTypes;
 import com.wl4g.authguard.sdk.authz.model.AuthguardTypes.AccessContext;
 import com.wl4g.authguard.sdk.authz.model.AuthguardTypes.AccessGrantSet;
 import com.wl4g.authguard.sdk.authz.model.AuthguardTypes.PathMap;
@@ -298,18 +299,18 @@ public final class AuthguardUtils {
   }
 
   public static UrnPattern parseUrnPattern(String raw) {
-    String[] parts = raw.split(":", 7);
-    if (parts.length != 7 || !"urn".equals(parts[0]) || !"iam".equals(parts[1]) || parts[6].contains(":")) {
+    String[] parts = raw.split(":", 6);
+    if (parts.length != 6 || !"urn".equals(parts[0]) || !"iam".equals(parts[1]) || parts[5].contains(":")) {
       throw new IllegalArgumentException("invalid authguard urn: " + raw);
     }
-    for (int i = 2; i < 6; i++) {
+    for (int i = 2; i < 5; i++) {
       String segment = parts[i];
       if (segment.isEmpty() || (segment.contains("*") && !"*".equals(segment))) {
         throw new IllegalArgumentException("invalid authguard urn segment: " + raw);
       }
     }
 
-    List<String> path = Arrays.asList(parts[6].split("/"));
+    List<String> path = Arrays.asList(parts[5].split("/"));
     if (path.isEmpty() || path.stream().anyMatch(String::isEmpty)) {
       throw new IllegalArgumentException("empty resource path segment: " + raw);
     }
@@ -322,7 +323,132 @@ public final class AuthguardUtils {
         throw new IllegalArgumentException("partial wildcard is not supported: " + segment);
       }
     }
-    return new UrnPattern(parts[2], parts[3], parts[4], parts[5], path);
+    return new UrnPattern(parts[2], parts[3], parts[4], path);
+  }
+
+  public static SqlScope currentScopeForTable(
+      String expectedAction, String table, ResourceSqlMapping mapping) {
+    return scopeForTable(
+        AuthguardAccess.ContextHolder.requireAccess(), expectedAction, table, mapping);
+  }
+
+  public static SqlScope scopeForTable(
+      RequestAccess requestAccess, String expectedAction, String table, ResourceSqlMapping mapping) {
+    if (!requestAccess.action().equals(expectedAction)) {
+      throw new IllegalArgumentException(
+          "action mismatch: expected " + expectedAction + ", got " + requestAccess.action());
+    }
+    AccessGrantSet grants = requestAccess.grants();
+    if (grants.entitlement().isEmpty()) {
+      return compileScope(mapping, grants.allowResourceUrns(), grants.denyResourceUrns());
+    }
+    SqlScope scope = compileEntitlementScope(grants.entitlement(), table, mapping);
+    for (String raw : grants.denyResourceUrns()) {
+      SqlScope denyScope = compileScope(mapping, List.of(raw), List.of());
+      if ("1=1".equals(denyScope.where())) {
+        return new SqlScope("0=1", List.of());
+      }
+      if ("0=1".equals(denyScope.where())) {
+        continue;
+      }
+      List<String> args = new ArrayList<>(scope.args());
+      args.addAll(denyScope.args());
+      scope =
+          new SqlScope(
+              "(" + scope.where() + ") AND NOT (" + denyScope.where() + ")",
+              List.copyOf(args));
+    }
+    return scope;
+  }
+
+  public static SqlScope compileEntitlementScope(
+      List<AuthguardTypes.EntitlementAccessRecord> records,
+      String table,
+      ResourceSqlMapping mapping) {
+    if (!validSqlIdentifier(table)) {
+      throw new IllegalArgumentException("unsafe SQL table identifier: " + table);
+    }
+    List<SqlScope> scopes = new ArrayList<>();
+    for (AuthguardTypes.EntitlementAccessRecord record : records) {
+      UrnPattern pattern = parseUrnPattern(record.urn());
+      AuthguardTypes.ResourceFilter filter = record.resourceFilter();
+      String target = filter != null ? filter.table() : entitlementTable(pattern.path());
+      if (target == null || !target.equals(table)) {
+        continue;
+      }
+      List<String> clauses = new ArrayList<>();
+      List<String> args = new ArrayList<>();
+      if (!compileSegment(mapping.service(), pattern.service(), clauses, args)
+          || !compileSegment(mapping.tenant(), pattern.tenant(), clauses, args)
+          || !compileSegment(mapping.region(), pattern.region(), clauses, args)) {
+        continue;
+      }
+      List<String> path = pattern.path();
+      for (int index = 0; index + 1 < path.size(); index += 2) {
+        String field = path.get(index);
+        String value = path.get(index + 1);
+        if ("*".equals(field) || "**".equals(field) || "*".equals(value) || "**".equals(value)) {
+          continue;
+        }
+        String column =
+            filter != null && filter.fieldMap().containsKey(field)
+                ? filter.fieldMap().get(field)
+                : field;
+        if (!validSqlIdentifier(column)) {
+          throw new IllegalArgumentException("unsafe SQL column identifier: " + column);
+        }
+        clauses.add(column + " = ?");
+        args.add(value);
+      }
+      scopes.add(
+          clauses.isEmpty()
+              ? new SqlScope("1=1", List.of())
+              : new SqlScope(String.join(" AND ", clauses), List.copyOf(args)));
+    }
+    if (scopes.isEmpty()) {
+      return new SqlScope("0=1", List.of());
+    }
+    if (scopes.stream().anyMatch(scope -> scope.where().equals("1=1"))) {
+      return new SqlScope("1=1", List.of());
+    }
+    if (scopes.size() == 1) {
+      return scopes.get(0);
+    }
+    List<String> where = new ArrayList<>();
+    List<String> args = new ArrayList<>();
+    for (SqlScope scope : scopes) {
+      where.add("(" + scope.where() + ")");
+      args.addAll(scope.args());
+    }
+    return new SqlScope(String.join(" OR ", where), List.copyOf(args));
+  }
+
+  private static String entitlementTable(List<String> path) {
+    if (path.size() % 2 == 1) {
+      String last = path.get(path.size() - 1);
+      if (!"*".equals(last) && !"**".equals(last)) {
+        return last;
+      }
+    }
+    return null;
+  }
+
+  private static boolean validSqlIdentifier(String value) {
+    if (value == null || value.isEmpty()) {
+      return false;
+    }
+    for (int index = 0; index < value.length(); index++) {
+      char character = value.charAt(index);
+      boolean letter =
+          character == '_'
+              || character >= 'a' && character <= 'z'
+              || character >= 'A' && character <= 'Z';
+      boolean digit = character >= '0' && character <= '9';
+      if ((index == 0 && !letter) || (index > 0 && !letter && !digit)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   public static SqlScope compileScope(ResourceSqlMapping mapping, List<String> allow, List<String> deny) {
@@ -441,10 +567,9 @@ public final class AuthguardUtils {
   private static SqlScope compilePattern(ResourceSqlMapping mapping, UrnPattern pattern) {
     List<String> clauses = new ArrayList<>();
     List<String> args = new ArrayList<>();
-    if (!compileSegment(mapping.partition(), pattern.partition(), clauses, args)
-        || !compileSegment(mapping.service(), pattern.service(), clauses, args)
-        || !compileSegment(mapping.region(), pattern.region(), clauses, args)
+    if (!compileSegment(mapping.service(), pattern.service(), clauses, args)
         || !compileSegment(mapping.tenant(), pattern.tenant(), clauses, args)
+        || !compileSegment(mapping.region(), pattern.region(), clauses, args)
         || !compilePath(mapping.path(), pattern.path(), clauses, args)) {
       return null;
     }

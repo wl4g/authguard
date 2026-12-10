@@ -178,9 +178,11 @@ mod access {
     use sha2::Sha256;
     use thiserror::Error;
 
+    use crate::model::EntitlementAccessRecord;
+
     pub const ACCESS_CONTEXT_HEADER: &str = "x-authguard-context";
     pub const SCOPE_TOKEN_HEADER: &str = "x-authguard-scope-token";
-    pub const ACCESS_CONTEXT_VERSION: u8 = 3;
+    pub const ACCESS_CONTEXT_VERSION: u8 = 4;
     pub const ACCESS_CONTEXT_SIGNING_KEY_ENV: &str =
         "AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY";
     const SIGNED_CONTEXT_PREFIX: &str = "agctx1";
@@ -193,6 +195,7 @@ mod access {
         pub resource_urn: String,
         pub allow_resource_urns: Vec<String>,
         pub deny_resource_urns: Vec<String>,
+        pub entitlement: Vec<EntitlementAccessRecord>,
         pub policy_revision: u64,
     }
 
@@ -204,6 +207,8 @@ mod access {
         pub resource_urn: String,
         pub allow_resource_urns: Vec<String>,
         pub deny_resource_urns: Vec<String>,
+        #[serde(default)]
+        pub entitlement: Vec<EntitlementAccessRecord>,
         pub policy_revision: u64,
         pub issued_at_epoch_seconds: u64,
         pub expires_at_epoch_seconds: u64,
@@ -334,6 +339,7 @@ mod access {
                 resource_urn: input.resource_urn,
                 allow_resource_urns: input.allow_resource_urns,
                 deny_resource_urns: input.deny_resource_urns,
+                entitlement: input.entitlement,
                 policy_revision: input.policy_revision,
                 issued_at_epoch_seconds,
                 expires_at_epoch_seconds: issued_at_epoch_seconds.saturating_add(ttl.as_secs()),

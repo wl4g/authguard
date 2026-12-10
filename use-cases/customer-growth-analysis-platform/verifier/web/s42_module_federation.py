@@ -1014,7 +1014,7 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
         page.get_by_test_id('authguard-menu-profile').click()
         page.get_by_test_id('profile-approvals').click()
         page.get_by_test_id('entitlement-grant-principal').fill('019c3a51-0000-7000-8000-000000000020')
-        page.get_by_test_id('entitlement-grant-resource').select_option(catalog['entitlement'][-1]['urn'])
+        page.get_by_test_id('entitlement-grant-resource').select_option(catalog['entitlement'][-1]['scope'])
         expect(page.get_by_role('button', name='Grant access', exact=True)).to_be_enabled()
         for width in (390, 1440, 1920):
             page.set_viewport_size({'width': width, 'height': 1000})

@@ -308,6 +308,71 @@ func CurrentScopeForAction(
 	return ScopeForAction(requestAccess, expectedAction, mapping)
 }
 
+func CurrentScopeForTable(
+	ctx context.Context,
+	expectedAction string,
+	table string,
+	mapping model.ResourceSQLMapping,
+) (model.SqlScope, error) {
+	requestAccess, err := RequireRequestAccess(ctx)
+	if err != nil {
+		return model.SqlScope{}, err
+	}
+	return ScopeForTable(requestAccess, expectedAction, table, mapping)
+}
+
+func ScopeForTable(
+	requestAccess model.RequestAccess,
+	expectedAction string,
+	table string,
+	mapping model.ResourceSQLMapping,
+) (model.SqlScope, error) {
+	if requestAccess.Action != expectedAction {
+		util.LogDebug(context.Background(), "authguard.sql_scope.action_mismatch",
+			"principal_id", util.SafeLogString(requestAccess.PrincipalID),
+			"expected_action", util.SafeLogString(expectedAction),
+			"actual_action", util.SafeLogString(requestAccess.Action))
+		return model.SqlScope{}, ActionMismatchError{
+			Expected: expectedAction,
+			Actual:   requestAccess.Action,
+		}
+	}
+	if len(requestAccess.Grants.Entitlement) == 0 {
+		return util.CompileScope(
+			mapping,
+			requestAccess.Grants.AllowResourceURNs,
+			requestAccess.Grants.DenyResourceURNs,
+		)
+	}
+	scope, err := util.CompileEntitlementScope(requestAccess.Grants.Entitlement, table, mapping)
+	if err != nil {
+		return model.SqlScope{}, err
+	}
+	return applyDenyScope(scope, mapping, requestAccess.Grants.DenyResourceURNs)
+}
+
+func applyDenyScope(
+	scope model.SqlScope,
+	mapping model.ResourceSQLMapping,
+	deny []string,
+) (model.SqlScope, error) {
+	for _, raw := range deny {
+		denyScope, err := util.CompileScope(mapping, []string{raw}, nil)
+		if err != nil {
+			return model.SqlScope{}, err
+		}
+		if denyScope.Where == "1=1" {
+			return model.SqlScope{Where: "0=1", Args: []any{}}, nil
+		}
+		if denyScope.Where == "0=1" {
+			continue
+		}
+		scope.Where = "(" + scope.Where + ") AND NOT (" + denyScope.Where + ")"
+		scope.Args = append(scope.Args, denyScope.Args...)
+	}
+	return scope, nil
+}
+
 func ScopeForAction(
 	requestAccess model.RequestAccess,
 	expectedAction string,

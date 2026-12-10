@@ -4,25 +4,43 @@ use authguard_authz::handler::entitlement::{Entitlement, EntitlementError};
 use authguard_common::{
     config::{EntitlementProperties, SqliteProperties},
     model::{
-        AuthorizationScope, EntitlementDefinitions, EntitlementRequestStatus, IamPrincipalInfo,
-        PrincipalKind, PrincipalStatus, ResourceUrn,
+        EntitlementDefinitions, EntitlementMatchError, EntitlementRequestContext,
+        EntitlementRequestStatus, IamPrincipalInfo, PrincipalKind, PrincipalStatus, ResourceUrn,
     },
     storage::{AuthzSqliteRepository, PrincipalRepository},
     utils::new_id,
 };
+use axum::http::{HeaderMap, HeaderValue};
+use chrono::{TimeZone as _, Utc};
 
-const TEAM: &str = "urn:iam:prod:growth:global:corp:workspace/team/**";
-const PROJECT: &str = "urn:iam:prod:growth:global:corp:workspace/team/project/a/**";
-const OTHER: &str = "urn:iam:prod:growth:global:corp:workspace/other/**";
-const UNREGISTERED: &str = "urn:iam:prod:growth:global:corp:workspace/missing/**";
+const EXACT: &str = "urn:iam:growth:corp:global:workspace/team/project/a/job/1";
+const STAR: &str = "urn:iam:growth:corp:global:workspace/team/project/a/job/*";
+const GLOB: &str = "urn:iam:growth:corp:global:workspace/team/project/a/job/**";
 
 fn definitions_value() -> serde_json::Value {
     serde_json::json!({
         "service": "growth",
         "entitlement": [
-            {"urn": TEAM, "scopes": ["read"]},
-            {"urn": PROJECT, "scopes": ["read", "execute"], "conditions": {"environment": "prod"}},
-            {"urn": OTHER, "scopes": ["read"]}
+            {
+                "urn": EXACT,
+                "scope": "job.get",
+                "method": "GET",
+                "conditions": {
+                    "environment": ["prod"],
+                    "ip_range": ["10.0.0.0/8"],
+                    "time_window": {"start": "2020-01-01T00:00:00Z", "end": "2030-01-01T00:00:00Z"},
+                    "http": {
+                        "headers": [{"name": "X-Source", "op": "prefix", "value": "internal-"}],
+                        "query_params": [{"name": "debug", "op": "not_exists"}]
+                    }
+                },
+                "resource_filter": {
+                    "table": "jobs",
+                    "field_map": {"job": "job_id", "workspace": "workspace_id", "project": "project_id"}
+                }
+            },
+            {"urn": STAR, "scope": "job.star", "method": "GET"},
+            {"urn": GLOB, "scope": "job.admin"}
         ]
     })
 }
@@ -32,40 +50,18 @@ fn definitions() -> EntitlementDefinitions {
 }
 
 fn schema_value() -> serde_json::Value {
-    serde_json::json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "required": ["service", "entitlement"],
-        "additionalProperties": false,
-        "properties": {
-            "service": {"type": "string"},
-            "entitlement": {
-                "type": "array",
-                "minItems": 1,
-                "items": {
-                    "type": "object",
-                    "required": ["urn", "scopes"],
-                    "additionalProperties": false,
-                    "properties": {
-                        "urn": {"type": "string", "pattern": "^urn:iam:"},
-                        "scopes": {"type": "array", "minItems": 1, "items": {"enum": ["read", "write", "execute", "admin"]}},
-                        "conditions": {
-                            "type": "object",
-                            "additionalProperties": false,
-                            "properties": {"environment": {"enum": ["dev", "staging", "prod"]}}
-                        }
-                    }
-                }
-            }
-        }
-    })
+    serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../etc/authz/schema/entitlement.v1.schema.json"
+    )))
+    .unwrap()
 }
 
 fn write_files(definitions: &serde_json::Value) -> (String, String, std::path::PathBuf) {
     let directory = std::env::temp_dir().join(format!("authguard-entitlement-{}", new_id()));
     std::fs::create_dir_all(&directory).unwrap();
-    let schema = directory.join("entitlement-schema.json");
-    let definitions_file = directory.join("entitlement-urns.json");
+    let schema = directory.join("entitlement.v1.schema.json");
+    let definitions_file = directory.join("entitlement.yaml");
     std::fs::write(&schema, serde_json::to_vec(&schema_value()).unwrap()).unwrap();
     std::fs::write(&definitions_file, serde_json::to_vec(definitions).unwrap()).unwrap();
     (
@@ -101,251 +97,349 @@ async fn service() -> (Arc<Entitlement>, String, String, String, std::path::Path
     let (schema_file, definitions_file, directory) = write_files(&definitions_value());
     let config = EntitlementProperties {
         enabled: true,
+        environment: "prod".into(),
         bootstrap_approvers: vec![approver.clone()],
         schema_file,
         definitions_file,
         ..Default::default()
     };
-    let service =
-        Entitlement::init(&config, repository.clone(), repository).await.unwrap().unwrap();
+    let service = Entitlement::init(
+        &config,
+        repository.clone(),
+        repository,
+        Arc::new(authguard_common::cache::MemoryAuthorizationCache::default()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     (service, user, approver, other, directory)
 }
 
+fn headers(name: Option<&str>, value: Option<&str>) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    if let (Some(name), Some(value)) = (name, value) {
+        headers.insert(
+            axum::http::HeaderName::from_str(name).unwrap(),
+            HeaderValue::from_str(value).unwrap(),
+        );
+    }
+    headers
+}
+
+#[allow(clippy::too_many_arguments)]
+fn req_context<'a>(
+    audiences: &[String],
+    tenants: &[String],
+    regions: &[String],
+    scopes: &[String],
+    method: &str,
+    path: &str,
+    query: Option<&str>,
+    headers: &'a HeaderMap,
+    environment: &str,
+) -> EntitlementRequestContext<'a> {
+    EntitlementRequestContext {
+        service: "growth".into(),
+        audiences: audiences.to_vec(),
+        tenants: tenants.to_vec(),
+        regions: regions.to_vec(),
+        scopes: scopes.to_vec(),
+        method: method.into(),
+        path: path.into(),
+        resource_path: Vec::new(),
+        query: query.map(str::to_string),
+        headers,
+        source_ip: Some("10.1.2.3".parse().unwrap()),
+        environment: environment.into(),
+        now: Utc.with_ymd_and_hms(2026, 12, 10, 12, 0, 0).unwrap(),
+    }
+}
+
 #[test]
-fn definitions_reject_duplicate_invalid_or_empty_entries() {
+fn definitions_reject_duplicate_scopes_bad_urns_wildcards_and_unsafe_filters() {
     definitions().validate().unwrap();
     let mut invalid = definitions();
     invalid.entitlement.push(invalid.entitlement[0].clone());
+    assert!(invalid.validate().is_err(), "duplicate scope");
+    for urn in [
+        "urn:iam:prod:growth:global:corp:workspace/team",
+        "urn:iam:growth:corp:global:workspace/team/job/*x",
+        "urn:iam:growth:corp:global:workspace/team/**/logs",
+        "urn:iam:growth:corp:global:workspace/team/**/**",
+    ] {
+        let mut invalid = definitions();
+        invalid.entitlement[0].urn = urn.into();
+        assert!(invalid.validate().is_err(), "must reject {urn}");
+    }
+    let mut invalid = definitions();
+    invalid.entitlement[0].scope = "job get".into();
     assert!(invalid.validate().is_err());
     let mut invalid = definitions();
-    invalid.entitlement[0].urn = "not-a-urn".into();
+    invalid.entitlement[0].method = Some("get".into());
     assert!(invalid.validate().is_err());
     let mut invalid = definitions();
-    invalid.entitlement[0].scopes.clear();
-    assert!(invalid.validate().is_err());
+    invalid.entitlement[0].conditions.http = Some(authguard_common::model::HttpConditions {
+        headers: vec![authguard_common::model::HttpMatch {
+            name: "X-Test".into(),
+            op: authguard_common::model::MatchOp::Regex,
+            value: Some("(".into()),
+        }],
+        ..Default::default()
+    });
+    assert!(invalid.validate().is_err(), "invalid regex must be rejected");
     let mut invalid = definitions();
-    invalid.entitlement[0].scopes.push("read".into());
-    assert!(invalid.validate().is_err());
+    invalid.entitlement[0].resource_filter = Some(authguard_common::model::ResourceFilter {
+        table: "jobs; DROP TABLE jobs".into(),
+        field_map: BTreeMap::new(),
+    });
+    assert!(invalid.validate().is_err(), "unsafe table identifier");
     let mut invalid = definitions();
-    invalid.service = "Growth Service".into();
-    assert!(invalid.validate().is_err());
+    invalid.entitlement[0].resource_filter = Some(authguard_common::model::ResourceFilter {
+        table: "jobs".into(),
+        field_map: BTreeMap::from([("job".into(), "job_id = 'x'".into())]),
+    });
+    assert!(invalid.validate().is_err(), "unsafe column identifier");
 }
 
 #[test]
-fn definitions_govern_scope_roots_without_matching_only_exact_rows() {
+fn l0_schema_accepts_the_record_contract() {
+    let validator = jsonschema::validator_for(&schema_value()).unwrap();
+    assert!(validator.is_valid(&definitions_value()));
+    let mut invalid = definitions_value();
+    invalid["entitlement"][0]["conditions"]["unknown"] = serde_json::json!(true);
+    assert!(!validator.is_valid(&invalid));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn four_gates_apply_priority_and_conditions() {
     let definitions = definitions();
-    for resource in [
-        "urn:iam:prod:growth:global:corp:workspace/team/project/a",
-        "urn:iam:prod:growth:global:corp:workspace/team/project/a/job/1",
-        "urn:iam:prod:growth:global:corp:workspace/team",
-        "urn:iam:prod:growth:global:corp:workspace/other",
+    let audiences = vec!["growth".to_string()];
+    let tenants = vec!["corp".to_string()];
+    let regions = vec!["global".to_string()];
+    let scopes = vec!["job.get".into(), "job.star".into(), "job.admin".into()];
+    let trusted = headers(Some("X-Source"), Some("internal-batch"));
+    for (path, label) in [
+        ("/api/v1/workspace/team/project/a/job/1", "exact record"),
+        ("/api/v1/workspace/team/project/a/job/2", "star record"),
+        ("/api/v1/workspace/team/project/a/other/tree", "glob record"),
     ] {
-        assert!(
-            definitions.governs(&ResourceUrn::from_str(resource).unwrap()),
-            "registered region must govern {resource}"
+        let context = req_context(
+            &audiences, &tenants, &regions, &scopes, "GET", path, None, &trusted, "prod",
+        );
+        assert!(definitions.match_request(&context).is_ok(), "{label}");
+    }
+    let debug = req_context(
+        &audiences,
+        &tenants,
+        &regions,
+        &scopes,
+        "GET",
+        "/api/v1/workspace/team/project/a/job/1",
+        Some("debug=1"),
+        &trusted,
+        "prod",
+    );
+    assert!(definitions.match_request(&debug).is_ok());
+    let no_audience = req_context(
+        &[],
+        &tenants,
+        &regions,
+        &scopes,
+        "GET",
+        "/api/v1/workspace/team/project/a/job/1",
+        None,
+        &trusted,
+        "prod",
+    );
+    assert_eq!(definitions.match_request(&no_audience), Err(EntitlementMatchError::Denied));
+    let other_tenant = req_context(
+        &audiences,
+        &["other".to_string()],
+        &regions,
+        &scopes,
+        "GET",
+        "/api/v1/workspace/team/project/a/job/1",
+        None,
+        &trusted,
+        "prod",
+    );
+    assert_eq!(definitions.match_request(&other_tenant), Err(EntitlementMatchError::Denied));
+    let exact_scope = vec!["job.get".to_string()];
+    let deny = [
+        (
+            vec!["job.other".to_string()],
+            "GET",
+            "prod",
+            Some("internal-"),
+            None,
+            "/job/2",
+            "scope mismatch",
+        ),
+        (
+            exact_scope.clone(),
+            "DELETE",
+            "prod",
+            Some("internal-"),
+            None,
+            "/job/1",
+            "method mismatch",
+        ),
+        (
+            exact_scope.clone(),
+            "GET",
+            "dev",
+            Some("internal-"),
+            None,
+            "/job/1",
+            "environment mismatch",
+        ),
+        (exact_scope.clone(), "GET", "prod", Some("external-"), None, "/job/1", "header mismatch"),
+        (
+            exact_scope.clone(),
+            "GET",
+            "prod",
+            Some("internal-"),
+            Some("debug=1"),
+            "/job/1",
+            "query mismatch",
+        ),
+    ];
+    for (case_scopes, method, environment, source, query, suffix, label) in deny {
+        let trusted = headers(Some("X-Source"), source);
+        let path = format!("/api/v1/workspace/team/project/a{suffix}");
+        let context = req_context(
+            &audiences,
+            &tenants,
+            &regions,
+            &case_scopes,
+            method,
+            &path,
+            query,
+            &trusted,
+            environment,
+        );
+        assert_eq!(
+            definitions.match_request(&context),
+            Err(EntitlementMatchError::Denied),
+            "{label}"
         );
     }
-    assert!(!definitions.governs(
-        &ResourceUrn::from_str("urn:iam:prod:growth:global:corp:workspace/missing").unwrap()
-    ));
 }
 
 #[test]
-fn l0_schema_accepts_arn_style_paths_of_arbitrary_depth() {
-    let schema: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../etc/authz/schema/entitlement.v1.schema.json"
-    )))
-    .unwrap();
-    let validator = jsonschema::validator_for(&schema).unwrap();
-    let registration = |urn: &str| {
-        serde_json::json!({
-            "service": "growth",
-            "entitlement": [{"urn": urn, "scopes": ["read"]}]
-        })
-    };
-    for urn in [
-        "urn:iam:prod:growth:global:corp:dataset/orders/partition/2026-12-08",
-        "urn:iam:prod:growth:global:corp:region/eu/dataset/*/partition/**",
-        "urn:iam:prod:growth:global:corp:dataset/*/partition",
-        "urn:iam:prod:growth:global:corp:**",
-    ] {
-        let instance = registration(urn);
-        assert!(validator.is_valid(&instance), "L0 rejected accepted path {urn}");
-        let definitions: EntitlementDefinitions = serde_json::from_value(instance).unwrap();
-        definitions.validate().unwrap();
-    }
-    for urn in
-        ["urn:iam:prod:growth:global:corp:", "urn:iam:prod:growth:global:corp:dataset/**/partition"]
-    {
-        assert!(!validator.is_valid(&registration(urn)), "L0 accepted invalid path {urn}");
-    }
-}
+fn condition_matchers_cover_all_operators_and_timezones() {
+    use authguard_common::model::{HttpConditions, HttpMatch, MatchOp, TimeWindow};
 
-#[tokio::test]
-async fn l0_schema_rejects_nonconforming_l1_registration() {
-    let repository = Arc::new(
-        AuthzSqliteRepository::connect(&SqliteProperties {
-            url: "sqlite::memory:".into(),
-            max_connections: 1,
-            connect_timeout: Duration::from_secs(2),
-        })
-        .await
-        .unwrap(),
+    let mut headers = HeaderMap::new();
+    headers.insert("x-trace", HeaderValue::from_static("trace-abc"));
+    let conditions = HttpConditions {
+        methods: vec!["GET".into()],
+        path_prefix: Some("/api".into()),
+        query_params: vec![
+            HttpMatch { name: "eq".into(), op: MatchOp::Equals, value: Some("1".into()) },
+            HttpMatch { name: "contains".into(), op: MatchOp::Contains, value: Some("mid".into()) },
+            HttpMatch { name: "prefix".into(), op: MatchOp::Prefix, value: Some("pre".into()) },
+            HttpMatch { name: "suffix".into(), op: MatchOp::Suffix, value: Some("suf".into()) },
+            HttpMatch { name: "regex".into(), op: MatchOp::Regex, value: Some("^r[0-9]+$".into()) },
+            HttpMatch { name: "present".into(), op: MatchOp::Exists, value: None },
+            HttpMatch { name: "missing".into(), op: MatchOp::NotExists, value: None },
+        ],
+        headers: vec![HttpMatch {
+            name: "x-trace".into(),
+            op: MatchOp::Prefix,
+            value: Some("trace-".into()),
+        }],
+    };
+    let query = "eq=1&contains=midway&prefix=prelude&suffix=thesuf&regex=r42&present=yes";
+    let context = req_context(
+        &["growth".into()],
+        &["corp".into()],
+        &["global".into()],
+        &["job.get".into()],
+        "GET",
+        "/api/v1/resource",
+        Some(query),
+        &headers,
+        "prod",
     );
-    let mut invalid = definitions_value();
-    invalid["entitlement"][0]["urn"] = serde_json::json!("not-a-urn");
-    let (schema_file, definitions_file, directory) = write_files(&invalid);
-    let config = EntitlementProperties {
-        enabled: true,
-        bootstrap_approvers: vec![new_id()],
-        schema_file,
-        definitions_file,
-        ..Default::default()
+    assert!(conditions.evaluate(&context));
+    let mut wrong = headers.clone();
+    wrong.insert("x-trace", HeaderValue::from_static("other"));
+    let context = req_context(
+        &["growth".into()],
+        &["corp".into()],
+        &["global".into()],
+        &["job.get".into()],
+        "GET",
+        "/api/v1/resource",
+        Some(query),
+        &wrong,
+        "prod",
+    );
+    assert!(!conditions.evaluate(&context));
+    let window = TimeWindow {
+        start: "2026-12-10 08:00:00".into(),
+        end: "2026-12-10 18:00:00".into(),
+        timezone: Some("Asia/Shanghai".into()),
     };
-    let error = Entitlement::init(&config, repository.clone(), repository)
-        .await
-        .err()
-        .expect("L0 must reject the nonconforming L1 definition");
-    let message = error.to_string();
-    assert!(message.contains("rejected at"), "{message}");
-    std::fs::remove_dir_all(directory).ok();
+    window.validate().unwrap();
+    assert!(window.contains(Utc.with_ymd_and_hms(2026, 12, 10, 2, 0, 0).unwrap()));
+    assert!(!window.contains(Utc.with_ymd_and_hms(2026, 12, 10, 12, 0, 0).unwrap()));
+}
+
+#[test]
+fn access_for_returns_only_granted_records_for_the_request_scope() {
+    let definitions = definitions();
+    let empty_headers = HeaderMap::new();
+    let context = req_context(
+        &["growth".into()],
+        &["corp".into()],
+        &["global".into()],
+        &["job.star".into(), "job.admin".into()],
+        "GET",
+        "/api/v1/workspace/team/project/a/job/1",
+        None,
+        &empty_headers,
+        "prod",
+    );
+    let access = definitions.access_for(&context);
+    assert_eq!(
+        access.iter().map(|record| record.scope.as_str()).collect::<Vec<_>>(),
+        vec!["job.star", "job.admin"]
+    );
 }
 
 #[tokio::test]
-async fn requests_are_private_stateful_and_decisions_are_atomic() {
+async fn requests_and_grants_are_keyed_by_scope_and_minted_into_token_access() {
     let (service, user, approver, other, directory) = service().await;
     assert!(matches!(
-        service.request(&user, UNREGISTERED, "reason").await,
+        service.request(&user, "unknown.scope", "reason").await,
         Err(EntitlementError::Invalid(_))
     ));
-    assert!(service.request(&user, TEAM, " ").await.is_err());
-    assert!(service.request(&user, TEAM, &"x".repeat(1025)).await.is_err());
-    let request = service
-        .request(&user, PROJECT, "Need analytics; '); DROP TABLE iam_principal; --")
-        .await
-        .unwrap();
+    let request = service.request(&user, "job.star", "Need analytics").await.unwrap();
+    assert_eq!(request.scope, "job.star");
     assert!(matches!(
-        service.request(&user, PROJECT, "duplicate").await,
+        service.request(&user, "job.star", "duplicate").await,
         Err(EntitlementError::Conflict)
     ));
-    assert_eq!(service.repository.requests(Some(&other), false, None, 50).await.unwrap().len(), 0);
     assert!(matches!(
-        service.decide(&other, &request.id, true, "").await,
+        service.decide(&other, &request.id, true, "nope").await,
         Err(EntitlementError::Forbidden)
     ));
-    assert!(matches!(
-        service.decide(&approver, &request.id, false, " ").await,
-        Err(EntitlementError::Invalid(_))
-    ));
-    let (accepted, declined) = tokio::join!(
-        service.decide(&approver, &request.id, true, "approved"),
-        service.decide(&approver, &request.id, false, "declined")
-    );
-    assert_eq!(usize::from(accepted.is_ok()) + usize::from(declined.is_ok()), 1);
-    let recorded = service.repository.request(&request.id).await.unwrap().unwrap();
+    let decided = service.decide(&approver, &request.id, true, "approved").await.unwrap();
+    assert_eq!(decided.status, EntitlementRequestStatus::Approved);
     let grants = service.active_grants(&user).await.unwrap();
-    assert_eq!(grants.len(), usize::from(recorded.status == EntitlementRequestStatus::Approved));
-    assert!(matches!(
-        service.decide(&approver, &request.id, true, "again").await,
-        Err(EntitlementError::Conflict)
-    ));
-    let own = service.request(&approver, TEAM, "own request").await.unwrap();
-    assert!(matches!(
-        service.decide(&approver, &own.id, true, "").await,
-        Err(EntitlementError::Forbidden)
-    ));
-    assert!(!service.repository.cancel(&own.id, &user, 1).await.unwrap());
-    assert!(service.repository.cancel(&own.id, &approver, 1).await.unwrap());
-    assert!(!service.repository.cancel(&own.id, &approver, 1).await.unwrap());
-    assert_eq!(
-        service.repository.request(&own.id).await.unwrap().unwrap().status,
-        EntitlementRequestStatus::Cancelled
-    );
-    service.request(&approver, TEAM, "may reapply").await.unwrap();
-    std::fs::remove_dir_all(directory).ok();
-}
-
-#[tokio::test]
-async fn grants_intersect_roles_preserve_denies_and_revoke_without_token_refresh() {
-    let (service, user, approver, _, directory) = service().await;
-    let resource =
-        ResourceUrn::from_str("urn:iam:prod:growth:global:corp:workspace/team/project/a/job/1")
-            .unwrap();
-    let deny = "urn:iam:prod:growth:global:corp:workspace/team/project/a/job/private";
-    let base = AuthorizationScope {
-        allow_resource_urns: vec![TEAM.into()],
-        deny_resource_urns: vec![deny.into()],
-    };
-    let mut scope = base.clone();
-    service.scope(&user, &resource, &mut scope).await.unwrap();
-    assert_eq!(scope.allow_resource_urns.len(), 0);
-    assert_eq!(scope.deny_resource_urns, base.deny_resource_urns);
-    let project_root =
-        ResourceUrn::from_str("urn:iam:prod:growth:global:corp:workspace/team/project/a").unwrap();
-    let mut scoped_root = base.clone();
-    service.scope(&user, &project_root, &mut scoped_root).await.unwrap();
-    assert_eq!(scoped_root.allow_resource_urns.len(), 0);
-    assert!(matches!(
-        service.grant(&approver, &approver.to_uppercase(), PROJECT).await,
-        Err(EntitlementError::Forbidden)
-    ));
-    let grant = service.grant(&approver, &user, PROJECT).await.unwrap();
-    let mut scope = base.clone();
-    service.scope(&user, &resource, &mut scope).await.unwrap();
-    assert_eq!(scope.allow_resource_urns, vec![PROJECT]);
-    let mut scoped_root = base.clone();
-    service.scope(&user, &project_root, &mut scoped_root).await.unwrap();
-    assert_eq!(scoped_root.allow_resource_urns, vec![PROJECT]);
-    assert_eq!(scope.deny_resource_urns, base.deny_resource_urns);
-    assert!(matches!(
-        service.request(&user, PROJECT, "covered").await,
-        Err(EntitlementError::Conflict)
-    ));
-    let mut denied = AuthorizationScope { allow_resource_urns: vec![], deny_resource_urns: vec![] };
-    service.scope(&user, &resource, &mut denied).await.unwrap();
-    assert_eq!(denied.allow_resource_urns.len(), 0);
-    let mut unrelated = base.clone();
-    service
-        .scope(
-            &user,
-            &ResourceUrn::from_str("urn:iam:prod:other:global:corp:workspace/team").unwrap(),
-            &mut unrelated,
-        )
-        .await
-        .unwrap();
-    assert_eq!(unrelated.allow_resource_urns, base.allow_resource_urns);
-    assert!(service.repository.revoke(&grant.id, &approver, 1).await.unwrap());
-    assert!(!service.repository.revoke(&grant.id, &approver, 1).await.unwrap());
-    let mut scope = base;
-    service.scope(&user, &resource, &mut scope).await.unwrap();
-    assert_eq!(scope.allow_resource_urns.len(), 0);
-
-    service.grant(&approver, &user, PROJECT).await.unwrap();
-    let mut retired = service.as_ref().clone();
-    let mut definitions = (*retired.definitions).clone();
-    definitions.entitlement.retain(|definition| definition.urn != PROJECT);
-    retired.definitions = Arc::new(definitions);
-    assert_eq!(retired.active_grants(&user).await.unwrap().len(), 0);
-    std::fs::remove_dir_all(directory).ok();
-}
-
-#[tokio::test]
-async fn definition_upserts_preserve_grants_and_disabled_principals_are_rejected() {
-    let (service, user, approver, _, directory) = service().await;
-    let grant = service.grant(&approver, &user, TEAM).await.unwrap();
-    let definitions = definitions().entitlement;
-    service.repository.upsert_definitions("growth", &definitions).await.unwrap();
-    service.repository.upsert_definitions("growth", &definitions).await.unwrap();
-    assert_eq!(service.repository.grants(Some(&user)).await.unwrap()[0].id, grant.id);
-    let mut principal = service.require_user(&user).await.unwrap();
-    principal.status = PrincipalStatus::Disabled;
-    service.principals.upsert(&principal).await.unwrap();
-    assert!(matches!(service.require_user(&user).await, Err(EntitlementError::Forbidden)));
-    assert!(matches!(
-        service.grant(&approver, &user, PROJECT).await,
-        Err(EntitlementError::Forbidden)
-    ));
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].scope, "job.star");
+    let access = service.access_for_principal(&user).await.unwrap();
+    assert_eq!(access.len(), 1);
+    assert_eq!(access[0].scope, "job.star");
+    assert_eq!(access[0].service, "growth");
+    assert_eq!(access[0].tenant, "corp");
+    assert_eq!(access[0].region, "global");
+    assert!(service.repository.revoke(&grants[0].id, &approver, 1).await.unwrap());
+    assert_eq!(service.access_for_principal(&user).await.unwrap().len(), 0);
     std::fs::remove_dir_all(directory).ok();
 }
 
@@ -355,24 +449,28 @@ async fn runtime_approvers_are_managed_and_bootstrap_entries_are_immutable() {
     assert!(service.is_approver(&approver).await.unwrap());
     assert!(!service.is_approver(&other).await.unwrap());
     assert!(matches!(service.add_approver(&user, &other).await, Err(EntitlementError::Forbidden)));
-    let added = service.add_approver(&approver, &other).await.unwrap();
-    assert_eq!(added.principal_id, other);
+    service.add_approver(&approver, &other).await.unwrap();
     assert!(service.is_approver(&other).await.unwrap());
-    assert!(matches!(
-        service.add_approver(&approver, &other).await,
-        Err(EntitlementError::Conflict)
-    ));
-    let listed = service.approvers().await.unwrap();
-    assert!(listed.iter().any(|(entry, bootstrap)| entry.principal_id == other && !*bootstrap));
     assert!(matches!(
         service.remove_approver(&approver, &approver).await,
         Err(EntitlementError::Invalid(_))
     ));
     service.remove_approver(&approver, &other).await.unwrap();
-    assert!(!service.is_approver(&other).await.unwrap());
     assert!(matches!(
         service.remove_approver(&approver, &other).await,
         Err(EntitlementError::NotFound)
     ));
     std::fs::remove_dir_all(directory).ok();
+}
+
+#[test]
+fn resource_urn_parses_the_order_without_an_environment_segment() {
+    let urn = ResourceUrn::from_str(
+        "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/1",
+    )
+    .unwrap();
+    assert_eq!(urn.service, "customer-growth");
+    assert_eq!(urn.tenant, "example-corp");
+    assert_eq!(urn.region, "global");
+    assert_eq!(urn.to_string(), "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/1");
 }

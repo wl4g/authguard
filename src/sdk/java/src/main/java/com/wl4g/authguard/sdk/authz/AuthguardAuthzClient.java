@@ -47,6 +47,16 @@ public final class AuthguardAuthzClient implements AutoCloseable {
     return AuthguardUtils.scopeForAction(access, action, mapping);
   }
 
+  public static SqlScope currentScopeForTable(
+      String action, String table, ResourceSqlMapping mapping) {
+    return AuthguardUtils.currentScopeForTable(action, table, mapping);
+  }
+
+  public static SqlScope scopeForTable(
+      RequestAccess access, String action, String table, ResourceSqlMapping mapping) {
+    return AuthguardUtils.scopeForTable(access, action, table, mapping);
+  }
+
   @Override
   public void close() {
     forAccessFilter().close();

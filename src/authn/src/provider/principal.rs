@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use authguard_common::storage::{IdentityBindingRepository, IdentityRepositoryError};
+use authguard_common::storage::{
+    EntitlementRepository, IdentityBindingRepository, IdentityRepositoryError,
+};
 use thiserror::Error;
 
 use crate::config::AccountLinkingProperties;
@@ -15,6 +17,7 @@ use crate::model::{
 pub struct PrincipalProvider {
     policy: AccountLinkingProperties,
     pub(crate) repository: std::sync::Arc<dyn IdentityBindingRepository>,
+    entitlements: Option<std::sync::Arc<dyn EntitlementRepository>>,
 }
 
 impl PrincipalProvider {
@@ -23,7 +26,16 @@ impl PrincipalProvider {
         policy: AccountLinkingProperties,
         repository: std::sync::Arc<dyn IdentityBindingRepository>,
     ) -> Self {
-        Self { policy, repository }
+        Self { policy, repository, entitlements: None }
+    }
+
+    #[must_use]
+    pub fn with_entitlements(
+        mut self,
+        entitlements: std::sync::Arc<dyn EntitlementRepository>,
+    ) -> Self {
+        self.entitlements = Some(entitlements);
+        self
     }
 
     /// Resolves a login through an existing `(provider, issuer, subject)`
@@ -79,7 +91,8 @@ impl PrincipalProvider {
                 provider: identity.provider.clone(),
             });
         };
-        let context = Self::context(principal, authentication)?;
+        let mut context = Self::context(principal, authentication)?;
+        self.enrich(&mut context).await?;
         if context.kind != kind {
             return Err(AuthenticationError::PrincipalKindMismatch);
         }
@@ -127,7 +140,8 @@ impl PrincipalProvider {
             self.repository.find_principal_by_identity(&identity.key()?).await?.ok_or_else(
                 || AuthenticationError::LinkingRequired { provider: identity.provider.clone() },
             )?;
-        let context = Self::context(principal, authentication)?;
+        let mut context = Self::context(principal, authentication)?;
+        self.enrich(&mut context).await?;
         if context.kind != kind {
             return Err(AuthenticationError::PrincipalKindMismatch);
         }
@@ -216,6 +230,32 @@ impl PrincipalProvider {
         Ok(context)
     }
 
+    async fn enrich(
+        &self,
+        context: &mut AuthenticatedPrincipalContext,
+    ) -> Result<(), AuthenticationError> {
+        let Some(repository) = &self.entitlements else {
+            return Ok(());
+        };
+        let access =
+            repository.access_for_principal(&context.principal_id).await.map_err(|_| {
+                AuthenticationError::Unavailable("entitlement access is temporarily unavailable")
+            })?;
+        context.audiences = access.iter().map(|item| item.service.clone()).collect();
+        context.audiences.sort();
+        context.audiences.dedup();
+        context.tenants = access.iter().map(|item| item.tenant.clone()).collect();
+        context.tenants.sort();
+        context.tenants.dedup();
+        context.regions = access.iter().map(|item| item.region.clone()).collect();
+        context.regions.sort();
+        context.regions.dedup();
+        context.scopes = access.iter().map(|item| item.scope.clone()).collect();
+        context.scopes.sort();
+        context.scopes.dedup();
+        Ok(())
+    }
+
     fn context(
         principal: IamPrincipalInfo,
         authentication: &AuthenticationResult,
@@ -232,6 +272,10 @@ impl PrincipalProvider {
             trusted_claims: std::collections::HashMap::new(),
             acr: authentication.acr.clone(),
             amr: authentication.amr.clone(),
+            audiences: Vec::new(),
+            tenants: Vec::new(),
+            regions: Vec::new(),
+            scopes: Vec::new(),
         })
     }
 

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import time
 from typing import Literal, Sequence
 
-ACCESS_CONTEXT_VERSION = 3
+ACCESS_CONTEXT_VERSION = 4
 
 
 @dataclass(frozen=True)
@@ -14,9 +14,24 @@ class SqlScope:
 
 
 @dataclass(frozen=True)
+class ResourceFilter:
+    table: str
+    field_map: dict[str, str]
+
+
+@dataclass(frozen=True)
+class EntitlementAccessRecord:
+    urn: str
+    scope: str
+    method: str | None = None
+    resource_filter: ResourceFilter | None = None
+
+
+@dataclass(frozen=True)
 class AccessGrantSet:
     allow_resource_urns: tuple[str, ...] = ()
     deny_resource_urns: tuple[str, ...] = ()
+    entitlement: tuple[EntitlementAccessRecord, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -39,6 +54,7 @@ class AccessContext:
     resource_urn: str
     allow_resource_urns: tuple[str, ...] = ()
     deny_resource_urns: tuple[str, ...] = ()
+    entitlement: tuple[EntitlementAccessRecord, ...] = ()
     policy_revision: int = 0
     issued_at_epoch_seconds: int = 0
     expires_at_epoch_seconds: int = 0
@@ -53,6 +69,7 @@ class AccessContext:
         *,
         policy_revision: int = 1,
         ttl_seconds: int = 30,
+        entitlement: tuple[EntitlementAccessRecord, ...] = (),
     ) -> AccessContext:
         now = int(time.time())
         return AccessContext(
@@ -62,13 +79,14 @@ class AccessContext:
             resource_urn,
             allow_resource_urns,
             deny_resource_urns,
+            entitlement,
             policy_revision,
             now,
             now + ttl_seconds,
         )
 
     def grant_set(self) -> AccessGrantSet:
-        return AccessGrantSet(self.allow_resource_urns, self.deny_resource_urns)
+        return AccessGrantSet(self.allow_resource_urns, self.deny_resource_urns, self.entitlement)
 
     def request_access(self) -> RequestAccess:
         return RequestAccess(self.principal_id, self.action, self.resource_urn, self.grant_set())
@@ -76,10 +94,9 @@ class AccessContext:
 
 @dataclass(frozen=True)
 class UrnPattern:
-    partition: str
     service: str
-    region: str
     tenant: str
+    region: str
     path: tuple[str, ...]
 
 
@@ -117,10 +134,9 @@ class PathMap:
 
 @dataclass(frozen=True)
 class ResourceSqlMapping:
-    partition: SegmentMap
     service: SegmentMap
-    region: SegmentMap
     tenant: SegmentMap
+    region: SegmentMap
     path: tuple[PathMap, ...]
 
     def compile_scope(self, allow: Sequence[str], deny: Sequence[str]) -> SqlScope:

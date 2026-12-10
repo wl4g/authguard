@@ -4,16 +4,29 @@ import (
 	"time"
 )
 
-const AccessContextVersion = 3
+const AccessContextVersion = 4
 
 type SqlScope struct {
 	Where string
 	Args  []any
 }
 
+type ResourceFilter struct {
+	Table    string            `json:"table"`
+	FieldMap map[string]string `json:"field_map"`
+}
+
+type EntitlementAccessRecord struct {
+	URN            string          `json:"urn"`
+	Scope          string          `json:"scope"`
+	Method         string          `json:"method,omitempty"`
+	ResourceFilter *ResourceFilter `json:"resource_filter,omitempty"`
+}
+
 type AccessGrantSet struct {
 	AllowResourceURNs []string
 	DenyResourceURNs  []string
+	Entitlement       []EntitlementAccessRecord
 }
 
 type AccessContext struct {
@@ -21,9 +34,10 @@ type AccessContext struct {
 	PrincipalID       string   `json:"principal_id"`
 	Action            string   `json:"action"`
 	ResourceURN       string   `json:"resource_urn"`
-	AllowResourceURNs []string `json:"allow_resource_urns"`
-	DenyResourceURNs  []string `json:"deny_resource_urns"`
-	PolicyRevision    uint64   `json:"policy_revision"`
+	AllowResourceURNs []string                  `json:"allow_resource_urns"`
+	DenyResourceURNs  []string                  `json:"deny_resource_urns"`
+	Entitlement       []EntitlementAccessRecord `json:"entitlement"`
+	PolicyRevision    uint64                    `json:"policy_revision"`
 	IssuedAtEpochSec  uint64   `json:"issued_at_epoch_seconds"`
 	ExpiresAtEpochSec uint64   `json:"expires_at_epoch_seconds"`
 }
@@ -36,12 +50,13 @@ func NewAccessContext(
 	denyResourceURNs []string,
 	policyRevision uint64,
 	ttl time.Duration,
+	entitlement ...EntitlementAccessRecord,
 ) AccessContext {
 	now := uint64(time.Now().Unix())
 	return AccessContext{
 		Version: AccessContextVersion, PrincipalID: principalID, Action: action, ResourceURN: resourceURN,
 		AllowResourceURNs: allowResourceURNs, DenyResourceURNs: denyResourceURNs,
-		PolicyRevision: policyRevision, IssuedAtEpochSec: now,
+		Entitlement: entitlement, PolicyRevision: policyRevision, IssuedAtEpochSec: now,
 		ExpiresAtEpochSec: now + uint64(ttl/time.Second),
 	}
 }
@@ -57,6 +72,7 @@ func (c AccessContext) GrantSet() AccessGrantSet {
 	return AccessGrantSet{
 		AllowResourceURNs: append([]string(nil), c.AllowResourceURNs...),
 		DenyResourceURNs:  append([]string(nil), c.DenyResourceURNs...),
+		Entitlement:       append([]EntitlementAccessRecord(nil), c.Entitlement...),
 	}
 }
 
@@ -77,19 +93,17 @@ type PathMap struct {
 }
 
 type ResourceSQLMapping struct {
-	Partition SegmentMap
-	Service   SegmentMap
-	Region    SegmentMap
-	Tenant    SegmentMap
-	Path      []PathMap
+	Service SegmentMap
+	Tenant  SegmentMap
+	Region  SegmentMap
+	Path    []PathMap
 }
 
 type URNPattern struct {
-	Partition string
-	Service   string
-	Region    string
-	Tenant    string
-	Path      []string
+	Service string
+	Tenant  string
+	Region  string
+	Path    []string
 }
 
 type SegmentKind int
@@ -108,7 +122,7 @@ const (
 )
 
 func EmptyAccessGrantSet() AccessGrantSet {
-	return AccessGrantSet{AllowResourceURNs: []string{}, DenyResourceURNs: []string{}}
+	return AccessGrantSet{AllowResourceURNs: []string{}, DenyResourceURNs: []string{}, Entitlement: []EntitlementAccessRecord{}}
 }
 
 func ConstSegment(value string) SegmentMap {

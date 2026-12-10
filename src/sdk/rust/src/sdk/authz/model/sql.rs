@@ -12,6 +12,10 @@ pub enum SqlCompileError {
     InvalidPattern(String),
     #[error("pattern is not SQL-pushdown safe for remainder column: {0}")]
     UnsupportedRemainderPattern(String),
+    #[error("unsafe SQL identifier in entitlement record: {0}")]
+    UnsafeIdentifier(String),
+    #[error("entitlement record does not target table {0}")]
+    MissingTable(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,10 +80,9 @@ impl PathMap {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceSqlMapping {
-    pub partition: SegmentMap,
     pub service: SegmentMap,
-    pub region: SegmentMap,
     pub tenant: SegmentMap,
+    pub region: SegmentMap,
     pub path: Vec<PathMap>,
 }
 
@@ -138,20 +141,36 @@ impl ResourceSqlMapping {
         self.compile_scope(&allow, &deny)
     }
 
+    /// Compiles service/tenant/region constraints for an entitlement record.
+    ///
+    /// Returns `None` when the record cannot address rows through this mapping.
+    #[must_use]
+    pub fn compile_urn_segments(
+        &self,
+        pattern: &UrnPattern,
+    ) -> Option<(Vec<String>, Vec<String>)> {
+        let mut clauses = Vec::new();
+        let mut params = Vec::new();
+        if !compile_segment(&self.service, &pattern.service, &mut clauses, &mut params)
+            || !compile_segment(&self.tenant, &pattern.tenant, &mut clauses, &mut params)
+            || !compile_segment(&self.region, &pattern.region, &mut clauses, &mut params)
+        {
+            return None;
+        }
+        Some((clauses, params))
+    }
+
     fn compile_pattern(&self, pattern: &UrnPattern) -> Result<Option<SqlScope>, SqlCompileError> {
         let mut clauses = Vec::new();
         let mut params = Vec::new();
 
-        if !compile_segment(&self.partition, &pattern.partition, &mut clauses, &mut params) {
-            return Ok(None);
-        }
         if !compile_segment(&self.service, &pattern.service, &mut clauses, &mut params) {
             return Ok(None);
         }
-        if !compile_segment(&self.region, &pattern.region, &mut clauses, &mut params) {
+        if !compile_segment(&self.tenant, &pattern.tenant, &mut clauses, &mut params) {
             return Ok(None);
         }
-        if !compile_segment(&self.tenant, &pattern.tenant, &mut clauses, &mut params) {
+        if !compile_segment(&self.region, &pattern.region, &mut clauses, &mut params) {
             return Ok(None);
         }
         if !self.compile_path(&pattern.path, &mut clauses, &mut params)? {

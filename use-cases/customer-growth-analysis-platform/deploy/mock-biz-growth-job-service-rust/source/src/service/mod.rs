@@ -115,7 +115,7 @@ fn scope_for_action(
     action: &str,
 ) -> anyhow::Result<authguard_sdk_rust::sdk::authz::model::SqlScope> {
     let mapping = customer_growth_job_mapping();
-    Ok(AuthguardAuthzClient::scope_for_action(access, action, &mapping)?)
+    Ok(AuthguardAuthzClient::scope_for_table(access, action, "jobs", &mapping)?)
 }
 
 fn to_entity(request: CreateCustomerGrowthJobRequest) -> CustomerGrowthJobEntity {

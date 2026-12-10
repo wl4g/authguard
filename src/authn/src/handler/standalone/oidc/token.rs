@@ -191,6 +191,10 @@ impl OidcStandaloneHandler {
             trusted_claims: client.claims.clone().into_iter().collect::<HashMap<_, _>>(),
             acr: None,
             amr: vec!["private_key_jwt".to_string()],
+            audiences: Vec::new(),
+            tenants: Vec::new(),
+            regions: Vec::new(),
+            scopes: Vec::new(),
         };
         let expiry = now.saturating_add(client.token_ttl.as_secs());
         Ok((

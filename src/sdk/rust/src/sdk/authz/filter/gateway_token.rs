@@ -134,9 +134,10 @@ mod tests {
             AccessContextInput {
                 principal_id: "revenue-analyst".into(),
                 action: "job.read".into(),
-                resource_urn: "urn:iam:prod:jobs:global:tenant:job/example".into(),
-                allow_resource_urns: vec!["urn:iam:prod:jobs:global:tenant:job/*".into()],
+                resource_urn: "urn:iam:jobs:tenant:global:job/example".into(),
+                allow_resource_urns: vec!["urn:iam:jobs:tenant:global:job/*".into()],
                 deny_resource_urns: vec![],
+                entitlement: Vec::new(),
                 policy_revision: 1,
             },
             now,

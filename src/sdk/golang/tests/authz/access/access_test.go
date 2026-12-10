@@ -10,7 +10,7 @@ import (
 	"authguard/sdk/golang/pkg/sdk/authz/model"
 )
 
-const jobWildcard = "urn:iam:prod:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
+const jobWildcard = "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
 
 func TestCurrentContextCompilesSQLScope(t *testing.T) {
 	ctx := access.WithGrantSet(context.Background(), model.AccessGrantSet{
@@ -24,8 +24,8 @@ func TestCurrentContextCompilesSQLScope(t *testing.T) {
 	assertScope(
 		t,
 		scope,
-		"region = ? AND tenant_id = ? AND workspace_id = ? AND project_id = ?",
-		[]any{"global", "example-corp", "customer-insights", "retention-analytics"},
+		"tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?",
+		[]any{"example-corp", "global", "customer-insights", "retention-analytics"},
 	)
 }
 
@@ -44,8 +44,8 @@ func TestCurrentActionScopeCompilesForMatchingAction(t *testing.T) {
 	assertScope(
 		t,
 		scope,
-		"region = ? AND tenant_id = ? AND workspace_id = ? AND project_id = ?",
-		[]any{"global", "example-corp", "customer-insights", "retention-analytics"},
+		"tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?",
+		[]any{"example-corp", "global", "customer-insights", "retention-analytics"},
 	)
 }
 
@@ -73,10 +73,9 @@ func TestCurrentScopeWithoutAccessContextFailsClosed(t *testing.T) {
 
 func customerGrowthJobMapping() model.ResourceSQLMapping {
 	return model.ResourceSQLMapping{
-		Partition: model.ConstSegment("prod"),
-		Service:   model.ConstSegment("customer-growth"),
-		Region:    model.ColumnSegment("region"),
-		Tenant:    model.ColumnSegment("tenant_id"),
+		Service: model.ConstSegment("customer-growth"),
+		Tenant:  model.ColumnSegment("tenant_id"),
+		Region:  model.ColumnSegment("region"),
 		Path: []model.PathMap{
 			model.LiteralPath("workspace"),
 			model.ColumnPath("workspace_id"),
