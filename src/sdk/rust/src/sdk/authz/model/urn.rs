@@ -104,10 +104,8 @@ impl UrnPattern {
     pub fn path_specificity(&self) -> u8 {
         if self.path.iter().any(|segment| matches!(segment, PathPattern::GlobStar)) {
             2
-        } else if self.path.iter().any(|segment| matches!(segment, PathPattern::Any)) {
-            1
         } else {
-            0
+            u8::from(self.path.iter().any(|segment| matches!(segment, PathPattern::Any)))
         }
     }
 

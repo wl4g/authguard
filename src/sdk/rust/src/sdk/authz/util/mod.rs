@@ -6,7 +6,7 @@ use crate::sdk::authz::{
     access::{self, AccessError},
     model::{
         AccessContext, AccessContextError, EntitlementAccessRecord, PathPattern, RequestAccess,
-        ResourceFilter, ResourceSqlMapping, SqlScope, UrnPattern,
+        ResourceSqlMapping, SqlScope, UrnPattern,
     },
 };
 
@@ -350,7 +350,7 @@ fn apply_deny(
 /// Compiles granted entitlement policy records into a parameterized SQL scope.
 ///
 /// Each record applies only to its declared table (or the default final path
-/// segment). Path pairs map to `field = value`; field_map renames columns and
+/// segment). Path pairs map to `field = value`; `field_map` renames columns and
 /// single/glob wildcards contribute no predicate.
 ///
 /// # Errors
