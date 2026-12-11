@@ -243,16 +243,16 @@ func ValidateAccessContext(accessContext model.AccessContext, now uint64) error 
 }
 
 func ParseURNPattern(raw string) (model.URNPattern, error) {
-	parts := strings.SplitN(raw, ":", 6)
-	if len(parts) != 6 || parts[0] != "urn" || parts[1] != "iam" || parts[5] == "" || strings.Contains(parts[5], ":") {
+	parts := strings.SplitN(raw, ":", 7)
+	if len(parts) != 7 || parts[0] != "urn" || parts[1] != "iam" || parts[6] == "" || strings.Contains(parts[6], ":") {
 		return model.URNPattern{}, fmt.Errorf("invalid authguard urn: %s", raw)
 	}
-	for _, segment := range parts[2:5] {
+	for _, segment := range parts[2:6] {
 		if segment == "" || strings.Contains(segment, "*") && segment != "*" {
 			return model.URNPattern{}, fmt.Errorf("invalid authguard urn segment in %s", raw)
 		}
 	}
-	path := strings.Split(parts[5], "/")
+	path := strings.Split(parts[6], "/")
 	for i, seg := range path {
 		if seg == "" {
 			return model.URNPattern{}, fmt.Errorf("empty resource path segment in %s", raw)
@@ -264,7 +264,13 @@ func ParseURNPattern(raw string) (model.URNPattern, error) {
 			return model.URNPattern{}, fmt.Errorf("partial wildcard is not supported: %s", seg)
 		}
 	}
-	return model.URNPattern{Service: parts[2], Tenant: parts[3], Region: parts[4], Path: path}, nil
+	return model.URNPattern{
+		Partition: parts[2],
+		Region:    parts[3],
+		Service:   parts[4],
+		Tenant:    parts[5],
+		Path:      path,
+	}, nil
 }
 
 func CompileScope(mapping model.ResourceSQLMapping, allow []string, deny []string) (model.SqlScope, error) {

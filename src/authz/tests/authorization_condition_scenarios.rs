@@ -89,7 +89,7 @@ fn invalid_cidr_is_rejected_when_policy_is_compiled() {
         principal_id: "01a2347d-6766-7dc1-8c1e-47f277417783".to_string(),
         role_id: "01a2347d-6784-76d1-8354-b7e7c4e5781a".to_string(),
         effect: Effect::Allow,
-        resource_urn: "urn:iam:customer-growth:example-corp:global:**".to_string(),
+        resource_urn: "urn:iam:global:global:customer-growth:example-corp:**".to_string(),
         conditions: AuthorizationConditionSpec {
             source_ip: Some(SourceIpConditionSpec {
                 in_cidr: vec!["10.0.0.0/99".to_string()],
@@ -104,7 +104,7 @@ fn invalid_cidr_is_rejected_when_policy_is_compiled() {
 
 #[test]
 fn conditional_explicit_deny_only_wins_when_its_network_matches() {
-    let urn = "urn:iam:customer-growth:example-corp:global:workspace/customer-insights";
+    let urn = "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights";
     let policy = condition_policy(vec![
         IamRoleBindingInfo {
             id: "01a2347d-6765-716a-a8cd-7199ccc5f1a3".to_string(),

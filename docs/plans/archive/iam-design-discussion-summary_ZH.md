@@ -32,7 +32,7 @@ subject/group -> grant -> role -> action
 ARN 是 AWS 专有语义，直接使用 `arn:` 会造成兼容性误解。IRN 不够标准。RFC 8141 URN 提供了稳定外层语法，因此采用：
 
 ```text
-urn:iam:<service>:<tenant>:<region>:<resource-path>
+urn:iam:<partition>:<region>:<service>:<tenant>:<resource-path>
 ```
 
 其中 `iam` 是内部 namespace identifier。

@@ -75,6 +75,7 @@ fn resign_token_claims_mark_authguard_origin_and_keep_scalar_claims() {
         acr: Some("urn:mfa".to_string()),
         amr: vec!["pwd".to_string(), "mfa".to_string()],
         audiences: Vec::new(),
+        partitions: Vec::new(),
         tenants: Vec::new(),
         regions: Vec::new(),
         scopes: Vec::new(),

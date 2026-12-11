@@ -28,9 +28,9 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
     title = (
         "Enterprise LDAP groups, self-service resource requests and one-step approvals"
     )
-    ROOT = "urn:iam:customer-growth:*:*:**"
-    PROJECT = "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/**"
-    LEAF = "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
+    ROOT = "urn:iam:global:*:customer-growth:*:**"
+    PROJECT = "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/**"
+    LEAF = "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
     SCOPE = "job.one"
 
     def verifier(self, context):
@@ -704,6 +704,8 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                 self.screenshot(approver, "enterprise-approvals-1440-light")
                 # A fresh real LDAP/PKCE login picks up current immutable group membership.
                 self.employee = self.login_ldap()
+                assert self.employee.claims.get("partition") == "global"
+                assert self.SCOPE in self.employee.claims.get("authguard_scope", [])
                 self.rows([1])
                 employee.get_by_role("button", name="Refresh", exact=True).click()
                 expect(
@@ -886,6 +888,8 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
             == 409
         )
         self.employee = self.login_ldap()
+        assert self.employee.claims.get("partition") == "global"
+        assert self.SCOPE in self.employee.claims.get("authguard_scope", [])
         self.rows([1])
         assert (
             self.request(

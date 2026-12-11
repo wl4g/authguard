@@ -158,7 +158,7 @@ Use `runner.py`, `make e2e`, `e2e-k8s`, or `e2e-docker` for deployment verificat
 The canonical resource shape is:
 
 ```text
-urn:iam:customer-growth:<tenant_id>:<region>:workspace/<workspace_id>/project/<project_id>/job/<job_id>
+urn:iam:<partition>:<region>:customer-growth:<tenant_id>:workspace/<workspace_id>/project/<project_id>/job/<job_id>
 ```
 
 ## Run

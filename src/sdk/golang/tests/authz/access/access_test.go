@@ -10,7 +10,7 @@ import (
 	"authguard/sdk/golang/pkg/sdk/authz/model"
 )
 
-const jobWildcard = "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
+const jobWildcard = "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
 
 func TestCurrentContextCompilesSQLScope(t *testing.T) {
 	ctx := access.WithGrantSet(context.Background(), model.AccessGrantSet{

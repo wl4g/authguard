@@ -299,18 +299,18 @@ public final class AuthguardUtils {
   }
 
   public static UrnPattern parseUrnPattern(String raw) {
-    String[] parts = raw.split(":", 6);
-    if (parts.length != 6 || !"urn".equals(parts[0]) || !"iam".equals(parts[1]) || parts[5].contains(":")) {
+    String[] parts = raw.split(":", 7);
+    if (parts.length != 7 || !"urn".equals(parts[0]) || !"iam".equals(parts[1]) || parts[6].contains(":")) {
       throw new IllegalArgumentException("invalid authguard urn: " + raw);
     }
-    for (int i = 2; i < 5; i++) {
+    for (int i = 2; i < 6; i++) {
       String segment = parts[i];
       if (segment.isEmpty() || (segment.contains("*") && !"*".equals(segment))) {
         throw new IllegalArgumentException("invalid authguard urn segment: " + raw);
       }
     }
 
-    List<String> path = Arrays.asList(parts[5].split("/"));
+    List<String> path = Arrays.asList(parts[6].split("/"));
     if (path.isEmpty() || path.stream().anyMatch(String::isEmpty)) {
       throw new IllegalArgumentException("empty resource path segment: " + raw);
     }
@@ -323,7 +323,7 @@ public final class AuthguardUtils {
         throw new IllegalArgumentException("partial wildcard is not supported: " + segment);
       }
     }
-    return new UrnPattern(parts[2], parts[3], parts[4], path);
+    return new UrnPattern(parts[2], parts[3], parts[4], parts[5], path);
   }
 
   public static SqlScope currentScopeForTable(

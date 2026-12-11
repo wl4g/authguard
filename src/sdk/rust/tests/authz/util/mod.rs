@@ -6,8 +6,8 @@ use authguard_sdk_rust::sdk::authz::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
-const EXACT_JOB: &str = "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score";
-const JOB_WILDCARD: &str = "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*";
+const EXACT_JOB: &str = "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score";
+const JOB_WILDCARD: &str = "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*";
 
 #[test]
 fn compiles_exact_job_resource_to_sql_scope() {
@@ -46,9 +46,9 @@ fn combines_multiple_allow_scopes_before_explicit_deny() {
         &customer_growth_job_mapping(),
         [
             JOB_WILDCARD,
-            "urn:iam:customer-growth:example-corp:global:workspace/campaign-analytics/project/campaign-attribution/job/daily-channel-attribution",
+            "urn:iam:global:global:customer-growth:example-corp:workspace/campaign-analytics/project/campaign-attribution/job/daily-channel-attribution",
         ],
-        ["urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"],
+        ["urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"],
     )
     .unwrap();
 
@@ -81,7 +81,7 @@ fn returns_deny_all_when_allow_list_is_empty() {
     let scope = util::compile_scope(
         &customer_growth_job_mapping(),
         [] as [&str; 0],
-        ["urn:iam:customer-growth:example-corp:global:**"],
+        ["urn:iam:global:global:customer-growth:example-corp:**"],
     )
     .unwrap();
 
@@ -92,7 +92,7 @@ fn returns_deny_all_when_allow_list_is_empty() {
 fn compiles_object_key_globstar_to_boundary_safe_prefix() {
     let scope = util::compile_scope(
         &object_mapping(),
-        ["urn:iam:object-store:example-corp:us-west-2:bucket/audit-exports/object/2026/08/**"],
+        ["urn:iam:global:us-west-2:object-store:example-corp:bucket/audit-exports/object/2026/08/**"],
         [] as [&str; 0],
     )
     .unwrap();
@@ -108,7 +108,7 @@ fn compiles_object_key_globstar_to_boundary_safe_prefix() {
 fn rejects_single_segment_wildcard_inside_remainder_column() {
     let error = util::compile_scope(
         &object_mapping(),
-        ["urn:iam:object-store:example-corp:us-west-2:bucket/audit-exports/object/*/report.json"],
+        ["urn:iam:global:us-west-2:object-store:example-corp:bucket/audit-exports/object/*/report.json"],
         [] as [&str; 0],
     )
     .unwrap_err();
@@ -211,9 +211,10 @@ fn current_action_scope_rejects_action_mismatch() {
 fn parses_descriptive_resource_urn_components() {
     let pattern = util::parse_urn_pattern(EXACT_JOB).unwrap();
 
+    assert_eq!(pattern.partition, SegmentPattern::Exact("global".to_string()));
+    assert_eq!(pattern.region, SegmentPattern::Exact("global".to_string()));
     assert_eq!(pattern.service, SegmentPattern::Exact("customer-growth".to_string()));
     assert_eq!(pattern.tenant, SegmentPattern::Exact("example-corp".to_string()));
-    assert_eq!(pattern.region, SegmentPattern::Exact("global".to_string()));
     assert_eq!(
         pattern.path,
         [
@@ -239,14 +240,22 @@ fn rejects_non_iam_urn_namespace() {
 }
 
 #[test]
+fn rejects_legacy_service_first_urn_order() {
+    assert!(util::parse_urn_pattern(
+        "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/job/1"
+    )
+    .is_err());
+}
+
+#[test]
 fn rejects_urn_without_resource_path() {
-    assert!(util::parse_urn_pattern("urn:iam:customer-growth:example-corp:global:").is_err());
+    assert!(util::parse_urn_pattern("urn:iam:global:global:customer-growth:example-corp:").is_err());
 }
 
 #[test]
 fn rejects_empty_resource_path_segment() {
     assert!(util::parse_urn_pattern(
-        "urn:iam:customer-growth:example-corp:global:workspace//project/retention-analytics"
+        "urn:iam:global:global:customer-growth:example-corp:workspace//project/retention-analytics"
     )
     .is_err());
 }
@@ -254,7 +263,7 @@ fn rejects_empty_resource_path_segment() {
 #[test]
 fn rejects_partial_segment_wildcard() {
     assert!(util::parse_urn_pattern(
-        "urn:iam:customer-growth:example-corp:global:workspace/revenue-*/project/retention-analytics"
+        "urn:iam:global:global:customer-growth:example-corp:workspace/revenue-*/project/retention-analytics"
     )
     .is_err());
 }
@@ -262,7 +271,7 @@ fn rejects_partial_segment_wildcard() {
 #[test]
 fn rejects_non_terminal_globstar() {
     assert!(util::parse_urn_pattern(
-        "urn:iam:customer-growth:example-corp:global:workspace/**/job/daily-churn-risk-score"
+        "urn:iam:global:global:customer-growth:example-corp:workspace/**/job/daily-churn-risk-score"
     )
     .is_err());
 }
@@ -271,7 +280,7 @@ fn rejects_non_terminal_globstar() {
 fn ignores_allow_for_different_service() {
     let scope = util::compile_scope(
         &customer_growth_job_mapping(),
-        ["urn:iam:billing:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"],
+        ["urn:iam:global:global:billing:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"],
         [] as [&str; 0],
     )
     .unwrap();
@@ -284,7 +293,7 @@ fn ignores_deny_for_different_service() {
     let scope = util::compile_scope(
         &customer_growth_job_mapping(),
         [EXACT_JOB],
-        ["urn:iam:billing:example-corp:global:**"],
+        ["urn:iam:global:global:billing:example-corp:**"],
     )
     .unwrap();
 
@@ -303,18 +312,24 @@ fn ignores_deny_for_different_service() {
 
 #[test]
 fn compiles_all_segment_wildcards_to_allow_all() {
-    let scope =
-        util::compile_scope(&customer_growth_job_mapping(), ["urn:iam:*:*:*:**"], [] as [&str; 0])
-            .unwrap();
+    let scope = util::compile_scope(
+        &customer_growth_job_mapping(),
+        ["urn:iam:global:*:*:*:**"],
+        [] as [&str; 0],
+    )
+    .unwrap();
 
     assert_scope(&scope, "1=1", &[]);
 }
 
 #[test]
 fn global_deny_wildcard_collapses_scope_to_deny_all() {
-    let scope =
-        util::compile_scope(&customer_growth_job_mapping(), [EXACT_JOB], ["urn:iam:*:*:*:**"])
-            .unwrap();
+    let scope = util::compile_scope(
+        &customer_growth_job_mapping(),
+        [EXACT_JOB],
+        ["urn:iam:global:*:*:*:**"],
+    )
+    .unwrap();
 
     assert_scope(&scope, "0=1", &[]);
 }
@@ -323,7 +338,7 @@ fn global_deny_wildcard_collapses_scope_to_deny_all() {
 fn compiles_exact_object_key_into_single_equality() {
     let scope = util::compile_scope(
         &object_mapping(),
-        ["urn:iam:object-store:example-corp:us-west-2:bucket/audit-exports/object/2026/08/report.json"],
+        ["urn:iam:global:us-west-2:object-store:example-corp:bucket/audit-exports/object/2026/08/report.json"],
         [] as [&str; 0],
     )
     .unwrap();
@@ -351,7 +366,7 @@ fn test_context() -> AccessContext {
             action: "customer-growth.job.read".to_string(),
             resource_urn: EXACT_JOB.to_string(),
             allow_resource_urns: vec![JOB_WILDCARD.to_string()],
-            deny_resource_urns: vec!["urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit".to_string()],
+            deny_resource_urns: vec!["urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit".to_string()],
             entitlement: Vec::new(),
             policy_revision: 1,
         },
@@ -402,7 +417,7 @@ fn compiles_entitlement_records_into_parameterized_row_filters() {
     use std::collections::BTreeMap;
 
     let records = vec![EntitlementAccessRecord {
-        urn: "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
+        urn: "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
             .to_string(),
         scope: "job.get".to_string(),
         method: Some("GET".to_string()),
@@ -433,7 +448,8 @@ fn compiles_entitlement_records_into_parameterized_row_filters() {
     );
 
     let default = vec![EntitlementAccessRecord {
-        urn: "urn:iam:customer-growth:example-corp:global:workspace/ws/project/p/jobs".to_string(),
+        urn: "urn:iam:global:global:customer-growth:example-corp:workspace/ws/project/p/jobs"
+            .to_string(),
         scope: "job.list".to_string(),
         method: None,
         resource_filter: None,
@@ -446,7 +462,7 @@ fn compiles_entitlement_records_into_parameterized_row_filters() {
     );
 
     let unsafe_record = vec![EntitlementAccessRecord {
-        urn: "urn:iam:customer-growth:example-corp:global:job/1".to_string(),
+        urn: "urn:iam:global:global:customer-growth:example-corp:job/1".to_string(),
         scope: "job.unsafe".to_string(),
         method: None,
         resource_filter: Some(ResourceFilter {

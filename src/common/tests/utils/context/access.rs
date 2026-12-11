@@ -8,9 +8,9 @@ fn access_context_round_trips_as_base64url_json() {
         AccessContextInput {
             principal_id: "01a2347d-6781-7c3e-9656-fdc1c9b51ca8".to_string(),
             action: "job.read".to_string(),
-            resource_urn: "urn:iam:customer-growth:example-corp:global:job/1".to_string(),
+            resource_urn: "urn:iam:global:global:customer-growth:example-corp:job/1".to_string(),
             allow_resource_urns: vec![
-                "urn:iam:customer-growth:example-corp:global:job/*".to_string()
+                "urn:iam:global:global:customer-growth:example-corp:job/*".to_string()
             ],
             deny_resource_urns: Vec::new(),
             entitlement: Vec::new(),
@@ -30,7 +30,7 @@ fn expired_context_is_rejected() {
         AccessContextInput {
             principal_id: "01a2347d-6781-7c3e-9656-fdc1c9b51ca8".to_string(),
             action: "job.read".to_string(),
-            resource_urn: "urn:iam:customer-growth:example-corp:global:job/1".to_string(),
+            resource_urn: "urn:iam:global:global:customer-growth:example-corp:job/1".to_string(),
             allow_resource_urns: Vec::new(),
             deny_resource_urns: Vec::new(),
             entitlement: Vec::new(),

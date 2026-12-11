@@ -26,14 +26,15 @@ impl EntitlementRepository for AuthzPostgresRepository {
             let urn = UrnPattern::from_str(&record.urn)?;
             sqlx::query(
                 "INSERT INTO iam_entitlement_definition \
-                 (id, urn, service, tenant, region, scope, method, conditions, resource_filter) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                 (id, urn, partition, region, service, tenant, scope, method, conditions, resource_filter) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
             )
             .bind(parse_id(&crate::utils::new_id())?)
             .bind(&record.urn)
+            .bind(segment_value(&urn.partition))
+            .bind(segment_value(&urn.region))
             .bind(service)
             .bind(segment_value(&urn.tenant))
-            .bind(segment_value(&urn.region))
             .bind(&record.scope)
             .bind(&record.method)
             .bind(serde_json::to_value(&record.conditions)?)
@@ -50,7 +51,7 @@ impl EntitlementRepository for AuthzPostgresRepository {
         principal_id: &str,
     ) -> anyhow::Result<Vec<EntitlementAccess>> {
         Ok(sqlx::query_as::<_, StoredAccess>(
-            "SELECT d.scope, d.service, d.tenant, d.region \
+            "SELECT d.scope, d.partition, d.region, d.service, d.tenant \
              FROM iam_entitlement_grant g JOIN iam_entitlement_definition d ON d.scope=g.scope \
              WHERE g.principal_id=$1 AND g.revoked_at IS NULL ORDER BY d.scope",
         )
@@ -305,18 +306,20 @@ fn segment_value(segment: &SegmentPattern) -> String {
 #[derive(sqlx::FromRow)]
 struct StoredAccess {
     scope: String,
+    partition: String,
+    region: String,
     service: String,
     tenant: String,
-    region: String,
 }
 
 impl From<StoredAccess> for EntitlementAccess {
     fn from(value: StoredAccess) -> Self {
         Self {
             scope: value.scope,
+            partition: value.partition,
+            region: value.region,
             service: value.service,
             tenant: value.tenant,
-            region: value.region,
         }
     }
 }

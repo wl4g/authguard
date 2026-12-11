@@ -48,7 +48,7 @@ class AuthguardGatewayTokenVerifierTest {
     var fixture = fixture();
     String key = "test-access-context-hmac-key-32-bytes-minimum";
     long now = Instant.now().getEpochSecond();
-    var context = new AccessContext(4, "revenue-analyst", "job.read", "urn:iam:jobs:tenant:global:job/example", List.of("urn:iam:jobs:tenant:global:job/*"), List.of(), 1, now, now + 30);
+    var context = new AccessContext(4, "revenue-analyst", "job.read", "urn:iam:global:global:jobs:tenant:job/example", List.of("urn:iam:global:global:jobs:tenant:job/*"), List.of(), 1, now, now + 30);
     String encoded = AuthguardUtils.signAccessContext(context, key);
     var guard = new AuthguardAccessFilter(fixture.verifier(), new AuthguardAccess.HeaderAccessContextResolver(key));
     for (var sample : fixture.vectors().get("cases")) {

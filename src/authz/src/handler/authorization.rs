@@ -893,6 +893,7 @@ impl DefaultAuthorizationHandler {
         let context = authguard_common::model::EntitlementRequestContext {
             service: service.to_string(),
             audiences: identity.audiences.clone(),
+            partitions: identity.partitions.clone(),
             tenants: identity.tenants.clone(),
             regions: identity.regions.clone(),
             scopes: identity.scopes.clone(),
@@ -920,7 +921,7 @@ impl DefaultAuthorizationHandler {
         }
     }
 
-    /// Redis-first preprocessing for the service/tenant/region gates.
+    /// Redis-first preprocessing for the service/partition/tenant/region sets.
     async fn check_entitlement_access_set(
         &self,
         identity: &AuthenticatedPrincipalContext,
@@ -941,6 +942,7 @@ impl DefaultAuthorizationHandler {
                 let ttl = std::time::Duration::from_secs(600);
                 for (suffix, values) in [
                     ("service", identity.audiences.clone()),
+                    ("partition", identity.partitions.clone()),
                     ("tenant", identity.tenants.clone()),
                     ("region", identity.regions.clone()),
                 ] {

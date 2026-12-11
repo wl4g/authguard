@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from sdk.authz import AuthguardAuthzClient
 
 ACTION = "customer-growth.notification.send"
-RESOURCE = "urn:iam:notification:example-corp:global:channel/customer-growth"
+RESOURCE = "urn:iam:global:global:notification:example-corp:channel/customer-growth"
 
 
 class NotificationServer(ThreadingHTTPServer):

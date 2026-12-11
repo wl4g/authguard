@@ -245,6 +245,16 @@ impl OidcIssuer {
         if !principal.scopes.is_empty() {
             claims.insert("authguard_scope".into(), json!(principal.scopes));
         }
+        if !principal.partitions.is_empty() {
+            claims.insert(
+                "partition".into(),
+                if principal.partitions.len() == 1 {
+                    json!(principal.partitions[0])
+                } else {
+                    json!(principal.partitions)
+                },
+            );
+        }
         if !principal.tenants.is_empty() {
             claims.insert(
                 "tenant".into(),

@@ -107,7 +107,7 @@ impl From<SqlCompileError> for CurrentScopeError {
 /// # Errors
 ///
 /// Returns [`UrnError`] when the URN does not follow Authguard's supported
-/// `urn:iam:<service>:<tenant>:<region>:<path>` form.
+/// `urn:iam:<partition>:<region>:<service>:<tenant>:<path>` form.
 pub fn parse_urn_pattern(raw: &str) -> Result<UrnPattern, UrnError> {
     UrnPattern::from_str(raw)
 }
