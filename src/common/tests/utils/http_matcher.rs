@@ -9,7 +9,8 @@ fn resolves_path_and_identity_claims_into_resource_urn() {
             methods: vec!["GET".to_string()],
             hosts: vec!["*.example.com".to_string()],
             path: "/customer-growth/jobs/{job_id}".to_string(),
-            resource_urn: "urn:iam:customer-growth:{tenant_id}:global:job/{job_id}".to_string(),
+            resource_urn: "urn:iam:global:global:customer-growth:{tenant_id}:job/{job_id}"
+                .to_string(),
             parent_urns: Vec::new(),
         },
     )
@@ -21,6 +22,9 @@ fn resolves_path_and_identity_claims_into_resource_urn() {
             .expect("resolved");
 
     assert_eq!(resolved.route_id, "job-read");
-    assert_eq!(resolved.resource_urn.to_string(), "urn:iam:customer-growth:acme:global:job/job-1");
+    assert_eq!(
+        resolved.resource_urn.to_string(),
+        "urn:iam:global:global:customer-growth:acme:job/job-1"
+    );
     assert_eq!(resolved.action, "customer-growth.job.read");
 }

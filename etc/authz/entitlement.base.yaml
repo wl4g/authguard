@@ -3,7 +3,7 @@
 # files/entitlement/entitlement-<environment>.yaml overlay.
 service: customer-growth
 entitlement:
-  - urn: urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*
+  - urn: urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*
     scope: job.get
     method: GET
     conditions:
@@ -15,7 +15,7 @@ entitlement:
         workspace: workspace_id
         project: project_id
         job: job_id
-  - urn: urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*
+  - urn: urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*
     scope: job.delete
     method: DELETE
     conditions:
@@ -26,7 +26,7 @@ entitlement:
         workspace: workspace_id
         project: project_id
         job: job_id
-  - urn: urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*/runs
+  - urn: urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*/runs
     scope: job.listRuns
     method: GET
     conditions:
@@ -35,12 +35,12 @@ entitlement:
       table: runs
       field_map:
         job: job_id
-  - urn: urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*/execute
+  - urn: urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*/execute
     scope: job.execute
     method: POST
     conditions:
       environment: [dev, staging, pprd, prod]
-  - urn: urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/**
+  - urn: urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/**
     scope: job.admin
     conditions:
       environment: [dev, staging, pprd, prod]

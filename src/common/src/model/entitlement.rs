@@ -119,11 +119,13 @@ impl From<&EntitlementRecord> for EntitlementAccessRecord {
     }
 }
 
-/// Verified request context used by the gateway PEP four gates.
+/// Verified request context used by the gateway PEP five gates (partition,
+/// service, tenant, region and path/method/scope/conditions).
 #[derive(Debug)]
 pub struct EntitlementRequestContext<'a> {
     pub service: String,
     pub audiences: Vec<String>,
+    pub partitions: Vec<String>,
     pub tenants: Vec<String>,
     pub regions: Vec<String>,
     pub scopes: Vec<String>,
@@ -188,9 +190,14 @@ impl EntitlementDefinitions {
             );
             let pattern = UrnPattern::from_str(&record.urn)?;
             anyhow::ensure!(
-                pattern.service == super::SegmentPattern::Exact(self.service.clone())
-                    || pattern.service == super::SegmentPattern::Any,
+                pattern.service == super::SegmentPattern::Exact(self.service.clone()),
                 "entitlement URN service must match the registration service"
+            );
+            anyhow::ensure!(
+                [&pattern.partition, &pattern.region, &pattern.tenant]
+                    .into_iter()
+                    .all(|segment| matches!(segment, super::SegmentPattern::Exact(_))),
+                "entitlement URN partition, region and tenant must be exact values"
             );
             anyhow::ensure!(
                 valid_scope(&record.scope) && scopes.insert(&record.scope),
@@ -215,7 +222,7 @@ impl EntitlementDefinitions {
     ///
     /// # Errors
     /// Returns [`EntitlementMatchError::Denied`] when a covering record exists
-    /// but no record passes the four gates.
+    /// but no record passes the five gates.
     pub fn match_request(
         &self,
         context: &EntitlementRequestContext<'_>,
@@ -253,7 +260,10 @@ impl EntitlementDefinitions {
         pattern: &UrnPattern,
         context: &EntitlementRequestContext<'_>,
     ) -> bool {
-        // Gate 1: service audience.
+        // Gate 1: partition (legal/compliance isolation domain) and service audience.
+        if !segment_in(&pattern.partition, &context.partitions) {
+            return false;
+        }
         if context.audiences.is_empty()
             || !context.audiences.iter().any(|audience| audience == &self.service)
         {
@@ -290,7 +300,7 @@ impl EntitlementDefinitions {
     }
 
     /// Records granted to the principal that apply to the current request's
-    /// service, tenant and region. SDKs use these row filters.
+    /// partition, service, tenant and region. SDKs use these row filters.
     #[must_use]
     pub fn access_for(
         &self,
@@ -302,6 +312,7 @@ impl EntitlementDefinitions {
             .filter(|record| {
                 UrnPattern::from_str(&record.urn).is_ok_and(|pattern| {
                     pattern.service == super::SegmentPattern::Exact(self.service.clone())
+                        && segment_in(&pattern.partition, &context.partitions)
                         && segment_in(&pattern.tenant, &context.tenants)
                         && (pattern.region == super::SegmentPattern::Any
                             || pattern.region == super::SegmentPattern::Exact("global".to_string())
@@ -718,7 +729,8 @@ pub struct EntitlementApprover {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntitlementAccess {
     pub scope: String,
+    pub partition: String,
+    pub region: String,
     pub service: String,
     pub tenant: String,
-    pub region: String,
 }

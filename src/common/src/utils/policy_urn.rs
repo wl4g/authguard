@@ -7,7 +7,7 @@ use thiserror::Error;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum UrnError {
-    #[error("URN must use format urn:iam:<service>:<tenant>:<region>:<resource-path>")]
+    #[error("URN must use format urn:iam:<partition>:<region>:<service>:<tenant>:<resource-path>")]
     InvalidFormat,
     #[error("URN segment `{0}` must not be empty")]
     EmptySegment(&'static str),
@@ -21,9 +21,10 @@ pub enum UrnError {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ResourceUrn {
+    pub partition: String,
+    pub region: String,
     pub service: String,
     pub tenant: String,
-    pub region: String,
     pub path: Vec<String>,
 }
 
@@ -38,10 +39,11 @@ impl fmt::Display for ResourceUrn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "urn:iam:{}:{}:{}:{}",
+            "urn:iam:{}:{}:{}:{}:{}",
+            self.partition,
+            self.region,
             self.service,
             self.tenant,
-            self.region,
             self.path.join("/")
         )
     }
@@ -52,9 +54,10 @@ impl FromStr for ResourceUrn {
 
     fn from_str(input: &str) -> Result<Self, Self::Err> {
         let parts = split_urn(input)?;
+        validate_exact_segment("partition", parts.partition)?;
+        validate_exact_segment("region", parts.region)?;
         validate_exact_segment("service", parts.service)?;
         validate_exact_segment("tenant", parts.tenant)?;
-        validate_exact_segment("region", parts.region)?;
         let path = split_path(parts.path)?;
         for segment in &path {
             if segment == "*" || segment == "**" {
@@ -62,9 +65,10 @@ impl FromStr for ResourceUrn {
             }
         }
         Ok(Self {
+            partition: parts.partition.to_string(),
+            region: parts.region.to_string(),
             service: parts.service.to_string(),
             tenant: parts.tenant.to_string(),
-            region: parts.region.to_string(),
             path,
         })
     }
@@ -72,18 +76,20 @@ impl FromStr for ResourceUrn {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UrnPattern {
+    pub partition: SegmentPattern,
+    pub region: SegmentPattern,
     pub service: SegmentPattern,
     pub tenant: SegmentPattern,
-    pub region: SegmentPattern,
     pub path: Vec<PathPattern>,
 }
 
 impl UrnPattern {
     #[must_use]
     pub fn matches(&self, urn: &ResourceUrn) -> bool {
-        self.service.matches(&urn.service)
-            && self.tenant.matches(&urn.tenant)
+        self.partition.matches(&urn.partition)
             && self.region.matches(&urn.region)
+            && self.service.matches(&urn.service)
+            && self.tenant.matches(&urn.tenant)
             && path_matches(&self.path, &urn.path)
     }
 
@@ -92,7 +98,7 @@ impl UrnPattern {
         urns.into_iter().any(|urn| self.matches(urn))
     }
 
-    /// Matches concrete resource path segments without service/tenant/region.
+    /// Matches concrete resource path segments without partition/region/service/tenant.
     #[must_use]
     pub fn matches_path(&self, segments: &[String]) -> bool {
         path_matches(&self.path, segments)
@@ -141,9 +147,10 @@ impl UrnPattern {
             index += 1;
         }
         Some(Self {
+            partition: segment(&self.partition, &other.partition)?,
+            region: segment(&self.region, &other.region)?,
             service: segment(&self.service, &other.service)?,
             tenant: segment(&self.tenant, &other.tenant)?,
-            region: segment(&self.region, &other.region)?,
             path,
         })
     }
@@ -157,7 +164,11 @@ impl UrnPattern {
 impl fmt::Display for UrnPattern {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let path = self.path.iter().map(ToString::to_string).collect::<Vec<_>>().join("/");
-        write!(f, "urn:iam:{}:{}:{}:{}", self.service, self.tenant, self.region, path)
+        write!(
+            f,
+            "urn:iam:{}:{}:{}:{}:{}",
+            self.partition, self.region, self.service, self.tenant, path
+        )
     }
 }
 
@@ -167,9 +178,10 @@ impl FromStr for UrnPattern {
     fn from_str(input: &str) -> Result<Self, Self::Err> {
         let parts = split_urn(input)?;
         Ok(Self {
+            partition: SegmentPattern::parse(parts.partition)?,
+            region: SegmentPattern::parse(parts.region)?,
             service: SegmentPattern::parse(parts.service)?,
             tenant: SegmentPattern::parse(parts.tenant)?,
-            region: SegmentPattern::parse(parts.region)?,
             path: parse_path_pattern(parts.path)?,
         })
     }
@@ -230,24 +242,26 @@ impl fmt::Display for PathPattern {
 }
 
 struct UrnParts<'a> {
+    partition: &'a str,
+    region: &'a str,
     service: &'a str,
     tenant: &'a str,
-    region: &'a str,
     path: &'a str,
 }
 
 fn split_urn(input: &str) -> Result<UrnParts<'_>, UrnError> {
-    let mut parts = input.splitn(6, ':');
+    let mut parts = input.splitn(7, ':');
     let scheme = parts.next().ok_or(UrnError::InvalidFormat)?;
     let nid = parts.next().ok_or(UrnError::InvalidFormat)?;
+    let partition = parts.next().ok_or(UrnError::InvalidFormat)?;
+    let region = parts.next().ok_or(UrnError::InvalidFormat)?;
     let service = parts.next().ok_or(UrnError::InvalidFormat)?;
     let tenant = parts.next().ok_or(UrnError::InvalidFormat)?;
-    let region = parts.next().ok_or(UrnError::InvalidFormat)?;
     let path = parts.next().ok_or(UrnError::InvalidFormat)?;
     if scheme != "urn" || nid != "iam" || path.contains(':') {
         return Err(UrnError::InvalidFormat);
     }
-    Ok(UrnParts { service, tenant, region, path })
+    Ok(UrnParts { partition, region, service, tenant, path })
 }
 
 fn validate_exact_segment(name: &'static str, input: &str) -> Result<(), UrnError> {

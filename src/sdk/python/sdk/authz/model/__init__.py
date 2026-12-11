@@ -94,9 +94,10 @@ class AccessContext:
 
 @dataclass(frozen=True)
 class UrnPattern:
+    partition: str
+    region: str
     service: str
     tenant: str
-    region: str
     path: tuple[str, ...]
 
 

@@ -62,7 +62,7 @@ public final class AuthguardTypes {
   }
 
   public record UrnPattern(
-      String service, String tenant, String region, List<String> path) {
+      String partition, String region, String service, String tenant, List<String> path) {
     public UrnPattern {
       path = List.copyOf(path);
     }

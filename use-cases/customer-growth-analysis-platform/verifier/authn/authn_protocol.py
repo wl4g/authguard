@@ -377,7 +377,7 @@ class AuthnProtocolVerifier(BaseVerifier):
                     "principal_id": principal_id,
                     "role_id": role["id"],
                     "effect": "ALLOW",
-                    "resource_urn": "urn:iam:customer-growth:example-corp:*:**",
+                    "resource_urn": "urn:iam:global:*:customer-growth:example-corp:**",
                 }
             )
             status, body = self._api_http(

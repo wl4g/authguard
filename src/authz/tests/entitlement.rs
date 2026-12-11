@@ -13,9 +13,9 @@ use authguard_common::{
 use axum::http::{HeaderMap, HeaderValue};
 use chrono::{TimeZone as _, Utc};
 
-const EXACT: &str = "urn:iam:growth:corp:global:workspace/team/project/a/job/1";
-const STAR: &str = "urn:iam:growth:corp:global:workspace/team/project/a/job/*";
-const GLOB: &str = "urn:iam:growth:corp:global:workspace/team/project/a/job/**";
+const EXACT: &str = "urn:iam:global:global:growth:corp:workspace/team/project/a/job/1";
+const STAR: &str = "urn:iam:global:global:growth:corp:workspace/team/project/a/job/*";
+const GLOB: &str = "urn:iam:global:global:growth:corp:workspace/team/project/a/job/**";
 
 fn definitions_value() -> serde_json::Value {
     serde_json::json!({
@@ -129,6 +129,7 @@ fn headers(name: Option<&str>, value: Option<&str>) -> HeaderMap {
 #[allow(clippy::too_many_arguments)]
 fn req_context<'a>(
     audiences: &[String],
+    partitions: &[String],
     tenants: &[String],
     regions: &[String],
     scopes: &[String],
@@ -141,6 +142,7 @@ fn req_context<'a>(
     EntitlementRequestContext {
         service: "growth".into(),
         audiences: audiences.to_vec(),
+        partitions: partitions.to_vec(),
         tenants: tenants.to_vec(),
         regions: regions.to_vec(),
         scopes: scopes.to_vec(),
@@ -162,10 +164,13 @@ fn definitions_reject_duplicate_scopes_bad_urns_wildcards_and_unsafe_filters() {
     invalid.entitlement.push(invalid.entitlement[0].clone());
     assert!(invalid.validate().is_err(), "duplicate scope");
     for urn in [
-        "urn:iam:prod:growth:global:corp:workspace/team",
-        "urn:iam:growth:corp:global:workspace/team/job/*x",
-        "urn:iam:growth:corp:global:workspace/team/**/logs",
-        "urn:iam:growth:corp:global:workspace/team/**/**",
+        "urn:iam:global:global:prod:growth:corp:workspace/team",
+        "urn:iam:customer-growth:example-corp:global:workspace/team/job/1",
+        "urn:iam:*:global:growth:corp:workspace/team/job/1",
+        "urn:iam:global:global:growth:*:workspace/team/job/1",
+        "urn:iam:global:global:growth:corp:workspace/team/job/*x",
+        "urn:iam:global:global:growth:corp:workspace/team/**/logs",
+        "urn:iam:global:global:growth:corp:workspace/team/**/**",
     ] {
         let mut invalid = definitions();
         invalid.entitlement[0].urn = urn.into();
@@ -208,6 +213,10 @@ fn l0_schema_accepts_the_record_contract() {
     let mut invalid = definitions_value();
     invalid["entitlement"][0]["conditions"]["unknown"] = serde_json::json!(true);
     assert!(!validator.is_valid(&invalid));
+    let mut legacy = definitions_value();
+    legacy["entitlement"][0]["urn"] =
+        serde_json::json!("urn:iam:customer-growth:example-corp:global:workspace/team/job/1");
+    assert!(!validator.is_valid(&legacy), "the legacy service-first URN order is rejected");
 }
 
 #[test]
@@ -215,6 +224,7 @@ fn l0_schema_accepts_the_record_contract() {
 fn four_gates_apply_priority_and_conditions() {
     let definitions = definitions();
     let audiences = vec!["growth".to_string()];
+    let partitions = vec!["global".to_string()];
     let tenants = vec!["corp".to_string()];
     let regions = vec!["global".to_string()];
     let scopes = vec!["job.get".into(), "job.star".into(), "job.admin".into()];
@@ -225,12 +235,22 @@ fn four_gates_apply_priority_and_conditions() {
         ("/api/v1/workspace/team/project/a/other/tree", "glob record"),
     ] {
         let context = req_context(
-            &audiences, &tenants, &regions, &scopes, "GET", path, None, &trusted, "prod",
+            &audiences,
+            &partitions,
+            &tenants,
+            &regions,
+            &scopes,
+            "GET",
+            path,
+            None,
+            &trusted,
+            "prod",
         );
         assert!(definitions.match_request(&context).is_ok(), "{label}");
     }
     let debug = req_context(
         &audiences,
+        &partitions,
         &tenants,
         &regions,
         &scopes,
@@ -243,6 +263,7 @@ fn four_gates_apply_priority_and_conditions() {
     assert!(definitions.match_request(&debug).is_ok());
     let no_audience = req_context(
         &[],
+        &partitions,
         &tenants,
         &regions,
         &scopes,
@@ -255,6 +276,7 @@ fn four_gates_apply_priority_and_conditions() {
     assert_eq!(definitions.match_request(&no_audience), Err(EntitlementMatchError::Denied));
     let other_tenant = req_context(
         &audiences,
+        &partitions,
         &["other".to_string()],
         &regions,
         &scopes,
@@ -265,6 +287,19 @@ fn four_gates_apply_priority_and_conditions() {
         "prod",
     );
     assert_eq!(definitions.match_request(&other_tenant), Err(EntitlementMatchError::Denied));
+    let other_partition = req_context(
+        &audiences,
+        &["cn".to_string()],
+        &tenants,
+        &regions,
+        &scopes,
+        "GET",
+        "/api/v1/workspace/team/project/a/job/1",
+        None,
+        &trusted,
+        "prod",
+    );
+    assert_eq!(definitions.match_request(&other_partition), Err(EntitlementMatchError::Denied));
     let exact_scope = vec!["job.get".to_string()];
     let deny = [
         (
@@ -310,6 +345,7 @@ fn four_gates_apply_priority_and_conditions() {
         let path = format!("/api/v1/workspace/team/project/a{suffix}");
         let context = req_context(
             &audiences,
+            &partitions,
             &tenants,
             &regions,
             &case_scopes,
@@ -325,6 +361,63 @@ fn four_gates_apply_priority_and_conditions() {
             "{label}"
         );
     }
+}
+
+#[test]
+fn partition_gate_isolates_records_and_access_rows() {
+    let definitions = EntitlementDefinitions {
+        service: "growth".into(),
+        entitlement: vec![authguard_common::model::EntitlementRecord {
+            urn: "urn:iam:cn:global:growth:corp:workspace/team/project/a/job/1".into(),
+            scope: "job.cn".into(),
+            method: Some("GET".into()),
+            conditions: authguard_common::model::EntitlementConditions::default(),
+            resource_filter: None,
+        }],
+    };
+    definitions.validate().unwrap();
+    let trusted = headers(None, None);
+    let global = req_context(
+        &["growth".into()],
+        &["global".into()],
+        &["corp".into()],
+        &["global".into()],
+        &["job.cn".into()],
+        "GET",
+        "/api/v1/workspace/team/project/a/job/1",
+        None,
+        &trusted,
+        "prod",
+    );
+    assert_eq!(definitions.match_request(&global), Err(EntitlementMatchError::Denied));
+    assert_eq!(definitions.access_for(&global).len(), 0);
+    let cn = req_context(
+        &["growth".into()],
+        &["cn".into()],
+        &["corp".into()],
+        &["global".into()],
+        &["job.cn".into()],
+        "GET",
+        "/api/v1/workspace/team/project/a/job/1",
+        None,
+        &trusted,
+        "prod",
+    );
+    assert!(definitions.match_request(&cn).is_ok());
+    assert_eq!(definitions.access_for(&cn).len(), 1);
+    let no_partition = req_context(
+        &["growth".into()],
+        &[],
+        &["corp".into()],
+        &["global".into()],
+        &["job.cn".into()],
+        "GET",
+        "/api/v1/workspace/team/project/a/job/1",
+        None,
+        &trusted,
+        "prod",
+    );
+    assert_eq!(definitions.match_request(&no_partition), Err(EntitlementMatchError::Denied));
 }
 
 #[test]
@@ -354,6 +447,7 @@ fn condition_matchers_cover_all_operators_and_timezones() {
     let query = "eq=1&contains=midway&prefix=prelude&suffix=thesuf&regex=r42&present=yes";
     let context = req_context(
         &["growth".into()],
+        &["global".into()],
         &["corp".into()],
         &["global".into()],
         &["job.get".into()],
@@ -368,6 +462,7 @@ fn condition_matchers_cover_all_operators_and_timezones() {
     wrong.insert("x-trace", HeaderValue::from_static("other"));
     let context = req_context(
         &["growth".into()],
+        &["global".into()],
         &["corp".into()],
         &["global".into()],
         &["job.get".into()],
@@ -394,6 +489,7 @@ fn access_for_returns_only_granted_records_for_the_request_scope() {
     let empty_headers = HeaderMap::new();
     let context = req_context(
         &["growth".into()],
+        &["global".into()],
         &["corp".into()],
         &["global".into()],
         &["job.star".into(), "job.admin".into()],
@@ -435,6 +531,7 @@ async fn requests_and_grants_are_keyed_by_scope_and_minted_into_token_access() {
     let access = service.access_for_principal(&user).await.unwrap();
     assert_eq!(access.len(), 1);
     assert_eq!(access[0].scope, "job.star");
+    assert_eq!(access[0].partition, "global");
     assert_eq!(access[0].service, "growth");
     assert_eq!(access[0].tenant, "corp");
     assert_eq!(access[0].region, "global");
@@ -466,11 +563,12 @@ async fn runtime_approvers_are_managed_and_bootstrap_entries_are_immutable() {
 #[test]
 fn resource_urn_parses_the_order_without_an_environment_segment() {
     let urn = ResourceUrn::from_str(
-        "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/1",
+        "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/1",
     )
     .unwrap();
+    assert_eq!(urn.partition, "global");
+    assert_eq!(urn.region, "global");
     assert_eq!(urn.service, "customer-growth");
     assert_eq!(urn.tenant, "example-corp");
-    assert_eq!(urn.region, "global");
-    assert_eq!(urn.to_string(), "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/1");
+    assert_eq!(urn.to_string(), "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/1");
 }

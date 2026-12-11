@@ -528,7 +528,7 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
                     "methods": [method],
                     "hosts": list(E2EOtherDefinitions.WORKLOAD_HOSTS.values()),
                     "path": path,
-                    "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics",
+                    "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics",
                     "parent_urns": [],
                 }
             )
@@ -569,7 +569,7 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
         }
         if user_principal_ids is None:
             return policy
-        workspace = "urn:iam:customer-growth:example-corp:global:workspace/customer-insights"
+        workspace = "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights"
         retention = f"{workspace}/project/retention-analytics"
         forecast = f"{workspace}/project/lifetime-value-forecasting/job/daily-customer-lifetime-value-forecast"
         policy["role_bindings"] = [

@@ -1,6 +1,7 @@
 CREATE TABLE IF NOT EXISTS iam_entitlement_definition (
   id UUID PRIMARY KEY CHECK ((get_byte(uuid_send(id), 6) >> 4) = 7),
   urn TEXT NOT NULL CHECK (urn LIKE 'urn:iam:%'),
+  partition TEXT NOT NULL CHECK (TRIM(partition) <> ''),
   service TEXT NOT NULL CHECK (TRIM(service) <> ''),
   tenant TEXT NOT NULL CHECK (TRIM(tenant) <> ''),
   region TEXT NOT NULL CHECK (TRIM(region) <> ''),

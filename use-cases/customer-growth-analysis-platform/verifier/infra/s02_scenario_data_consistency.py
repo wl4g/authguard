@@ -465,14 +465,20 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
             if principal not in authorization_verifier
         ]:
             errors.append(f"phase 17 row-access oracle is incomplete: {missing}")
-        urn_prefix = "urn:iam:customer-growth:"
         for scenario in scenarios:
             referenced_ids = set(scenario.get("expected_job_ids", []))
             if not referenced_ids.issubset(database_ids):
                 errors.append(f"{scenario.get('id')}: expected unknown database ids")
-            if not scenario.get("resource_urn", "").startswith(urn_prefix):
+            parts = scenario.get("resource_urn", "").split(":")
+            if (
+                len(parts) < 7
+                or parts[:2] != ["urn", "iam"]
+                or parts[2] != "global"
+                or parts[4] != "customer-growth"
+            ):
                 errors.append(
-                    f"{scenario.get('id')}: route resource must use customer-growth"
+                    f"{scenario.get('id')}: route resource must use the global "
+                    "partition and customer-growth service"
                 )
             urns = [
                 *scenario.get("allow_resource_urns", []),

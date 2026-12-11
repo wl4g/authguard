@@ -1,4 +1,4 @@
-//! L0-validated entitlement records, four-gate evaluation and data grants.
+//! L0-validated entitlement records, five-gate evaluation and data grants.
 use std::{collections::BTreeMap, sync::Arc};
 
 use authguard_common::{
@@ -77,7 +77,7 @@ impl Entitlement {
         })))
     }
 
-    /// Evaluates the gateway four gates for one verified request.
+    /// Evaluates the gateway five gates for one verified request.
     ///
     /// # Errors
     /// Denies the request when a covering record exists but no gate matches.
@@ -387,7 +387,7 @@ impl Entitlement {
         self.repository.access_for_principal(principal_id).await.map_err(Self::storage)
     }
 
-    /// Rebuilds the principal's service/tenant/region access sets.
+    /// Rebuilds the principal's service/partition/tenant/region access sets.
     pub async fn refresh_access_sets(&self, principal_id: &str) {
         let Ok(access) = self.repository.access_for_principal(principal_id).await else {
             return;
@@ -399,10 +399,16 @@ impl Entitlement {
             values
         };
         let services = unique(access.iter().map(|item| item.service.as_str()).collect());
+        let partitions = unique(access.iter().map(|item| item.partition.as_str()).collect());
         let tenants = unique(access.iter().map(|item| item.tenant.as_str()).collect());
         let regions = unique(access.iter().map(|item| item.region.as_str()).collect());
         let prefix = format!("entitlement:access:{principal_id}");
-        for (suffix, values) in [("service", services), ("tenant", tenants), ("region", regions)] {
+        for (suffix, values) in [
+            ("service", services),
+            ("partition", partitions),
+            ("tenant", tenants),
+            ("region", regions),
+        ] {
             if let Err(error) = self
                 .cache
                 .replace_set(

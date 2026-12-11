@@ -287,13 +287,13 @@ def validate_access_context(access_context: AccessContext, now: int | None = Non
 
 
 def parse_urn_pattern(raw: str) -> UrnPattern:
-    parts = raw.split(":", 5)
-    if len(parts) != 6 or parts[0] != "urn" or parts[1] != "iam" or ":" in parts[5]:
+    parts = raw.split(":", 6)
+    if len(parts) != 7 or parts[0] != "urn" or parts[1] != "iam" or ":" in parts[6]:
         raise ValueError(f"invalid authguard urn: {raw}")
-    for segment in parts[2:5]:
+    for segment in parts[2:6]:
         if not segment or ("*" in segment and segment != "*"):
             raise ValueError(f"invalid authguard urn segment: {raw}")
-    path = tuple(parts[5].split("/"))
+    path = tuple(parts[6].split("/"))
     if not path or any(not segment for segment in path):
         raise ValueError(f"empty resource path segment: {raw}")
     for index, segment in enumerate(path):
@@ -301,7 +301,7 @@ def parse_urn_pattern(raw: str) -> UrnPattern:
             raise ValueError("** is only allowed as final path segment")
         if "*" in segment and segment not in {"*", "**"}:
             raise ValueError(f"partial wildcard is not supported: {segment}")
-    return UrnPattern(parts[2], parts[3], parts[4], path)
+    return UrnPattern(parts[2], parts[3], parts[4], parts[5], path)
 
 
 def compile_scope(mapping: ResourceSqlMapping, allow: Sequence[str], deny: Sequence[str]) -> SqlScope:

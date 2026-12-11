@@ -192,6 +192,7 @@ impl OidcStandaloneHandler {
             acr: None,
             amr: vec!["private_key_jwt".to_string()],
             audiences: Vec::new(),
+            partitions: Vec::new(),
             tenants: Vec::new(),
             regions: Vec::new(),
             scopes: Vec::new(),

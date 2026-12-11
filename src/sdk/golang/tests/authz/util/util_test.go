@@ -11,8 +11,8 @@ import (
 	"authguard/sdk/golang/pkg/sdk/authz/util"
 )
 
-const exactJob = "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
-const jobWildcard = "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
+const exactJob = "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
+const jobWildcard = "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
 
 func TestCompilesExactJobResourceToSQLScope(t *testing.T) {
 	scope, err := util.CompileScope(customerGrowthJobMapping(), []string{exactJob}, nil)
@@ -41,9 +41,9 @@ func TestCombinesMultipleAllowScopesBeforeExplicitDeny(t *testing.T) {
 		customerGrowthJobMapping(),
 		[]string{
 			jobWildcard,
-			"urn:iam:customer-growth:example-corp:global:workspace/campaign-analytics/project/campaign-attribution/job/daily-channel-attribution",
+			"urn:iam:global:global:customer-growth:example-corp:workspace/campaign-analytics/project/campaign-attribution/job/daily-channel-attribution",
 		},
-		[]string{"urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"},
+		[]string{"urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"},
 	)
 	assertNoError(t, err)
 	assertScope(
@@ -64,7 +64,7 @@ func TestReturnsDenyAllWhenAllowListIsEmpty(t *testing.T) {
 	scope, err := util.CompileScope(
 		customerGrowthJobMapping(),
 		nil,
-		[]string{"urn:iam:customer-growth:example-corp:global:**"},
+		[]string{"urn:iam:global:global:customer-growth:example-corp:**"},
 	)
 	assertNoError(t, err)
 	assertScope(t, scope, "0=1", nil)
@@ -73,7 +73,7 @@ func TestReturnsDenyAllWhenAllowListIsEmpty(t *testing.T) {
 func TestCompilesObjectKeyGlobstarToBoundarySafePrefix(t *testing.T) {
 	scope, err := util.CompileScope(
 		objectMapping(),
-		[]string{"urn:iam:object-store:example-corp:us-west-2:bucket/audit-exports/object/2026/08/**"},
+		[]string{"urn:iam:global:us-west-2:object-store:example-corp:bucket/audit-exports/object/2026/08/**"},
 		nil,
 	)
 	assertNoError(t, err)
@@ -88,7 +88,7 @@ func TestCompilesObjectKeyGlobstarToBoundarySafePrefix(t *testing.T) {
 func TestRejectsSingleSegmentWildcardInsideRemainderColumn(t *testing.T) {
 	_, err := util.CompileScope(
 		objectMapping(),
-		[]string{"urn:iam:object-store:example-corp:us-west-2:bucket/audit-exports/object/*/report.json"},
+		[]string{"urn:iam:global:us-west-2:object-store:example-corp:bucket/audit-exports/object/*/report.json"},
 		nil,
 	)
 	if err == nil {
@@ -148,8 +148,8 @@ func TestParsesDescriptiveResourceURNComponents(t *testing.T) {
 	pattern, err := util.ParseURNPattern(exactJob)
 	assertNoError(t, err)
 
-	if pattern.Service != "customer-growth" ||
-		pattern.Tenant != "example-corp" || pattern.Region != "global" {
+	if pattern.Partition != "global" || pattern.Region != "global" ||
+		pattern.Service != "customer-growth" || pattern.Tenant != "example-corp" {
 		t.Fatalf("unexpected URN components: %#v", pattern)
 	}
 	expectedPath := []string{
@@ -160,30 +160,34 @@ func TestParsesDescriptiveResourceURNComponents(t *testing.T) {
 	}
 }
 
+func TestRejectsLegacyServiceFirstURNOrder(t *testing.T) {
+	assertParseFails(t, "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/job/1")
+}
+
 func TestRejectsNonIamUrnNamespace(t *testing.T) {
 	assertParseFails(t, "urn:other:prod:customer-growth:global:example-corp:workspace/customer-insights")
 }
 
 func TestRejectsURNWithoutResourcePath(t *testing.T) {
-	assertParseFails(t, "urn:iam:customer-growth:example-corp:global:")
+	assertParseFails(t, "urn:iam:global:global:customer-growth:example-corp:")
 }
 
 func TestRejectsEmptyResourcePathSegment(t *testing.T) {
-	assertParseFails(t, "urn:iam:customer-growth:example-corp:global:workspace//project/retention-analytics")
+	assertParseFails(t, "urn:iam:global:global:customer-growth:example-corp:workspace//project/retention-analytics")
 }
 
 func TestRejectsPartialSegmentWildcard(t *testing.T) {
-	assertParseFails(t, "urn:iam:customer-growth:example-corp:global:workspace/revenue-*/project/retention-analytics")
+	assertParseFails(t, "urn:iam:global:global:customer-growth:example-corp:workspace/revenue-*/project/retention-analytics")
 }
 
 func TestRejectsNonTerminalGlobstar(t *testing.T) {
-	assertParseFails(t, "urn:iam:customer-growth:example-corp:global:workspace/**/job/daily-churn-risk-score")
+	assertParseFails(t, "urn:iam:global:global:customer-growth:example-corp:workspace/**/job/daily-churn-risk-score")
 }
 
 func TestIgnoresAllowForDifferentService(t *testing.T) {
 	scope, err := util.CompileScope(
 		customerGrowthJobMapping(),
-		[]string{"urn:iam:billing:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"},
+		[]string{"urn:iam:global:global:billing:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"},
 		nil,
 	)
 	assertNoError(t, err)
@@ -194,7 +198,7 @@ func TestIgnoresDenyForDifferentService(t *testing.T) {
 	scope, err := util.CompileScope(
 		customerGrowthJobMapping(),
 		[]string{exactJob},
-		[]string{"urn:iam:billing:example-corp:global:**"},
+		[]string{"urn:iam:global:global:billing:example-corp:**"},
 	)
 	assertNoError(t, err)
 	assertScope(
@@ -206,7 +210,7 @@ func TestIgnoresDenyForDifferentService(t *testing.T) {
 }
 
 func TestCompilesAllSegmentWildcardsToAllowAll(t *testing.T) {
-	scope, err := util.CompileScope(customerGrowthJobMapping(), []string{"urn:iam:*:*:*:**"}, nil)
+	scope, err := util.CompileScope(customerGrowthJobMapping(), []string{"urn:iam:global:*:*:*:**"}, nil)
 	assertNoError(t, err)
 	assertScope(t, scope, "1=1", nil)
 }
@@ -215,7 +219,7 @@ func TestGlobalDenyWildcardCollapsesScopeToDenyAll(t *testing.T) {
 	scope, err := util.CompileScope(
 		customerGrowthJobMapping(),
 		[]string{exactJob},
-		[]string{"urn:iam:*:*:*:**"},
+		[]string{"urn:iam:global:*:*:*:**"},
 	)
 	assertNoError(t, err)
 	assertScope(t, scope, "0=1", nil)
@@ -224,7 +228,7 @@ func TestGlobalDenyWildcardCollapsesScopeToDenyAll(t *testing.T) {
 func TestCompilesExactObjectKeyIntoSingleEquality(t *testing.T) {
 	scope, err := util.CompileScope(
 		objectMapping(),
-		[]string{"urn:iam:object-store:example-corp:us-west-2:bucket/audit-exports/object/2026/08/report.json"},
+		[]string{"urn:iam:global:us-west-2:object-store:example-corp:bucket/audit-exports/object/2026/08/report.json"},
 		nil,
 	)
 	assertNoError(t, err)
@@ -243,7 +247,7 @@ func sampleAccessContext() model.AccessContext {
 		exactJob,
 		[]string{jobWildcard},
 		[]string{
-			"urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit",
+			"urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit",
 		},
 		1,
 		30*time.Second,
@@ -318,7 +322,7 @@ func decodeEncodedPayload(t *testing.T, encoded string) map[string]any {
 
 func TestCompilesEntitlementRecordsIntoParameterizedRowFilters(t *testing.T) {
 	records := []model.EntitlementAccessRecord{{
-		URN:   "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*",
+		URN:   "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*",
 		Scope: "job.get",
 		ResourceFilter: &model.ResourceFilter{
 			Table: "jobs",
@@ -345,7 +349,7 @@ func TestCompilesEntitlementRecordsIntoParameterizedRowFilters(t *testing.T) {
 	}
 
 	unsafe := []model.EntitlementAccessRecord{{
-		URN:   "urn:iam:customer-growth:example-corp:global:job/1",
+		URN:   "urn:iam:global:global:customer-growth:example-corp:job/1",
 		Scope: "job.unsafe",
 		ResourceFilter: &model.ResourceFilter{
 			Table:    "jobs",

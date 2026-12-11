@@ -36,6 +36,7 @@ fn projects_only_protocol_neutral_authorization_context() {
         acr: None,
         amr: Vec::new(),
         audiences: Vec::new(),
+        partitions: Vec::new(),
         tenants: Vec::new(),
         regions: Vec::new(),
         scopes: Vec::new(),

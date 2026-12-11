@@ -100,10 +100,11 @@ type ResourceSQLMapping struct {
 }
 
 type URNPattern struct {
-	Service string
-	Tenant  string
-	Region  string
-	Path    []string
+	Partition string
+	Region    string
+	Service   string
+	Tenant    string
+	Path      []string
 }
 
 type SegmentKind int

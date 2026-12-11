@@ -31,6 +31,9 @@ pub struct AuthenticatedPrincipalContext {
     /// Service audiences granted by active entitlement records.
     #[serde(default)]
     pub audiences: Vec<String>,
+    /// Partition claims carried by the canonical token.
+    #[serde(default)]
+    pub partitions: Vec<String>,
     /// Tenant claims carried by the canonical token.
     #[serde(default)]
     pub tenants: Vec<String>,
@@ -160,6 +163,7 @@ impl AuthenticatedPrincipalContext {
         let acr = object.get("acr").and_then(Value::as_str).map(str::to_string);
         let amr = read_string_array(object.get("amr"))?;
         let audiences = read_audience(object.get("aud"))?;
+        let partitions = read_scalar_or_array(object.get("partition"))?;
         let tenants = read_scalar_or_array(object.get("tenant"))?;
         let regions = read_scalar_or_array(object.get("region"))?;
         let scopes = read_scope(object.get("authguard_scope"))?;
@@ -174,6 +178,7 @@ impl AuthenticatedPrincipalContext {
             acr,
             amr,
             audiences,
+            partitions,
             tenants,
             regions,
             scopes,
@@ -330,6 +335,7 @@ fn is_boundary_claim(name: &str) -> bool {
             | "amr"
             | "authguardOrigin"
             | "client_id"
+            | "partition"
             | "tenant"
             | "region"
             | "authguard_scope"

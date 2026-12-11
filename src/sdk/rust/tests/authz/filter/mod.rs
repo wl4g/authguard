@@ -281,9 +281,9 @@ fn test_context() -> AccessContext {
         authguard_sdk_rust::sdk::authz::model::AccessContextInput {
             principal_id: "revenue-analyst".to_string(),
             action: "customer-growth.job.read".to_string(),
-            resource_urn: "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score".to_string(),
-            allow_resource_urns: vec!["urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*".to_string()],
-            deny_resource_urns: vec!["urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit".to_string()],
+            resource_urn: "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score".to_string(),
+            allow_resource_urns: vec!["urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*".to_string()],
+            deny_resource_urns: vec!["urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit".to_string()],
             entitlement: Vec::new(),
             policy_revision: 1,
         },

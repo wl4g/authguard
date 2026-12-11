@@ -244,6 +244,9 @@ impl PrincipalProvider {
         context.audiences = access.iter().map(|item| item.service.clone()).collect();
         context.audiences.sort();
         context.audiences.dedup();
+        context.partitions = access.iter().map(|item| item.partition.clone()).collect();
+        context.partitions.sort();
+        context.partitions.dedup();
         context.tenants = access.iter().map(|item| item.tenant.clone()).collect();
         context.tenants.sort();
         context.tenants.dedup();
@@ -273,6 +276,7 @@ impl PrincipalProvider {
             acr: authentication.acr.clone(),
             amr: authentication.amr.clone(),
             audiences: Vec::new(),
+            partitions: Vec::new(),
             tenants: Vec::new(),
             regions: Vec::new(),
             scopes: Vec::new(),

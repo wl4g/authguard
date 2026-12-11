@@ -13,8 +13,8 @@ use serde_json::json;
 const USER_ID: &str = "01a2347d-677a-7e62-9ccb-b2438593c4c2";
 const GROUP_ID: &str = "01a2347d-677c-738e-bf80-33d23594486a";
 const WORKLOAD_ID: &str = "01a2347d-677b-7b11-bc36-735c66861ccf";
-const ALLOWED_JOB: &str = "urn:iam:customer-growth:example-corp:global:workspace/growth/project/acquisition/job/daily-acquisition-score";
-const DENIED_JOB: &str = "urn:iam:customer-growth:example-corp:global:workspace/growth/project/acquisition/job/executive-audience-export";
+const ALLOWED_JOB: &str = "urn:iam:global:global:customer-growth:example-corp:workspace/growth/project/acquisition/job/daily-acquisition-score";
+const DENIED_JOB: &str = "urn:iam:global:global:customer-growth:example-corp:workspace/growth/project/acquisition/job/executive-audience-export";
 
 /// Exercises the externally observable contract shared by the `SQLite` and
 /// `PostgreSQL` implementations. The policy input covers every normalized
@@ -187,7 +187,7 @@ fn policy() -> IamPolicyInfo {
                     methods: vec!["GET".to_string()],
                     hosts: vec!["growth.example.com".to_string()],
                     path: "/customer-growth/jobs/{job_id}".to_string(),
-                    resource_urn: "urn:iam:customer-growth:{tenant_id}:global:workspace/growth/project/acquisition/job/{job_id}".to_string(),
+                    resource_urn: "urn:iam:global:global:customer-growth:{tenant_id}:workspace/growth/project/acquisition/job/{job_id}".to_string(),
                     parent_urns: Vec::new(),
                 }],
             },
@@ -225,7 +225,7 @@ fn policy() -> IamPolicyInfo {
                 principal_id: GROUP_ID.to_string(),
                 role_id: "01a2347d-676e-7516-a62d-40e712239e86".to_string(),
                 effect: Effect::Allow,
-                resource_urn: "urn:iam:customer-growth:example-corp:global:workspace/growth/project/acquisition/job/*".to_string(),
+                resource_urn: "urn:iam:global:global:customer-growth:example-corp:workspace/growth/project/acquisition/job/*".to_string(),
                 conditions: AuthorizationConditionSpec::default(),
             },
             IamRoleBindingInfo {

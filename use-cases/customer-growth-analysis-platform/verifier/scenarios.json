@@ -152,9 +152,9 @@
         "operation": "list",
         "principal_id": "retention-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
         ],
         "deny_resource_urns": [],
         "criteria": {},
@@ -169,9 +169,9 @@
         "operation": "list",
         "principal_id": "retention-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
         ],
         "deny_resource_urns": [],
         "criteria": {},
@@ -188,9 +188,9 @@
         "operation": "list",
         "principal_id": "revenue-lead",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/*/job/*"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/*/job/*"
         ],
         "deny_resource_urns": [],
         "criteria": {
@@ -209,9 +209,9 @@
         "operation": "list",
         "principal_id": "workspace-owner",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/**"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/**"
         ],
         "deny_resource_urns": [],
         "criteria": {},
@@ -229,9 +229,9 @@
         "operation": "list",
         "principal_id": "tenant-auditor",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:**"
+          "urn:iam:global:global:customer-growth:example-corp:**"
         ],
         "deny_resource_urns": [],
         "criteria": {
@@ -251,9 +251,9 @@
         "operation": "list",
         "principal_id": "platform-auditor",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:*:*:**"
+          "urn:iam:global:*:customer-growth:*:**"
         ],
         "deny_resource_urns": [],
         "criteria": {},
@@ -273,10 +273,10 @@
         "operation": "list",
         "principal_id": "portfolio-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/lifetime-value-forecasting/job/daily-customer-lifetime-value-forecast"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/lifetime-value-forecasting/job/daily-customer-lifetime-value-forecast"
         ],
         "deny_resource_urns": [],
         "criteria": {},
@@ -292,12 +292,12 @@
         "operation": "list",
         "principal_id": "retention-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
         ],
         "deny_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"
         ],
         "criteria": {},
         "gateway_allowed": true,
@@ -312,12 +312,12 @@
         "operation": "list",
         "principal_id": "tenant-auditor",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:**"
+          "urn:iam:global:global:customer-growth:example-corp:**"
         ],
         "deny_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/**"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/**"
         ],
         "criteria": {},
         "gateway_allowed": true,
@@ -332,12 +332,12 @@
         "operation": "list",
         "principal_id": "suspended-auditor",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:*:*:**"
+          "urn:iam:global:*:customer-growth:*:**"
         ],
         "deny_resource_urns": [
-          "urn:iam:*:*:*:**"
+          "urn:iam:global:*:*:*:**"
         ],
         "criteria": {},
         "gateway_allowed": true,
@@ -349,9 +349,9 @@
         "operation": "list",
         "principal_id": "storage-auditor",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:objectstore:example-corp:global:**"
+          "urn:iam:global:global:objectstore:example-corp:**"
         ],
         "deny_resource_urns": [],
         "criteria": {},
@@ -364,9 +364,9 @@
         "operation": "list",
         "principal_id": "partner-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:partner-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:partner-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:partner-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
+          "urn:iam:global:global:customer-growth:partner-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
         ],
         "deny_resource_urns": [],
         "criteria": {},
@@ -381,9 +381,9 @@
         "operation": "list",
         "principal_id": "regional-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:eu-west-1:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:eu-west-1:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:eu-west-1:**"
+          "urn:iam:global:eu-west-1:customer-growth:example-corp:**"
         ],
         "deny_resource_urns": [],
         "criteria": {},
@@ -396,9 +396,9 @@
         "operation": "list",
         "principal_id": "retention-manager",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
         ],
         "deny_resource_urns": [],
         "criteria": {
@@ -416,9 +416,9 @@
         "operation": "list",
         "principal_id": "retention-manager",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/**"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/**"
         ],
         "deny_resource_urns": [],
         "criteria": {
@@ -435,9 +435,9 @@
         "operation": "list",
         "principal_id": "forecast-service",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/lifetime-value-forecasting",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/lifetime-value-forecasting",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/*/job/*"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/*/job/*"
         ],
         "deny_resource_urns": [],
         "criteria": {
@@ -455,12 +455,12 @@
         "operation": "list",
         "principal_id": "restricted-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
         ],
         "deny_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/**"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/**"
         ],
         "criteria": {},
         "gateway_allowed": true,
@@ -472,12 +472,12 @@
         "operation": "list",
         "principal_id": "retention-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
         ],
         "deny_resource_urns": [
-          "urn:iam:objectstore:example-corp:global:**"
+          "urn:iam:global:global:objectstore:example-corp:**"
         ],
         "criteria": {},
         "gateway_allowed": true,
@@ -493,9 +493,9 @@
         "operation": "list",
         "principal_id": "platform-operator",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:*:*:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
+          "urn:iam:global:*:customer-growth:*:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
         ],
         "deny_resource_urns": [],
         "criteria": {},
@@ -511,12 +511,12 @@
         "operation": "list",
         "principal_id": "operations-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
         ],
         "deny_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/weekly-retention-cohort-report"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/weekly-retention-cohort-report"
         ],
         "criteria": {},
         "gateway_allowed": true,
@@ -531,9 +531,9 @@
         "operation": "list",
         "principal_id": "office-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
         ],
         "deny_resource_urns": [],
         "conditions": {
@@ -562,9 +562,9 @@
         "operation": "list",
         "principal_id": "remote-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/**"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/**"
         ],
         "deny_resource_urns": [],
         "conditions": {
@@ -589,9 +589,9 @@
         "operation": "list",
         "principal_id": "compromised-network-user",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/**"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/**"
         ],
         "deny_resource_urns": [],
         "conditions": {
@@ -616,9 +616,9 @@
         "operation": "list",
         "principal_id": "office-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/**"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/**"
         ],
         "deny_resource_urns": [],
         "conditions": {
@@ -649,9 +649,9 @@
         "operation": "list",
         "principal_id": "secure-client",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/**"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/**"
         ],
         "deny_resource_urns": [],
         "conditions": {
@@ -678,9 +678,9 @@
         "operation": "list",
         "principal_id": "insecure-client",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/**"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/**"
         ],
         "deny_resource_urns": [],
         "conditions": {
@@ -703,9 +703,9 @@
         "operation": "list",
         "principal_id": "mfa-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/**"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/**"
         ],
         "deny_resource_urns": [],
         "conditions": {
@@ -734,9 +734,9 @@
         "operation": "list",
         "principal_id": "password-only-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/**"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/**"
         ],
         "deny_resource_urns": [],
         "conditions": {
@@ -759,9 +759,9 @@
         "operation": "list",
         "principal_id": "read-api-client",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/**"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/**"
         ],
         "deny_resource_urns": [],
         "conditions": {
@@ -790,9 +790,9 @@
         "operation": "list",
         "principal_id": "write-api-client",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/**"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/**"
         ],
         "deny_resource_urns": [],
         "conditions": {
@@ -816,9 +816,9 @@
         "operation": "list",
         "principal_id": "risk-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/campaign-analytics",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/campaign-analytics",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/campaign-analytics/**"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/campaign-analytics/**"
         ],
         "deny_resource_urns": [],
         "conditions": {
@@ -847,9 +847,9 @@
         "operation": "list",
         "principal_id": "privileged-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/**"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/**"
         ],
         "deny_resource_urns": [],
         "conditions": {
@@ -899,9 +899,9 @@
         "operation": "list",
         "principal_id": "privileged-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/**"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/**"
         ],
         "deny_resource_urns": [],
         "conditions": {
@@ -942,9 +942,9 @@
         "operation": "get",
         "principal_id": "retention-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
         ],
         "deny_resource_urns": [],
         "target_job_id": 1,
@@ -956,9 +956,9 @@
         "operation": "get",
         "principal_id": "retention-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
         ],
         "deny_resource_urns": [],
         "target_job_id": 2,
@@ -970,9 +970,9 @@
         "operation": "get",
         "principal_id": "retention-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/lifetime-value-forecasting/job/daily-customer-lifetime-value-forecast",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/lifetime-value-forecasting/job/daily-customer-lifetime-value-forecast",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
         ],
         "deny_resource_urns": [],
         "target_job_id": 3,
@@ -984,9 +984,9 @@
         "operation": "get",
         "principal_id": "retention-operator",
         "action": "customer-growth.job.update",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
         ],
         "deny_resource_urns": [],
         "target_job_id": 1,
@@ -998,9 +998,9 @@
         "operation": "create",
         "principal_id": "retention-engineer",
         "action": "customer-growth.job.create",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/monthly-retention-health-score",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/monthly-retention-health-score",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/monthly-retention-health-score"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/monthly-retention-health-score"
         ],
         "deny_resource_urns": [],
         "job": {
@@ -1022,9 +1022,9 @@
         "operation": "create",
         "principal_id": "forecast-engineer",
         "action": "customer-growth.job.create",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/lifetime-value-forecasting/job/weekly-customer-lifetime-value-forecast",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/lifetime-value-forecasting/job/weekly-customer-lifetime-value-forecast",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/*/job/*"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/*/job/*"
         ],
         "deny_resource_urns": [],
         "job": {
@@ -1046,9 +1046,9 @@
         "operation": "create",
         "principal_id": "retention-engineer",
         "action": "customer-growth.job.create",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/campaign-analytics/project/campaign-attribution/job/intraday-campaign-attribution",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/campaign-analytics/project/campaign-attribution/job/intraday-campaign-attribution",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
         ],
         "deny_resource_urns": [],
         "job": {
@@ -1070,9 +1070,9 @@
         "operation": "create",
         "principal_id": "retention-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/unauthorized-churn-backfill",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/unauthorized-churn-backfill",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
         ],
         "deny_resource_urns": [],
         "job": {
@@ -1094,12 +1094,12 @@
         "operation": "create",
         "principal_id": "retention-engineer",
         "action": "customer-growth.job.create",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/restricted-customer-segmentation",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/restricted-customer-segmentation",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
         ],
         "deny_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/restricted-customer-segmentation"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/restricted-customer-segmentation"
         ],
         "job": {
           "id": 105,
@@ -1120,9 +1120,9 @@
         "operation": "update",
         "principal_id": "retention-operator",
         "action": "customer-growth.job.update",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
         ],
         "deny_resource_urns": [],
         "target_job_id": 1,
@@ -1140,9 +1140,9 @@
         "operation": "update",
         "principal_id": "retention-operator",
         "action": "customer-growth.job.update",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
         ],
         "deny_resource_urns": [],
         "target_job_id": 2,
@@ -1160,9 +1160,9 @@
         "operation": "update",
         "principal_id": "retention-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
         ],
         "deny_resource_urns": [],
         "target_job_id": 1,
@@ -1179,12 +1179,12 @@
         "operation": "update",
         "principal_id": "retention-operator",
         "action": "customer-growth.job.update",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
         ],
         "deny_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"
         ],
         "target_job_id": 2,
         "update": {
@@ -1200,9 +1200,9 @@
         "operation": "update",
         "principal_id": "retention-operator",
         "action": "customer-growth.job.update",
-        "resource_urn": "urn:iam:customer-growth:partner-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
+        "resource_urn": "urn:iam:global:global:customer-growth:partner-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:**"
+          "urn:iam:global:global:customer-growth:example-corp:**"
         ],
         "deny_resource_urns": [],
         "target_job_id": 5,
@@ -1219,9 +1219,9 @@
         "operation": "delete",
         "principal_id": "retention-admin",
         "action": "customer-growth.job.delete",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/weekly-retention-cohort-report",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/weekly-retention-cohort-report",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/weekly-retention-cohort-report"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/weekly-retention-cohort-report"
         ],
         "deny_resource_urns": [],
         "target_job_id": 6,
@@ -1233,9 +1233,9 @@
         "operation": "delete",
         "principal_id": "finance-admin",
         "action": "customer-growth.job.delete",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/campaign-analytics/project/campaign-attribution/job/daily-channel-attribution",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/campaign-analytics/project/campaign-attribution/job/daily-channel-attribution",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/campaign-analytics/**"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/campaign-analytics/**"
         ],
         "deny_resource_urns": [],
         "target_job_id": 4,
@@ -1247,9 +1247,9 @@
         "operation": "delete",
         "principal_id": "retention-analyst",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
         ],
         "deny_resource_urns": [],
         "target_job_id": 1,
@@ -1261,12 +1261,12 @@
         "operation": "delete",
         "principal_id": "retention-admin",
         "action": "customer-growth.job.delete",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/*"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
         ],
         "deny_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"
         ],
         "target_job_id": 2,
         "gateway_allowed": true,
@@ -1277,9 +1277,9 @@
         "operation": "delete",
         "principal_id": "retention-admin",
         "action": "customer-growth.job.delete",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/campaign-analytics/project/campaign-attribution/job/daily-channel-attribution",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/campaign-analytics/project/campaign-attribution/job/daily-channel-attribution",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/**"
+          "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/**"
         ],
         "deny_resource_urns": [],
         "target_job_id": 4,
@@ -1291,9 +1291,9 @@
         "operation": "list",
         "principal_id": "anonymous",
         "action": "customer-growth.job.read",
-        "resource_urn": "urn:iam:customer-growth:example-corp:global:workspace/customer-insights",
+        "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights",
         "allow_resource_urns": [
-          "urn:iam:customer-growth:example-corp:global:**"
+          "urn:iam:global:global:customer-growth:example-corp:**"
         ],
         "deny_resource_urns": [],
         "criteria": {},
