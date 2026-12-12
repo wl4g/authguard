@@ -235,7 +235,8 @@ Configure application hosts and branding using the
 [Helm integration guide](deploy/helm/authguard/README.md#4-verify-and-configure).
 See the [Web guide](web/README.md) for local development and theme settings.
 Repository-aware agents can use the
-[`authguard-chart-integrator` skill](.agents/skills/authguard-chart-integrator/SKILL.md).
+[`authguard-integrator` skill](.agents/skills/authguard-integrator/SKILL.md) to integrate the
+Chart, React management UI, OIDC user/workload identity and resource entitlements.
 
 ## Documentation
 

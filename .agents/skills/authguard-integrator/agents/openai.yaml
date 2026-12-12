@@ -1,0 +1,4 @@
+interface:
+  display_name: "AuthGuard Integrator"
+  short_description: "Integrate AuthGuard Chart, UI, workload identity and entitlements"
+  default_prompt: "Use $authguard-integrator to integrate the latest AuthGuard Chart and React Module Federation UI into a business service, wire OIDC user/workload identity clients and partition-first resource entitlements, use the real business service domain, and validate renders, deployment and browser behavior."

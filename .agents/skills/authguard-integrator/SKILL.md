@@ -1,12 +1,13 @@
 ---
-name: authguard-chart-integrator
-description: Integrate the latest stable AuthGuard Helm Chart and Module Federation management UI into a business service and its React application. Use when a service needs to discover and fetch the newest AuthGuard tgz from GHCR into charts/, add an opt-in authguard-middleware.enabled lifecycle, obtain the real business service domain from the developer, configure AuthN/AuthZ/Web/Gateway/Application values and secrets, optionally add a Hosted Login theme, validate disabled and enabled renders, or run an authorized Kubernetes deployment smoke test.
+name: authguard-integrator
+description: Integrate AuthGuard into a business service and its React application: discover and vendor the latest stable Helm Chart from GHCR, add an opt-in authguard-middleware.enabled lifecycle, configure AuthN/AuthZ/Web/Gateway/Application values and secrets, wire OIDC user and workload-identity (private_key_jwt) clients, mount partition-first resource entitlement catalogs, optionally add a Hosted Login theme, validate disabled and enabled renders, and run an authorized Kubernetes deployment smoke test.
 ---
 
-# AuthGuard Chart Integrator
+# AuthGuard Integrator
 
-Integrate the complete AuthGuard release lifecycle into a business service Helm Chart. Treat
-Hosted Login theme customization as an optional extension, not the purpose of the integration.
+Integrate the complete AuthGuard release lifecycle into a business service and its React
+application, including OIDC user/workload identity and resource entitlements. Treat Hosted Login
+theme customization as an optional extension, not the purpose of the integration.
 
 ## React UI integration (default)
 
@@ -104,7 +105,7 @@ helm dependency update <path-to-business-service-helm-chart>
 Render-only validation:
 
 ```bash
-python3 .agents/skills/authguard-chart-integrator/scripts/validate.py \
+python3 .agents/skills/authguard-integrator/scripts/validate.py \
   --chart <path-to-business-service-helm-chart> \
   --application-id <application-id> \
   --application-host <developer-provided-business-service-domain> \
@@ -114,7 +115,7 @@ python3 .agents/skills/authguard-chart-integrator/scripts/validate.py \
 Authorized deployment validation:
 
 ```bash
-python3 .agents/skills/authguard-chart-integrator/scripts/validate.py \
+python3 .agents/skills/authguard-integrator/scripts/validate.py \
   --chart <path-to-business-service-helm-chart> \
   --application-id <application-id> \
   --application-host <developer-provided-business-service-domain> \
