@@ -1,1 +1,1 @@
-export { authguard_access } from '../../../../../../.agents/skills/authguard-chart-integrator/assets/authguard-access'
+export { authguard_access } from '../../../../../../.agents/skills/authguard-integrator/assets/authguard-access'

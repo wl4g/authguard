@@ -1,4 +1,0 @@
-interface:
-  display_name: "AuthGuard Chart Integrator"
-  short_description: "Integrate AuthGuard Chart and React management UI"
-  default_prompt: "Use $authguard-chart-integrator to fetch and integrate the latest AuthGuard Chart; use the real business service domain and complete React Module Federation dependency installation, remote configuration, Access Management navigation, preference synchronization and browser validation."

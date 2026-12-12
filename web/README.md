@@ -112,7 +112,7 @@ session/API fetches or host providers. The navigation items require their host c
 the host owns session cleanup. The standalone UI composes these same underlying implementations.
 
 The complete host integration workflow and typed starter are maintained in
-[the integrator skill](../.agents/skills/authguard-chart-integrator/references/federation.md).
+[the integrator skill](../.agents/skills/authguard-integrator/references/federation.md).
 
 Locale codes: `en_US`, `zh_CN`, `zh_TW`, `ja_JP`, `ko_KR`, `de_DE`, `fr_FR`. All catalogs have the same typed keys. The compact switch displays `EN / 中 / 繁 / 日語 / 한글 / DE / FR`; an explicit saved preference takes precedence over the browser locale.
 
