@@ -157,12 +157,12 @@ AUTHGUARD_REQUIRED_PATHS = (
     "deploy/helm/authguard/bootstrap/setup-secret-common.sh",
     "deploy/docker/authn.env.example",
     "deploy/docker/authz.env.example",
-    ".agents/skills/authguard-chart-integrator/SKILL.md",
-    ".agents/skills/authguard-chart-integrator/agents/openai.yaml",
-    ".agents/skills/authguard-chart-integrator/scripts/validate.py",
-    ".agents/skills/authguard-chart-integrator/references/contract.md",
-    ".agents/skills/authguard-chart-integrator/assets/authguard-theme.yaml",
-    ".agents/skills/authguard-chart-integrator/assets/theme.css",
+    ".agents/skills/authguard-integrator/SKILL.md",
+    ".agents/skills/authguard-integrator/agents/openai.yaml",
+    ".agents/skills/authguard-integrator/scripts/validate.py",
+    ".agents/skills/authguard-integrator/references/contract.md",
+    ".agents/skills/authguard-integrator/assets/authguard-theme.yaml",
+    ".agents/skills/authguard-integrator/assets/theme.css",
 )
 AUTHN_ROLE_TYPES = {
     "server.rs": "AuthnServer",
@@ -1389,7 +1389,7 @@ class E2ES01StructureVerifier(BaseVerifier):
             )
         skill_root = (
             E2EOtherDefinitions.PROJECT_ROOT
-            / ".agents/skills/authguard-chart-integrator"
+            / ".agents/skills/authguard-integrator"
         )
         skill_source = "\n".join(
             (
@@ -1418,7 +1418,7 @@ class E2ES01StructureVerifier(BaseVerifier):
         if missing := [
             marker for marker in skill_markers if marker not in skill_source
         ]:
-            errors.append(f"AuthGuard Chart integration skill is incomplete: {missing}")
+            errors.append(f"AuthGuard integration skill is incomplete: {missing}")
         docker_root = E2EOtherDefinitions.PROJECT_ROOT / "deploy/docker"
         docker_compose = docker_root / "docker-compose.yaml"
         docker_env = docker_root / ".env.example"

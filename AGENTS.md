@@ -17,7 +17,7 @@ All further development must follow this file and the existing architecture and 
 - `web/src/federation/` and `web/vite.config.ts`: standalone/embedded modes, page-level remotes, React singletons, and federation builds.
 - `deploy/helm/authguard` and `deploy/docker`: production deployment definitions; business use cases must reuse them without duplicating implementations.
 - `use-cases/customer-growth-analysis-platform/{deploy,verifier,util}`: business topology, vertical scenarios, and shared execution/reporting mechanisms.
-- `docs/architecture/`: architecture and protocol specifications; `.agents/skills/authguard-chart-integrator/`: Chart and React integration contracts.
+- `docs/architecture/`: architecture and protocol specifications; `.agents/skills/authguard-integrator/`: Chart, React, OIDC and entitlement integration contracts.
 
 ## Implementation Requirements
 - Follow entry/router -> handler -> provider/domain/storage; protocol files use their specific *Router/*Handler names. AuthnServer owns startup, AuthnRoutes owns composition. Shared layers must not depend on specific providers.

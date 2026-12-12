@@ -205,7 +205,7 @@ the vendored tgz and packages `files/authguard-theme/`. The real Chromium E2E
 verifies both that ConfigMap mount and the no-theme fallback.
 
 Repository-aware coding agents can use
-[`$authguard-chart-integrator`](../../../.agents/skills/authguard-chart-integrator/SKILL.md)
+[`$authguard-integrator`](../../../.agents/skills/authguard-integrator/SKILL.md)
 to discover the latest stable GHCR Chart, vendor and pin that exact release,
 obtain the real business service domain, wire the complete opt-in dependency
 values, validate disabled/enabled renders, and run an explicitly targeted
