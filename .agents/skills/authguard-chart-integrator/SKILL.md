@@ -17,10 +17,17 @@ Management/Profile items (respect any requested subset), mount the employee Prof
 This is part of the default integration, not an optional snippet or a replacement for Hosted Login.
 If no React UI exists, report that fact and complete the applicable Chart work.
 
+For fine data access, follow [references/contract.md](references/contract.md) section 9: package
+partition-first L1 policy records and compile granted records into driver-bound row predicates with
+the AuthZ SDK entitlement scope entry points (`currentScopeForTable`/`compileEntitlementScope` and
+language equivalents); never concatenate URN values into SQL.
+
 For native user/workload authentication, also follow the OIDC section of
 [references/contract.md](references/contract.md): register UI and workload clients separately,
 use Authorization Code + S256 PKCE for users, and configure the existing four-language SDK's
 `AUTHGUARD__SDK__AUTHN__*` token provider for workload client credentials authenticated with `private_key_jwt`; register public JWKs and mount private keys only in business Pods.
+Business workloads mint and cache that token through `forWorkloadIdentity()` and send it as
+`Authorization: Bearer`; grant permissions only through RoleBindings on that WORKLOAD Principal.
 
 ## Workflow
 
