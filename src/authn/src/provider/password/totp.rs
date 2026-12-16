@@ -32,7 +32,7 @@ impl TotpService {
         Ok(Self {
             config,
             cipher: Aes256Gcm::new_from_slice(&key)
-                .map_err(|_| anyhow::anyhow!("invalid credential encryption key"))?,
+                .map_err(|_| anyhow::anyhow!("invalid TOTP encryption key"))?,
         })
     }
 

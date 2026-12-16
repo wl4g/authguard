@@ -25,19 +25,14 @@ pub use base_sqlite::SqliteRepository;
 
 /// Versioned `PostgreSQL` IAM schema shared by `AuthN` and `AuthZ`.
 pub const POSTGRES_IAM_SCHEMA_DDL: &str =
-    include_str!("../../../../migration/20260904195419/postgres/init.ddl.sql");
+    include_str!("../../../../migration/postgres/init.ddl.sql");
 pub const POSTGRES_IAM_BOOTSTRAP_DML: &str =
-    include_str!("../../../../migration/20260904195419/postgres/init.dml.sql");
+    include_str!("../../../../migration/postgres/init.dml.sql");
 
 /// Versioned `SQLite` IAM schema shared by `AuthN` and `AuthZ`.
-pub const SQLITE_IAM_SCHEMA_DDL: &str =
-    include_str!("../../../../migration/20260904195419/sqlite/init.ddl.sql");
+pub const SQLITE_IAM_SCHEMA_DDL: &str = include_str!("../../../../migration/sqlite/init.ddl.sql");
 pub const SQLITE_IAM_BOOTSTRAP_DML: &str =
-    include_str!("../../../../migration/20260904195419/sqlite/init.dml.sql");
-pub const POSTGRES_ENTITLEMENT_SCHEMA_DDL: &str =
-    include_str!("../../../../migration/20261207000000/postgres/entitlement.ddl.sql");
-pub const SQLITE_ENTITLEMENT_SCHEMA_DDL: &str =
-    include_str!("../../../../migration/20261207000000/sqlite/entitlement.ddl.sql");
+    include_str!("../../../../migration/sqlite/init.dml.sql");
 const IAM_SCHEMA_LOCK: i64 = 0x4155_5448_4755_4152;
 
 /// Entity-independent database repository contract composed by AuthN/AuthZ repositories.

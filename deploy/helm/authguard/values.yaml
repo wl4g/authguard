@@ -247,10 +247,10 @@ secrets:
 # AuthN and AuthZ deployment knobs share one product root. Runtime settings
 # remain in the single authguard-config payload below.
 authguard:
-  # Deployment environment selects files/entitlement/entitlement-<environment>.yaml.
+  # Deployment environment for entitlement conditions and optional catalog overrides.
   environment: dev
   entitlement:
-    # Mount path of the environment-specific L1 definitions inside AuthZ.
+    # Mount path of the L1 definitions inside AuthZ.
     mountPath: /etc/authz/entitlement.yaml
   # Shared application identities, trusted hosts and Hosted Login presentation.
   applications: {}
@@ -415,6 +415,7 @@ authguard:
       authn:
         service_name: authguard-authn
         api_http_bind: {{ printf "0.0.0.0:%v" .Values.authguard.authn.service.port | quote }}
+        # federation_admin_secret_ref: AG_AUTHN_FEDERATION_ADMIN_KEY
       authz:
         service_name: authguard-authz
         api_http_bind: {{ if .Values.authguard.authz.service.apiPort }}{{ printf "0.0.0.0:%v" .Values.authguard.authz.service.apiPort | quote }}{{ else }}null{{ end }}
@@ -664,50 +665,57 @@ authguard:
           allow_insecure: false
         # The Federation Authentication method of OIDC configuration.
         oidc:
-          enabled: false
-          metadata_url: "https://sso.example.com/realms/example/.well-known/openid-configuration"
-          client_id: example-authguard
-          client_secret: "${AG_AUTHN_OIDC_CLIENT_SECRET}"
-          callback_url: https://auth.example.com/auth/federation/oidc/oidc/callback
-          tls:
-            enabled: true
-            trust_ca_cert_base64: "${AG_AUTHN_OIDC_TLS_CA}"
-          scopes: [openid, profile, email]
-          userinfo: true
-          token_introspection:
-            enabled: false
-            endpoint: https://sso.example.com/realms/example/protocol/openid-connect/token/introspect
-            accepted_audiences:
-            - example-authguard
-          identity:
-            subject: $.sub
-            username: $.preferred_username
-            email: $.email
+          static_providers:
+            - id: oidc
+              enabled: false
+              issuer: "https://sso.example.com/realms/example"
+              authorization_endpoint: "https://sso.example.com/realms/example/protocol/openid-connect/auth"
+              token_endpoint: "https://sso.example.com/realms/example/protocol/openid-connect/token"
+              jwks_uri: "https://sso.example.com/realms/example/protocol/openid-connect/certs"
+              userinfo_endpoint: "https://sso.example.com/realms/example/protocol/openid-connect/userinfo"
+              client_id: example-authguard
+              secret_ref: AG_AUTHN_OIDC_CLIENT_SECRET
+              callback_url: https://auth.example.com/auth/federation/oidc/oidc/callback
+              tls:
+                enabled: true
+                trust_ca_cert_base64: "${AG_AUTHN_OIDC_TLS_CA}"
+              scopes: [openid, profile, email]
+              token_introspection:
+                enabled: false
+                endpoint: https://sso.example.com/realms/example/protocol/openid-connect/token/introspect
+                accepted_audiences:
+                - example-authguard
+              identity:
+                subject: $.sub
+                username: $.preferred_username
+                email: $.email
         # The Federation Authentication method of SAML2 configuration.
         saml2:
-          enabled: false
-          entity_id: https://auth.example.com
-          metadata_url: https://sso.example.com/realms/example/protocol/saml/descriptor
-          metadata_base64: ''
-          callback_url: https://auth.example.com/auth/federation/saml2/saml2/callback
-          tls:
-            enabled: true
-            trust_ca_cert_base64: "${AG_AUTHN_SAML2_TLS_CA}"
-          signing:
-            private_key_base64: "${AG_AUTHN_SAML2_PRIVATE_KEY_BASE64}"
-            certificate_base64: "${AG_AUTHN_SAML2_CERTIFICATE_BASE64}"
-          name_id_format: urn:oasis:names:tc:SAML:2.0:nameid-format:persistent
-          attribute_mapping:
-            tenant_id: tenant
-          request_timeout: 10s
-          allow_insecure_http: false
+          static_providers:
+            - id: saml2
+              enabled: false
+              entity_id: https://auth.example.com
+              idp_metadata_url: https://sso.example.com/realms/example/protocol/saml/descriptor
+              metadata_base64: ''
+              callback_url: https://auth.example.com/auth/federation/saml2/saml2/callback
+              tls:
+                enabled: true
+                trust_ca_cert_base64: "${AG_AUTHN_SAML2_TLS_CA}"
+              signing:
+                secret_ref: AG_AUTHN_SAML2_PRIVATE_KEY_BASE64
+                certificate_base64: "${AG_AUTHN_SAML2_CERTIFICATE_BASE64}"
+              name_id_format: urn:oasis:names:tc:SAML:2.0:nameid-format:persistent
+              attribute_mapping:
+                tenant_id: tenant
+              request_timeout: 10s
+              allow_insecure_http: false
         # The Federation Authentication method of OAuth2.1 configuration.
         oauth2:
-          enabled: false
-          providers:
-            github:
+          static_providers:
+            - id: github
+              enabled: false
               client_id: example-github
-              client_secret: ${AG_AUTHN_OAUTH2_GITHUB_SECRET}
+              secret_ref: AG_AUTHN_OAUTH2_GITHUB_SECRET
               callback_url: https://auth.example.com/auth/federation/oauth2/github/callback
               authorization:
                 endpoint: https://idp.example.com/github/login/oauth/authorize
@@ -735,9 +743,10 @@ authguard:
               tls:
                 enabled: true
                 trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_GITHUB_TLS_CA}
-            google:
+            - id: google
+              enabled: false
               client_id: example-google
-              client_secret: ${AG_AUTHN_OAUTH2_GOOGLE_SECRET}
+              secret_ref: AG_AUTHN_OAUTH2_GOOGLE_SECRET
               callback_url: https://auth.example.com/auth/federation/oauth2/google/callback
               authorization:
                 endpoint: https://idp.example.com/google/o/oauth2/v2/auth
@@ -765,9 +774,10 @@ authguard:
               tls:
                 enabled: true
                 trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_GOOGLE_TLS_CA}
-            wechat:
+            - id: wechat
+              enabled: false
               client_id: example-wechat
-              client_secret: ${AG_AUTHN_OAUTH2_WECHAT_SECRET}
+              secret_ref: AG_AUTHN_OAUTH2_WECHAT_SECRET
               callback_url: https://auth.example.com/auth/federation/oauth2/wechat/callback
               authorization:
                 endpoint: https://idp.example.com/wechat/connect/qrconnect
@@ -796,9 +806,10 @@ authguard:
               tls:
                 enabled: true
                 trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_WECHAT_TLS_CA}
-            wecom:
+            - id: wecom
+              enabled: false
               client_id: example-wecom
-              client_secret: ${AG_AUTHN_OAUTH2_WECOM_SECRET}
+              secret_ref: AG_AUTHN_OAUTH2_WECOM_SECRET
               callback_url: https://auth.example.com/auth/federation/oauth2/wecom/callback
               authorization:
                 endpoint: https://idp.example.com/wecom/connect/oauth2/authorize
@@ -825,9 +836,10 @@ authguard:
               tls:
                 enabled: true
                 trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_WECOM_TLS_CA}
-            qq:
+            - id: qq
+              enabled: false
               client_id: example-qq
-              client_secret: ${AG_AUTHN_OAUTH2_QQ_SECRET}
+              secret_ref: AG_AUTHN_OAUTH2_QQ_SECRET
               callback_url: https://auth.example.com/auth/federation/oauth2/qq/callback
               authorization:
                 endpoint: https://idp.example.com/qq/oauth2.0/authorize

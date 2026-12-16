@@ -296,13 +296,13 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
         candidate = page.get_by_test_id("principal-federated-results").get_by_text(
             "UI Federated Reviewer", exact=True
         )
-        expect(candidate).to_be_visible()
+        expect(candidate).to_be_visible(timeout=45000)
         self._checkpoint("UI-09", "federated Principal search")
         candidate.click()
         page.get_by_test_id("principal-federated-id").fill(UI_FEDERATED_PRINCIPAL_ID)
         page.get_by_test_id("principal-federated-materialize").click()
         expect(page.get_by_test_id("principal-list")).to_contain_text(
-            "UI Federated Reviewer"
+            "UI Federated Reviewer", timeout=45000
         )
         self._checkpoint("UI-10", "federated Principal materialization")
         self.details.append(

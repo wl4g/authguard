@@ -268,7 +268,7 @@ class OidcTopology:
             .strip()
             .rsplit(":", 1)[1]
         )
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + min(self.context.timeout_seconds, 90)
         while time.monotonic() < deadline:
             ready = E2EProcessHelper.run_command(
                 (
@@ -289,7 +289,8 @@ class OidcTopology:
             if ready.passed:
                 return
             time.sleep(0.2)
-        raise RuntimeError("PostgreSQL did not become ready")
+        logs = self.command(("docker", "logs", "--tail", "20", self.pg_name))
+        raise RuntimeError("PostgreSQL did not become ready: " + logs)
 
     @staticmethod
     def free_port():
@@ -376,6 +377,7 @@ class OidcTopology:
                 "authz",
             ],
             cwd=self.root,
+            env={**os.environ, "AUTHGUARD__MGMT__ENABLED": "false"},
             stdout=log,
             stderr=subprocess.STDOUT,
         )
@@ -469,8 +471,9 @@ class OidcTopology:
                     "secret": self.idp_secret,
                     "standardFlowEnabled": True,
                     "redirectUris": [
-                        f"https://localhost:{port}/auth/federation/oidc/oidc/callback"
+                        f"https://localhost:{port}/auth/federation/oidc/{provider}/callback"
                         for port in self.edge_ports.values()
+                        for provider in ("corporate", "customer-oidc")
                     ],
                 }
             ],
@@ -522,6 +525,14 @@ class OidcTopology:
                 },
             }
         )
+        realm["clients"].append({
+            **realm["clients"][-1],
+            "clientId": "urn:authguard:e2e:customer-saml",
+            "redirectUris": [
+                f"https://localhost:{port}/auth/federation/saml2/customer-saml/callback"
+                for port in self.edge_ports.values()
+            ],
+        })
         file = self.directory / "realm.json"
         file.write_text(json.dumps(realm))
         name = "authguard-oidc-idp-" + secrets.token_hex(6)
@@ -678,7 +689,7 @@ class OidcTopology:
                 standalone[feature]["enabled"] = False
         federation = config["authn"].setdefault("federation", {})
         federation.setdefault("ldap", {})
-        federation["oauth2"] = {"enabled": False}
+        federation["oauth2"] = {"static_providers": []}
         for provider in config["authz"].get("principal_discovery", {}).values():
             provider["enabled"] = False
         config["storage"].update(
@@ -720,7 +731,10 @@ class OidcTopology:
             "direct_context_hmac_key"
         ] = secrets.token_urlsafe(32)
         config["cache"]["provider"] = "Memory"
-        config["mgmt"]["enabled"] = False
+        self.federation_management_port = self.free_port()
+        config["mgmt"]["enabled"] = True
+        config["mgmt"]["host"] = "127.0.0.1"
+        config["mgmt"]["port"] = self.federation_management_port
         config["mgmt"]["metrics"]["path"] = "/metrics"
         config["mgmt"]["otel"]["enabled"] = False
         config["authn"]["canonical"]["token"].update(
@@ -738,31 +752,41 @@ class OidcTopology:
         registration["invitation"]["enabled"] = False
         registration["smtp"] = {"enabled": False}
 
-        config["authn"]["federation"]["oidc"] = {
+        self.federation_admin_key = secrets.token_urlsafe(32)
+        config["server"]["authn"]["federation_admin_secret_ref"] = "AG_AUTHN_FEDERATION_ADMIN_KEY"
+        issuer = self.idp_origin + "/realms/authguard-e2e"
+        oidc_endpoints = issuer + "/protocol/openid-connect"
+        identity_tls = {
             "enabled": True,
-
-            "metadata_url": self.idp_origin + "/realms/authguard-e2e/.well-known/openid-configuration",
-            "tls": {"enabled": True, "trust_ca_cert_base64": base64.b64encode(self.ca.read_bytes()).decode()},
+            "trust_ca_cert_base64": base64.b64encode(self.ca.read_bytes()).decode(),
+        }
+        federation["oidc"] = {"static_providers": [{
+            "id": "corporate",
+            "enabled": True,
+            "issuer": issuer,
+            "authorization_endpoint": oidc_endpoints + "/auth",
+            "token_endpoint": oidc_endpoints + "/token",
+            "jwks_uri": oidc_endpoints + "/certs",
+            "userinfo_endpoint": oidc_endpoints + "/userinfo",
+            "tls": identity_tls,
             "client_id": "authguard",
-            "client_secret": self.idp_secret,
-            "callback_url": self.origin + "/auth/federation/oidc/oidc/callback",
+            "secret_ref": "AG_AUTHN_OIDC_CLIENT_SECRET",
+            "callback_url": self.origin + "/auth/federation/oidc/corporate/callback",
             "scopes": ["openid", "profile"],
-            "userinfo": True,
             "identity": {"subject": "$.sub", "username": "$.preferred_username", "email": "$.email"},
-        }
-        config["authn"]["federation"]["saml2"] = {
+        }]}
+        federation["saml2"] = {"static_providers": [{
+            "id": "saml2",
             "enabled": True,
-
-            "tls": {"enabled": True, "trust_ca_cert_base64": base64.b64encode(self.ca.read_bytes()).decode()},
+            "tls": identity_tls,
             "entity_id": "urn:authguard:e2e:saml",
-            "metadata_url": self.idp_origin
-            + "/realms/authguard-e2e/protocol/saml/descriptor",
-            "callback_url": self.origin
-            + "/auth/federation/saml2/saml2/callback",
-            "signing": {"private_key_base64": base64.b64encode(self.saml_key).decode(),
-                        "certificate_base64": base64.b64encode(self.saml_certificate).decode()},
-            "allow_insecure_http": False,
-        }
+            "idp_metadata_url": issuer + "/protocol/saml/descriptor",
+            "callback_url": self.origin + "/auth/federation/saml2/saml2/callback",
+            "signing": {
+                "secret_ref": "AG_AUTHN_SAML2_PRIVATE_KEY_BASE64",
+                "certificate_base64": base64.b64encode(self.saml_certificate).decode(),
+            },
+        }]}
         config["authn"]["federation"]["ldap"].update(
             enabled=True,
 
@@ -829,6 +853,12 @@ class OidcTopology:
                 str(self.config_path),
                 "authn",
             ],
+            env={
+                **os.environ,
+                "AG_AUTHN_FEDERATION_ADMIN_KEY": self.federation_admin_key,
+                "AG_AUTHN_OIDC_CLIENT_SECRET": self.idp_secret,
+                "AG_AUTHN_SAML2_PRIVATE_KEY_BASE64": base64.b64encode(self.saml_key).decode(),
+            },
             cwd=self.root,
             stdout=self.log,
             stderr=subprocess.STDOUT,
@@ -869,7 +899,7 @@ class OidcTopology:
                 self.process.wait(timeout=5)
 
     def http(
-        self, path, json_body=None, form=None, headers=None, opener=None, method=None
+        self, path, json_body=None, form=None, headers=None, opener=None, method=None, origin=None
     ):
         headers = dict(headers or {})
         body = None
@@ -879,8 +909,9 @@ class OidcTopology:
         if form is not None:
             body = parse.urlencode(form).encode()
             headers["Content-Type"] = "application/x-www-form-urlencoded"
+        origin = origin or self.origin
         outgoing = request.Request(
-            self.origin + path, data=body, headers=headers, method=method
+            origin + path, data=body, headers=headers, method=method
         )
         try:
             response = (opener or self.opener).open(outgoing, timeout=10)
@@ -893,7 +924,7 @@ class OidcTopology:
                 self._active_exchanges.append(
                     {
                         "method": outgoing.get_method(),
-                        "host": parse.urlsplit(self.origin).netloc,
+                        "host": parse.urlsplit(origin).netloc,
                         "path": parsed.path,
                         "queryKeys": sorted(parse.parse_qs(parsed.query)),
                         "status": response.status,

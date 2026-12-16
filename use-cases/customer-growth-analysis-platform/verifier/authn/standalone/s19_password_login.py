@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from uuid import UUID
 from verifier.authn.authn_protocol import AuthenticatedLogin, AuthnProtocolVerifier
+from verifier.authn.federation.oauth2 import OAuth2LoginVerifier
 from verifier.authn.standalone.account import StandaloneAccount, AuthenticatorAppTotpOracle, AccountEnrollment
 
 
@@ -108,7 +109,9 @@ class E2ES19PasswordLoginVerifier(AuthnProtocolVerifier):
         email = f"linked-{unique}@example.net"
         status, _, _ = enrollment.request("/auth/password/link", {"email": email})
         assert status == 401
-        status, result, _ = enrollment.request("/auth/password/link", {"email": email}, headers={"Authorization": "Bearer " + github.access_token})
+        renewed = OAuth2LoginVerifier(self.context).fresh_login("github")
+        assert renewed.principal_id == github.principal_id
+        status, result, _ = enrollment.request("/auth/password/link", {"email": email}, headers={"Authorization": "Bearer " + renewed.access_token})
         assert status == 202, (status, result)
         code = enrollment.email_code(email)
         invitation = {"principal": {"id": github.principal_id}, "invitation_url": self.authn_issuer + "/auth/activate#code=" + code}

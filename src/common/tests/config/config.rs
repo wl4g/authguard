@@ -239,7 +239,7 @@ server:
 authn:
   federation:
     oauth2:
-      providers: {}
+      static_providers: []
 server:
   authz:
     api_key: ${AUTHZ_ONLY_SECRET}
@@ -268,29 +268,34 @@ canonical:
     - oauth2:wechat
 federation:
   oidc:
-    enabled: true
-    metadata_url: https://sso.example.com/realms/corporate/.well-known/openid-configuration
-    client_id: authguard
-    client_secret: test-only-secret
-    callback_url: https://app.example.com/auth/federation/oidc/oidc/callback
-    scopes:
-    - openid
-    - profile
-    - email
-    userinfo: true
-    token_introspection:
-      enabled: true
-      endpoint: https://sso.example.com/realms/corporate/protocol/openid-connect/token/introspect
-      accepted_audiences:
-      - customer-growth-analysis-platform
-    identity:
-      subject: $.sub
-      username: $.preferred_username
-      email: $.email
+    static_providers:
+      - id: oidc
+        enabled: true
+        issuer: https://sso.example.com/realms/corporate
+        authorization_endpoint: https://sso.example.com/realms/corporate/protocol/openid-connect/auth
+        token_endpoint: https://sso.example.com/realms/corporate/protocol/openid-connect/token
+        jwks_uri: https://sso.example.com/realms/corporate/protocol/openid-connect/certs
+        client_id: authguard
+        secret_ref: AG_AUTHN_OIDC_CLIENT_SECRET
+        callback_url: https://app.example.com/auth/federation/oidc/oidc/callback
+        scopes:
+        - openid
+        - profile
+        - email
+        userinfo: true
+        token_introspection:
+          enabled: true
+          endpoint: https://sso.example.com/realms/corporate/protocol/openid-connect/token/introspect
+          accepted_audiences:
+          - customer-growth-analysis-platform
+        identity:
+          subject: $.sub
+          username: $.preferred_username
+          email: $.email
   oauth2:
-    enabled: true
-    providers:
-      github:
+    static_providers:
+      - id: github
+        enabled: true
         authorization:
           endpoint: https://github.com/login/oauth/authorize
           scopes:
@@ -309,16 +314,22 @@ federation:
     .expect("provider configuration");
 
     assert_eq!(
-        config
-            .federation
-            .oidc
+        config.federation.oidc.static_providers[0]
             .token_introspection
             .as_ref()
             .expect("introspection")
             .accepted_audiences,
         ["customer-growth-analysis-platform"]
     );
-    assert_eq!(config.federation.oauth2.providers["github"].identity.subject, "$.id");
+    assert_eq!(config.federation.oauth2.static_providers[0].identity.subject, "$.id");
+    assert!(config.federation.oidc.static_providers[0].pkce_enabled);
+    assert!(config.federation.oauth2.static_providers[0].pkce_enabled);
+    let mut federation = config.federation.clone();
+    federation.oidc.static_providers[0].jwks_uri.clear();
+    assert!(validate_federation_authn(&federation).is_err());
+    let mut federation = config.federation.clone();
+    federation.oauth2.static_providers[0].id = "oidc".into();
+    assert!(validate_federation_authn(&federation).is_err());
     assert!(config.canonical.account_linking.support_providers.contains("oidc"));
     assert!(config.canonical.account_linking.support_providers.contains("oauth2:github"));
 }
@@ -329,8 +340,8 @@ fn provider_cannot_declare_account_governance_role() {
         r"
 federation:
   oauth2:
-    providers:
-      github:
+    static_providers:
+      - id: github
         role: secondary
 ",
     )
@@ -715,10 +726,10 @@ fn commented_reference_preserves_opt_in_provider_defaults() {
     validate_authn(&config.authn, &config.cache).unwrap();
     assert!(config.applications.is_empty());
     assert!(config.authn.provider_configs().is_empty());
-    assert!(!config.authn.federation.oauth2.enabled);
+    assert_eq!(config.authn.federation.oauth2.static_providers.len(), 0);
     assert!(!config.authn.federation.ldap.enabled);
-    assert!(!config.authn.federation.oidc.enabled);
-    assert!(!config.authn.federation.saml2.enabled);
+    assert_eq!(config.authn.federation.oidc.static_providers.len(), 0);
+    assert_eq!(config.authn.federation.saml2.static_providers.len(), 0);
     assert!(config.authn.standalone.oidc_server.clients.is_empty());
 }
 
@@ -738,7 +749,7 @@ fn reference_examples_do_not_register_clients_or_providers_in_deployed_configs()
     std::fs::remove_dir_all(directory).unwrap();
     assert!(config.applications.is_empty());
     assert!(config.authn.standalone.oidc_server.clients.is_empty());
-    assert!(config.authn.federation.oauth2.providers.is_empty());
+    assert_eq!(config.authn.federation.oauth2.static_providers.len(), 0);
     assert!(config.authn.standalone.wallet.chains.eip155.is_empty());
 }
 

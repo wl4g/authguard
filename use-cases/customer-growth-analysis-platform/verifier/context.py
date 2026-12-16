@@ -368,9 +368,16 @@ class BaseVerifier:
         method: str = "GET",
         headers: dict[str, str] | None = None,
         json_body: dict | None = None,
+        timeout: float | None = None,
     ) -> tuple[int, str]:
         status, response_body, _ = self._http_response(
-            port, host, path, method=method, headers=headers, json_body=json_body
+            port,
+            host,
+            path,
+            method=method,
+            headers=headers,
+            json_body=json_body,
+            timeout=timeout,
         )
         return (status, response_body)
 
@@ -385,6 +392,7 @@ class BaseVerifier:
         json_body: dict | None = None,
         form_body: dict | None = None,
         follow_redirects: bool = True,
+        timeout: float | None = None,
     ) -> tuple[int, str, object]:
         body = json.dumps(json_body).encode() if json_body is not None else None
         outgoing_headers = {"Host": host, **(headers or {})}
@@ -399,6 +407,8 @@ class BaseVerifier:
             content=body,
             headers=outgoing_headers,
         )
+        if timeout is not None:
+            outgoing.extensions["timeout"] = httpx.Timeout(timeout).as_dict()
         try:
             client = self._http_clients.get(port)
             with nullcontext(client) if client else httpx.Client(
@@ -444,6 +454,7 @@ class BaseVerifier:
         method: str = "GET",
         headers: dict[str, str] | None = None,
         json_body: dict | None = None,
+        timeout: float | None = None,
     ) -> tuple[int, str]:
         return self._http(
             port,
@@ -456,6 +467,7 @@ class BaseVerifier:
                 **(headers or {}),
             },
             json_body=json_body,
+            timeout=timeout,
         )
 
     def _expect_status(self, scenario: str, actual: int, expected: int) -> None:

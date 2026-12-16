@@ -50,6 +50,7 @@ metadata:
     app.kubernetes.io/component: keycloak
 spec:
   replicas: 1
+  progressDeadlineSeconds: 960
   strategy: { type: Recreate }
   selector:
     matchLabels:
@@ -117,7 +118,7 @@ spec:
           startupProbe:
             httpGet: { path: /realms/master, port: https, scheme: HTTPS }
             periodSeconds: 3
-            failureThreshold: 200
+            failureThreshold: 300
           readinessProbe:
             httpGet: { path: /realms/example-corp, port: https, scheme: HTTPS }
             periodSeconds: 5

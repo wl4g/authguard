@@ -13,6 +13,7 @@ use crate::provider::ProviderError;
 pub struct OAuth2LikeEntraIdProvider<T> {
     provider: OAuth2LikeProvider<T>,
     authority: String,
+    pkce_enabled: bool,
 }
 
 impl<T> OAuth2LikeEntraIdProvider<T> {
@@ -51,7 +52,12 @@ impl<T> OAuth2LikeEntraIdProvider<T> {
                 "Entra ID requires one v2 authority and a Graph profile endpoint",
             ));
         }
-        Ok(Self { provider: OAuth2LikeProvider::new("entraid", config, transport)?, authority })
+        let pkce_enabled = config.pkce_enabled;
+        Ok(Self {
+            provider: OAuth2LikeProvider::new("entraid", config, transport)?,
+            authority,
+            pkce_enabled,
+        })
     }
 }
 
@@ -76,23 +82,22 @@ impl<T: ProviderTransport> IProviderAdapter for OAuth2LikeEntraIdProvider<T> {
         redirect_uri: &str,
         state: &str,
     ) -> Result<ProviderAuthorization, ProviderError> {
-        let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
         let mut url = self.authorization_url(client_id, redirect_uri, state)?;
-        url.query_pairs_mut()
-            .append_pair("code_challenge", challenge.as_str())
-            .append_pair("code_challenge_method", "S256");
-        Ok(ProviderAuthorization {
-            url,
-            nonce: None,
-            pkce_verifier: Some(verifier.secret().clone()),
-        })
+        let pkce_verifier = self.pkce_enabled.then(|| {
+            let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
+            url.query_pairs_mut()
+                .append_pair("code_challenge", challenge.as_str())
+                .append_pair("code_challenge_method", "S256");
+            verifier.secret().clone()
+        });
+        Ok(ProviderAuthorization { url, nonce: None, pkce_verifier })
     }
 
     async fn authenticate(
         &self,
         callback: OAuth2LikeCallback,
     ) -> Result<ExternalIdentity, ProviderError> {
-        if callback.pkce_verifier.is_none() {
+        if self.pkce_enabled && callback.pkce_verifier.is_none() {
             return Err(ProviderError::InvalidCredentials("Entra ID requires PKCE"));
         }
         let mut identity = self.provider.authenticate(callback).await?;

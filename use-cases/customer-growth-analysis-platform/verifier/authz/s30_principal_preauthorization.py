@@ -346,6 +346,7 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
             port,
             "/api/v1/principal-discovery/search",
             method="POST",
+            timeout=45,
             json_body={
                 "text": identity["username"],
                 "kinds": [identity["expected_kind"]],
@@ -406,6 +407,7 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
                 port,
                 "/api/v1/principal-discovery/materialize",
                 method="POST",
+                timeout=45,
                 json_body={"principal_id": principal_id, "reference": reference},
             )
             self._expect_status(

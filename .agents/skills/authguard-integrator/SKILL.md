@@ -1,6 +1,12 @@
 ---
 name: authguard-integrator
-description: Integrate AuthGuard into a business service and its React application: discover and vendor the latest stable Helm Chart from GHCR, add an opt-in authguard-middleware.enabled lifecycle, configure AuthN/AuthZ/Web/Gateway/Application values and secrets, wire OIDC user and workload-identity (private_key_jwt) clients, mount partition-first resource entitlement catalogs, optionally add a Hosted Login theme, validate disabled and enabled renders, and run an authorized Kubernetes deployment smoke test.
+description: >-
+  Integrate AuthGuard into a business service and its React application: discover and vendor
+  the latest stable Helm Chart from GHCR, add an opt-in authguard-middleware.enabled lifecycle,
+  configure AuthN/AuthZ/Web/Gateway/Application values and secrets, wire OIDC user and
+  workload-identity (private_key_jwt) clients and email-domain enterprise SSO, mount
+  partition-first resource entitlement catalogs, optionally add a Hosted Login theme,
+  validate disabled and enabled renders, and run an authorized Kubernetes deployment smoke test.
 ---
 
 # AuthGuard Integrator

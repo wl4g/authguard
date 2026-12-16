@@ -60,6 +60,7 @@ pub struct ServerProperties {
 pub struct AuthnServerProperties {
     pub service_name: String,
     pub api_http_bind: SocketAddr,
+    pub federation_admin_secret_ref: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -77,6 +78,7 @@ impl Default for AuthnServerProperties {
         Self {
             service_name: "authguard-authn".into(),
             api_http_bind: SocketAddr::from(([0, 0, 0, 0], 8082)),
+            federation_admin_secret_ref: None,
         }
     }
 }
@@ -280,39 +282,79 @@ impl Default for CanonicalAuthnProperties {
 #[serde(default, deny_unknown_fields)]
 pub struct FederationAuthnProperties {
     pub ldap: LdapAuthnProperties,
-    pub oidc: OidcProviderProperties,
-    pub saml2: super::Saml2ProviderProperties,
-    pub oauth2: OAuthFederationProperties,
+    pub oidc: FederationProtocolProperties<OidcProviderProperties>,
+    pub saml2: FederationProtocolProperties<super::Saml2ProviderProperties>,
+    pub oauth2: FederationProtocolProperties<OAuthProviderProperties>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct OAuthFederationProperties {
-    pub enabled: bool,
-    pub providers: BTreeMap<String, OAuthProviderProperties>,
+pub struct FederationProtocolProperties<T> {
+    pub static_providers: Vec<T>,
+}
+
+impl FederationAuthnProperties {
+    #[must_use]
+    pub fn static_id(&self, id: &str) -> bool {
+        self.oidc.static_providers.iter().any(|provider| provider.id == id)
+            || self.saml2.static_providers.iter().any(|provider| provider.id == id)
+            || self.oauth2.static_providers.iter().any(|provider| provider.id == id)
+    }
+
+    #[must_use]
+    pub fn static_protocol(&self, id: &str) -> Option<&'static str> {
+        if self.oidc.static_providers.iter().any(|provider| provider.enabled && provider.id == id) {
+            Some("oidc")
+        } else if self
+            .saml2
+            .static_providers
+            .iter()
+            .any(|provider| provider.enabled && provider.id == id)
+        {
+            Some("saml2")
+        } else if self
+            .oauth2
+            .static_providers
+            .iter()
+            .any(|provider| provider.enabled && provider.id == id)
+        {
+            Some("oauth2")
+        } else {
+            None
+        }
+    }
 }
 
 impl AuthnProperties {
     #[must_use]
     pub fn provider_configs(&self) -> BTreeMap<String, ProviderProperties> {
-        let mut providers = if self.federation.oauth2.enabled {
-            self.federation
-                .oauth2
-                .providers
-                .iter()
-                .map(|(name, config)| (name.clone(), ProviderProperties::OAuth2(config.clone())))
-                .collect::<BTreeMap<_, _>>()
-        } else {
-            BTreeMap::new()
-        };
-        if self.federation.oidc.enabled {
-            providers.insert("oidc".into(), ProviderProperties::Oidc(self.federation.oidc.clone()));
-        }
-        if self.federation.saml2.enabled {
-            providers
-                .insert("saml2".into(), ProviderProperties::Saml2(self.federation.saml2.clone()));
-        }
-        providers
+        self.federation
+            .oidc
+            .static_providers
+            .iter()
+            .filter(|provider| provider.enabled)
+            .map(|provider| (provider.id.clone(), ProviderProperties::Oidc(provider.clone())))
+            .chain(
+                self.federation
+                    .saml2
+                    .static_providers
+                    .iter()
+                    .filter(|provider| provider.enabled)
+                    .map(|provider| {
+                        (provider.id.clone(), ProviderProperties::Saml2(provider.clone()))
+                    }),
+            )
+            .chain(
+                self.federation
+                    .oauth2
+                    .static_providers
+                    .iter()
+                    .filter(|provider| provider.enabled)
+                    .map(|provider| {
+                        (provider.id.clone(), ProviderProperties::OAuth2Like(provider.clone()))
+                    }),
+            )
+            .collect()
     }
 }
 
@@ -558,14 +600,37 @@ pub enum ProviderProperties {
     Custom(CustomProviderProperties),
 }
 
-/// Standard `OpenID` Connect Authorization Code flow discovered from `issuer`.
+impl ProviderProperties {
+    #[must_use]
+    pub fn display_name(&self) -> Option<&str> {
+        let name = match self {
+            Self::Oidc(provider) => &provider.display_name,
+            Self::Saml2(provider) => &provider.display_name,
+            Self::OAuth2(provider) | Self::OAuth2Like(provider) => &provider.display_name,
+            Self::Custom(_) => return None,
+        };
+        (!name.is_empty()).then_some(name.as_str())
+    }
+}
+
+/// Standard `OpenID` Connect Authorization Code federation with configured endpoints.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OidcProviderProperties {
+    pub id: String,
     pub enabled: bool,
+    pub display_name: String,
+    pub pkce_enabled: bool,
     pub tls: Option<super::ClientTlsProperties>,
-    pub metadata_url: String,
+    pub issuer: String,
+    pub authorization_endpoint: String,
+    pub token_endpoint: String,
+    pub jwks_uri: String,
+    pub userinfo_endpoint: Option<String>,
+    pub id_token_signing_alg_values_supported: Vec<String>,
     pub client_id: String,
+    pub secret_ref: String,
+    #[serde(skip, default)]
     pub client_secret: String,
     pub callback_url: String,
     pub scopes: Vec<String>,
@@ -592,16 +657,41 @@ impl Default for TokenIntrospectionProperties {
 
 /// Configuration-backed OAuth/OAuth-like adapter. Paths are deliberately
 /// limited to simple JSON field paths such as `$.data.user.id`.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OAuthProviderProperties {
+    pub id: String,
+    pub enabled: bool,
+    pub display_name: String,
+    pub pkce_enabled: bool,
     pub tls: Option<super::ClientTlsProperties>,
     pub client_id: String,
+    pub secret_ref: String,
+    #[serde(skip, default)]
     pub client_secret: String,
     pub callback_url: String,
     pub authorization: AuthorizationEndpointProperties,
     pub token: TokenEndpointProperties,
     pub identity: IdentityMappingProperties,
+}
+
+impl Default for OAuthProviderProperties {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            enabled: false,
+            display_name: String::new(),
+            pkce_enabled: true,
+            tls: None,
+            client_id: String::new(),
+            secret_ref: String::new(),
+            client_secret: String::new(),
+            callback_url: String::new(),
+            authorization: AuthorizationEndpointProperties::default(),
+            token: TokenEndpointProperties::default(),
+            identity: IdentityMappingProperties::default(),
+        }
+    }
 }
 
 /// Escape hatch for protocols that cannot be expressed by the bounded
@@ -914,10 +1004,19 @@ impl Default for PostgresProperties {
 impl Default for OidcProviderProperties {
     fn default() -> Self {
         Self {
+            id: String::new(),
             enabled: false,
+            display_name: String::new(),
+            pkce_enabled: true,
             tls: None,
-            metadata_url: String::new(),
+            issuer: String::new(),
+            authorization_endpoint: String::new(),
+            token_endpoint: String::new(),
+            jwks_uri: String::new(),
+            userinfo_endpoint: None,
+            id_token_signing_alg_values_supported: vec!["RS256".into()],
             client_id: String::new(),
+            secret_ref: String::new(),
             client_secret: String::new(),
             callback_url: String::new(),
             scopes: vec!["openid".to_string(), "profile".to_string(), "email".to_string()],
@@ -1454,11 +1553,10 @@ fn validate_support_providers(
     for provider in &linking.support_providers {
         let configured = match provider.as_str() {
             "ldap" => federation.ldap.enabled,
-            "oidc" => federation.oidc.enabled,
-            "saml2" => federation.saml2.enabled,
-            _ => provider.strip_prefix("oauth2:").is_some_and(|name| {
-                federation.oauth2.enabled && federation.oauth2.providers.contains_key(name)
-            }),
+            _ => provider.strip_prefix("oauth2:").map_or_else(
+                || matches!(federation.static_protocol(provider), Some("oidc" | "saml2")),
+                |id| federation.static_protocol(id) == Some("oauth2"),
+            ),
         };
         anyhow::ensure!(
             configured,
@@ -1468,25 +1566,66 @@ fn validate_support_providers(
     Ok(())
 }
 
+/// Validates identifiers used in federation routes and external identity keys.
+#[must_use]
+pub fn valid_federation_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 63
+        && id.as_bytes()[0].is_ascii_lowercase()
+        && id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && !matches!(id, "ldap" | "standalone" | "wallet" | "webauthn" | "mobile")
+}
+
+/// Resolves a protocol-specific secret reference from the `AuthN` role bundle.
+///
+/// # Errors
+/// Rejects invalid references and missing credentials.
+pub fn federation_secret(protocol: &str, reference: &str) -> anyhow::Result<String> {
+    if reference.is_empty() {
+        return Ok(String::new());
+    }
+    let prefix = format!("AG_AUTHN_{}_", protocol.to_ascii_uppercase());
+    anyhow::ensure!(
+        reference.starts_with(&prefix)
+            && reference
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_'),
+        "invalid federation secret_ref for protocol `{protocol}`"
+    );
+    secret_env(reference)
+        .filter(|value| !value.is_empty())
+        .context("federation secret_ref is unavailable")
+}
+
 fn validate_federation_authn(federation: &FederationAuthnProperties) -> anyhow::Result<()> {
-    if federation.saml2.enabled {
-        federation.saml2.validate()?;
-    }
-    if federation.oidc.enabled
-        && (federation.oidc.metadata_url.is_empty()
-            || federation.oidc.client_id.is_empty()
-            || federation.oidc.callback_url.is_empty())
+    let mut ids = BTreeSet::new();
+    for id in federation
+        .oidc
+        .static_providers
+        .iter()
+        .map(|p| &p.id)
+        .chain(federation.saml2.static_providers.iter().map(|p| &p.id))
+        .chain(federation.oauth2.static_providers.iter().map(|p| &p.id))
     {
-        bail!("federation.oidc requires metadata_url, client_id and callback_url");
+        anyhow::ensure!(
+            valid_federation_id(id) && ids.insert(id),
+            "invalid or duplicate federation provider ID `{id}`"
+        );
     }
-    for (enabled, id) in [
-        (federation.ldap.enabled, "ldap"),
-        (federation.oidc.enabled, "oidc"),
-        (federation.saml2.enabled, "saml2"),
-    ] {
-        if enabled && federation.oauth2.enabled && federation.oauth2.providers.contains_key(id) {
-            bail!("OAuth provider name collides with a singleton federation protocol");
-        }
+    for provider in federation.oidc.static_providers.iter().filter(|p| p.enabled) {
+        anyhow::ensure!(
+            !provider.issuer.is_empty()
+                && !provider.authorization_endpoint.is_empty()
+                && !provider.token_endpoint.is_empty()
+                && !provider.jwks_uri.is_empty()
+                && !provider.client_id.is_empty()
+                && !provider.callback_url.is_empty(),
+            "OIDC federation provider `{}` requires explicit issuer, authorization_endpoint, token_endpoint, jwks_uri, client_id and callback_url",
+            provider.id
+        );
+    }
+    for provider in federation.saml2.static_providers.iter().filter(|p| p.enabled) {
+        provider.validate()?;
     }
     Ok(())
 }
@@ -2090,7 +2229,7 @@ impl std::fmt::Debug for OidcProviderProperties {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OidcProviderProperties")
             .field("enabled", &self.enabled)
-            .field("metadata_url", &self.metadata_url)
+            .field("issuer", &self.issuer)
             .field("client_id", &self.client_id)
             .field("callback_url", &self.callback_url)
             .finish_non_exhaustive()

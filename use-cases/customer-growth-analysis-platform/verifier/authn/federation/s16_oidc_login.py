@@ -69,8 +69,8 @@ class E2ES16OidcLoginVerifier(AuthnProtocolVerifier):
             path + "/connect",
             follow_redirects=False,
         )
-        self._expect_status("OIDC connect", status, 200)
-        authorization = parse.urlsplit(json.loads(body)["authorizationUri"])
+        self._expect_status("OIDC connect", status, 302)
+        authorization = parse.urlsplit(headers["Location"])
         query = parse.parse_qs(authorization.query)
         assert query["response_type"] == ["code"] and query[
             "code_challenge_method"
@@ -110,7 +110,7 @@ class E2ES16OidcLoginVerifier(AuthnProtocolVerifier):
                 page.goto(
                     self.authn_issuer + "/auth/login?return_to=/auth/account/security"
                 )
-                page.get_by_test_id("login-provider-" + provider).click()
+                page.get_by_test_id("login-provider-oidc").click()
                 page.locator("#username").fill("authn-protocol-tester", timeout=60000)
                 page.locator("#password").fill("authn-protocol-tester-password")
                 page.locator("#kc-login").click()

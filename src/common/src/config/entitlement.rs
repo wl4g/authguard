@@ -17,7 +17,7 @@ pub struct EntitlementProperties {
     pub bootstrap_approvers: Vec<String>,
     /// L0: platform-owned standard JSON Schema used to validate every L1 file.
     pub schema_file: String,
-    /// L1: business-owned complete entitlement definitions for one service.
+    /// L1: complete entitlement definitions for one service.
     pub definitions_file: String,
     pub tls: ClientTlsProperties,
     #[serde(with = "humantime_serde")]
@@ -31,7 +31,7 @@ impl Default for EntitlementProperties {
             environment: "dev".into(),
             bootstrap_approvers: Vec::new(),
             schema_file: "/etc/authz/schema/entitlement.v1.schema.json".into(),
-            definitions_file: "/etc/authz/entitlement.yaml".into(),
+            definitions_file: "/etc/authz/entitlement.base.yaml".into(),
             tls: ClientTlsProperties::default(),
             request_timeout: Duration::from_secs(3),
         }

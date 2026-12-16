@@ -10,6 +10,7 @@ import json
 import tempfile
 import hashlib
 import base64
+import secrets
 from util.postgres import E2EPostgresChecker
 from string import Template
 from util.docker import E2EDockerDeployer
@@ -704,28 +705,49 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
         def _install_authguard(self) -> None:
             authguard_values = self._authguard_values()
             authguard_values["enabled"] = True
-            values = {
-                "support": {"enabled": False},
-                "authguard-middleware": authguard_values,
-                "global": {
-                    "pki": E2EOtherDefinitions.values(self.environment)["global"][
-                        "pki"
-                    ],
-                    "authguard": {
-                        "themeRevision": "v1",
-                        "themeConfigMap": "{{ .Release.Name }}-authguard-theme-{{ .Values.global.authguard.themeRevision }}",
-                    },
+            globals_values = {
+                "pki": E2EOtherDefinitions.values(self.environment)["global"]["pki"],
+                "authguard": {
+                    "themeRevision": "v1",
+                    "themeConfigMap": "{{ .Release.Name }}-authguard-theme-{{ .Values.global.authguard.themeRevision }}",
                 },
             }
-            self._install_component(
-                "authguard",
-                self.authguard_release,
-                values,
-                "--post-renderer",
-                str(self.post_renderer),
-                "--wait",
-                f"--timeout={self.context.timeout_seconds}s",
+
+            def install(authguard_values: dict) -> None:
+                self._install_component(
+                    "authguard",
+                    self.authguard_release,
+                    {
+                        "support": {"enabled": False},
+                        "authguard-middleware": authguard_values,
+                        "global": globals_values,
+                    },
+                    "--post-renderer",
+                    str(self.post_renderer),
+                    "--wait",
+                    f"--timeout={self.context.timeout_seconds}s",
+                )
+
+            application = authguard_values["authguard"]
+            # The initial Helm install supplies the Gateway API CRDs.
+            # Wait for PostgreSQL and Redis before starting AuthGuard workloads.
+            install(
+                {
+                    **authguard_values,
+                    "envoy_gateway": {
+                        **authguard_values["envoy_gateway"],
+                        "ext_authz": {"enabled": False},
+                    },
+                    "authguard": {
+                        **application,
+                        **{
+                            role: {**application[role], "enabled": False}
+                            for role in ("authn", "authz", "web")
+                        },
+                    },
+                }
             )
+            install(authguard_values)
 
         def _authguard_values(self) -> dict:
             authguard_config = self._authguard_runtime_config()
@@ -805,6 +827,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                         "pullPolicy": "IfNotPresent",
                     },
                     "existingSecret": "",
+                    "password": secrets.token_urlsafe(32),
                     "cluster": {"nodes": 6, "replicas": 1},
                     "persistence": {"enabled": False},
                     "redis": {
@@ -819,7 +842,13 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                             "timeoutSeconds": 10,
                             "failureThreshold": 60,
                         },
-                        "readinessProbe": {"timeoutSeconds": 10},
+                        "customLivenessProbe": {
+                            "tcpSocket": {"port": "tcp-redis"},
+                            "periodSeconds": 10,
+                            "timeoutSeconds": 5,
+                            "failureThreshold": 6,
+                        },
+                        "readinessProbe": {"periodSeconds": 10, "timeoutSeconds": 15},
                     },
                 },
                 "postgresql": {
@@ -876,6 +905,13 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                             "periodSeconds": 3,
                             "failureThreshold": 100,
                         },
+                        "customLivenessProbe": {
+                            "tcpSocket": {"port": "tcp-postgresql"},
+                            "periodSeconds": 10,
+                            "timeoutSeconds": 5,
+                            "failureThreshold": 6,
+                        },
+                        "readinessProbe": {"periodSeconds": 10, "timeoutSeconds": 15},
                     },
                 },
                 "jaeger": {
@@ -1095,7 +1131,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                     "jsonpath={.items[0].metadata.name}",
                 )
             ).output.strip()
-            return self._run(
+            output = self._run(
                 (
                     "kubectl",
                     "exec",
@@ -1113,6 +1149,12 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                     ),
                 )
             ).output.strip()
+            # kubectl can report a discarded WebSocket stream alongside successful stdout.
+            return re.sub(
+                r"(?m)^[EW]\d{4}\s+.*\bwebsocket\.go:\d+\] Unknown stream id \d+, discarding message\n?",
+                "",
+                output,
+            ).strip()
 
     class DockerDeployment(Deployment, E2EDockerDeployer):
         def __init__(self, context: VerificationContext) -> None:
@@ -1352,7 +1394,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             (self.runtime_dir / "entitlement.yaml").write_bytes(
                 (
                     E2EOtherDefinitions.PROJECT_ROOT
-                    / "deploy/helm/authguard/files/entitlement/entitlement-dev.yaml"
+                    / "etc/authz/entitlement.base.yaml"
                 ).read_bytes()
             )
             self._write_gateway_tls()
@@ -1978,7 +2020,8 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
         ):
             raise RuntimeError("mock IdP OAuth2-like endpoints are not exposed")
         runtime = self._authguard_runtime_config()
-        discovery = yaml.safe_load(runtime)["authz"]["principal_discovery"]
+        config = yaml.safe_load(runtime)
+        discovery = config["authz"]["principal_discovery"]
         for protocol, service, port, scheme, field, identity in (
             (
                 "keycloak",
@@ -2000,24 +2043,26 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             provider = discovery[protocol]
             assert provider["enabled"] and protocol == identity and "discovery_id" not in provider
             assert provider[field] == self.service_url(service, port, scheme)
-        required = tuple(
-            "${" + name + "}"
-            for name in (
-                "AG_AUTHN_OIDC_CLIENT_SECRET",
-                "AG_AUTHZ_DISCOVERY_KEYCLOAK_PRIVATE_KEY_BASE64",
-                "AG_AUTHZ_LDAP_BIND_PASSWORD",
-                "AG_AUTHN_LDAP_BIND_PASSWORD",
-                "AG_AUTHN_OAUTH2_GITHUB_SECRET",
-                "AG_AUTHN_OAUTH2_GOOGLE_SECRET",
-                "AG_AUTHN_OAUTH2_WECHAT_SECRET",
-                "AG_AUTHN_OAUTH2_WECOM_SECRET",
-                "AG_AUTHN_OAUTH2_QQ_SECRET",
-                "AG_AUTHZ_API_KEY",
-            )
+        federation = config["authn"]["federation"]
+        oidc = federation["oidc"]["static_providers"][0]
+        assert oidc["secret_ref"] == "AG_AUTHN_OIDC_CLIENT_SECRET"
+        assert "client_secret" not in oidc and "email_domain" not in oidc
+        saml = federation["saml2"]["static_providers"][0]
+        assert saml["signing"]["secret_ref"] == "AG_AUTHN_SAML2_PRIVATE_KEY_BASE64"
+        assert "private_key_base64" not in saml["signing"]
+        for provider in federation["oauth2"]["static_providers"]:
+            assert provider["secret_ref"] == f"AG_AUTHN_OAUTH2_{provider['id'].upper()}_SECRET"
+            assert "client_secret" not in provider and "email_domain" not in provider
+
+        required = (
+            "${AG_AUTHZ_DISCOVERY_KEYCLOAK_PRIVATE_KEY_BASE64}",
+            "${AG_AUTHZ_LDAP_BIND_PASSWORD}",
+            "${AG_AUTHN_LDAP_BIND_PASSWORD}",
+            "${AG_AUTHZ_API_KEY}",
         )
         if missing := [value for value in required if value not in runtime]:
             raise RuntimeError(
-                f"AuthZ discovery runtime configuration is incomplete: {missing}"
+                f"role-owned runtime environment references are incomplete: {missing}"
             )
         with self._forward_service(self.keycloak_service, 8080) as port:
             with request.urlopen(
@@ -2434,8 +2479,8 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             {
                 "iam_table_count": (
                     "(SELECT count(*) FROM information_schema.tables WHERE table_schema='authguard' AND table_name LIKE 'iam_%')",
-                    11,
-                    11,
+                    12,
+                    12,
                 )
             },
         )

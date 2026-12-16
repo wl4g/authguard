@@ -164,10 +164,15 @@ class E2ES41HostedLoginVerifier(BaseVerifier):
                 raise RuntimeError(
                     f"Customer Growth metadata did not expose enabled leaf methods: {standalone}"
                 )
-            if metadata.get("version") != "2" or "methods" in metadata:
-                raise RuntimeError(
-                    "AuthN metadata must use the protocol hierarchy without legacy flags"
-                )
+            federation = metadata["federation"]
+            if (
+                metadata.get("version") != "3"
+                or federation.get("discoverEndpoint") != "/auth/federation/discover"
+                or not all(isinstance(federation.get(protocol), list) for protocol in ("ldap", "oidc", "saml2", "oauth2"))
+                or "methods" in metadata
+                or "sso" in federation
+            ):
+                raise RuntimeError("AuthN metadata must expose the federation v3 contract")
         status, body = self._http(
             self.gateway_port,
             E2EOtherDefinitions.CUSTOMER_GROWTH_FALLBACK_HOST,

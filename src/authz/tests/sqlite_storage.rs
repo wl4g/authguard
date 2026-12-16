@@ -66,9 +66,6 @@ fn sqlite_schema_contains_the_unified_iam_tables() {
     connection
         .execute_batch(authguard_common::storage::SQLITE_IAM_BOOTSTRAP_DML)
         .expect("apply shared authorization DML");
-    connection
-        .execute_batch(authguard_common::storage::SQLITE_ENTITLEMENT_SCHEMA_DDL)
-        .expect("apply resource entitlement DDL");
     let mut statement = connection
         .prepare(
             "SELECT name FROM sqlite_master \
@@ -95,6 +92,7 @@ fn sqlite_schema_contains_the_unified_iam_tables() {
             "iam_role".to_string(),
             "iam_role_action".to_string(),
             "iam_role_binding".to_string(),
+            "iam_federation_provider".to_string(),
         ])
     );
 }
@@ -109,8 +107,5 @@ fn shared_initialization_scripts_are_idempotent_on_sqlite() {
         connection
             .execute_batch(authguard_common::storage::SQLITE_IAM_BOOTSTRAP_DML)
             .expect("apply shared authorization DML");
-        connection
-            .execute_batch(authguard_common::storage::SQLITE_ENTITLEMENT_SCHEMA_DDL)
-            .expect("apply idempotent entitlement DDL");
     }
 }

@@ -14,6 +14,7 @@ from threading import Thread
 import time
 from contextlib import ExitStack
 from verifier.context import BaseVerifier, VerificationContext, VerificationResult
+from util.constant import E2EOtherDefinitions
 from util.process import E2EProcessHelper
 from urllib.parse import urlparse
 from playwright.sync_api import expect, sync_playwright
@@ -36,8 +37,11 @@ class authguard_fixture_handler(BaseHTTPRequestHandler):
             authguard_json = {'principal': {'principalId': 'authguard-browser-reviewer', 'kind': 'USER', 'stableGroupIds': [], 'trustedClaims': {}, 'amr': ['pwd']}}
         elif authguard_path == '/.well-known/authn.json':
             authguard_json = {
-                'version': '2', 'bizApp': None,
-                'federation': {protocol: {'enabled': False, 'providers': []} for protocol in ('ldap', 'oauth2', 'oidc', 'saml2')},
+                'version': '3', 'bizApp': None,
+                'federation': {
+                    **{protocol: [] for protocol in ('ldap', 'oauth2', 'oidc', 'saml2')},
+                    'discoverEndpoint': '/auth/federation/discover',
+                },
                 'standalone': {
                     'oidcServer': {'enabled': False},
                     'password': {'enabled': True, 'totp': {'enabled': False}, 'loginEndpoint': '/auth/password/verify', 'registrationEndpoint': '/auth/password/register', 'registration': {'public': {'enabled': False, 'siteKey': '', 'widgetScript': '', 'action': 'registration'}, 'invitation': {'enabled': True}, 'challengeTtlSeconds': 3600, 'activationInfoEndpoint': '/auth/password/activation/info', 'activationChallengeEndpoint': '/auth/password/activation/challenge', 'activationVerifyEndpoint': '/auth/password/activation/verify', 'linkEndpoint': '/auth/password/link'}},
@@ -913,7 +917,7 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
         self.authguard_policy_no_errors()
         self.details.append('Controlled props override global setters; uncontrolled items follow setters/system media, and subsequent item choices synchronize host and future management mounts without a stale global preference.')
 
-    def authguard_check_23_metadata_leaf_flags(self):
+    def authguard_check_23_federation_metadata(self):
         authguard_page = self.authguard_page
         authguard_url = self.authguard_standalone_origin
         authguard_original = authguard_page.request.get(authguard_url + '/.well-known/authn.json').json()
@@ -924,24 +928,33 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
             authguard_meta = json.loads(json.dumps(authguard_original))
             for authguard_method in ('password', 'webauthn', 'wallet', 'oidcServer'):
                 authguard_meta['standalone'][authguard_method]['enabled'] = False
+            authguard_meta['federation'] = {protocol: [] for protocol in ('ldap', 'oidc', 'saml2', 'oauth2')}
             return authguard_meta
 
         authguard_current['value'] = authguard_empty()
         authguard_page.goto(authguard_url + '/login', wait_until='domcontentloaded')
         expect(authguard_page.locator('.authguard-login-card')).to_have_attribute('aria-busy', 'false')
-        for authguard_test_id in ('login-password-submit', 'login-webauthn', 'login-wallet'):
+        for authguard_test_id in ('login-password-submit', 'login-webauthn', 'login-wallet', 'login-sso'):
             expect(authguard_page.get_by_test_id(authguard_test_id)).to_have_count(0)
         for authguard_protocol in ('oauth2', 'oidc', 'saml2'):
-            for authguard_group_enabled, authguard_provider_enabled in ((True, False), (False, True), (True, True)):
-                authguard_meta = authguard_empty()
-                authguard_meta['federation'][authguard_protocol] = {'enabled': authguard_group_enabled, 'providers': [{'enabled': authguard_provider_enabled, 'id': 'corporate-' + authguard_protocol, 'issuer': 'https://idp.example', 'authorizationEndpoint': '/auth/federation/' + authguard_protocol + '/corporate/connect'}]}
-                authguard_current['value'] = authguard_meta
-                authguard_page.goto(authguard_url + '/login', wait_until='domcontentloaded')
-                expect(authguard_page.locator('.authguard-login-card')).to_have_attribute('aria-busy', 'false')
-                expect(authguard_page.get_by_test_id('login-provider-corporate-' + authguard_protocol)).to_have_count(int(authguard_group_enabled and authguard_provider_enabled))
+            authguard_meta = authguard_empty()
+            provider_id = 'corporate-' + authguard_protocol
+            authguard_meta['federation'][authguard_protocol] = [{
+                'id': provider_id,
+                'endpoint': f'/auth/federation/{authguard_protocol}/{provider_id}/connect',
+            }]
+            authguard_current['value'] = authguard_meta
+            authguard_page.goto(authguard_url + '/login', wait_until='domcontentloaded')
+            expect(authguard_page.get_by_test_id('login-provider-' + provider_id)).to_have_count(1)
 
         authguard_meta = authguard_empty()
-        authguard_meta['federation']['ldap'] = {'enabled': True, 'providers': [{'enabled': True, 'id': 'directory', 'issuer': 'urn:directory', 'loginEndpoint': '/auth/federation/ldap/verify', 'totp': {'enabled': True}}]}
+        authguard_meta['federation']['discoverEndpoint'] = '/auth/federation/discover'
+        authguard_current['value'] = authguard_meta
+        authguard_page.goto(authguard_url + '/login', wait_until='domcontentloaded')
+        expect(authguard_page.get_by_test_id('login-sso')).to_have_count(1)
+
+        authguard_meta = authguard_empty()
+        authguard_meta['federation']['ldap'] = [{'id': 'ldap', 'loginEndpoint': '/auth/federation/ldap/verify', 'totp': {'enabled': True}}]
         authguard_current['value'] = authguard_meta
         authguard_page.goto(authguard_url + '/login', wait_until='domcontentloaded')
         expect(authguard_page.locator('.authguard-login-card')).to_have_attribute('aria-busy', 'false')
@@ -956,10 +969,10 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
         expect(authguard_page.get_by_test_id('login-password')).to_have_count(0)
         authguard_page.get_by_test_id('login-id').fill('passkey-user')
         expect(authguard_page.get_by_test_id('login-webauthn')).to_be_enabled()
-        self.details.append('Metadata v2 leaf flags independently control password, passkey and each federation provider; group and provider flags must both allow the method. LDAP-only TOTP and passkey-only identifiers render correctly.')
+        self.details.append('Metadata v3 renders static federation providers and one email-based SSO button. LDAP-only TOTP and passkey-only identifiers render correctly.')
 
     def authguard_check_24_profile_remote_and_self_service(self):
-        catalog = json.loads((authguard_root / 'etc/entitlement-urns-example.json').read_text())
+        catalog = json.loads(E2EOtherDefinitions.ENTITLEMENT_CATALOG_PATH.read_text())
         history = []
         grants = []
         approver = {'enabled': False}

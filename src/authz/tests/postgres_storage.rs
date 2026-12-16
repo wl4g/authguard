@@ -18,7 +18,9 @@ async fn postgres_implements_the_normalized_authorization_repository_contract() 
     };
     let pool = PgPool::connect(&url).await.expect("connect PostgreSQL schema inspector");
     sqlx::raw_sql(
-        "DROP TABLE IF EXISTS iam_credential, iam_principal_identity, iam_role_binding, \
+        "DROP TABLE IF EXISTS iam_federation_provider, iam_entitlement_grant, \
+         iam_entitlement_request, iam_entitlement_definition, iam_entitlement_approver, \
+         iam_credential, iam_principal_identity, iam_role_binding, \
          iam_role_action, iam_role, iam_action, iam_principal CASCADE",
     )
     .execute(&pool)
@@ -46,11 +48,16 @@ async fn postgres_implements_the_normalized_authorization_repository_contract() 
         vec![
             "iam_action",
             "iam_credential",
+            "iam_entitlement_approver",
+            "iam_entitlement_definition",
+            "iam_entitlement_grant",
+            "iam_entitlement_request",
             "iam_principal",
             "iam_principal_identity",
             "iam_role",
             "iam_role_action",
             "iam_role_binding",
+            "iam_federation_provider",
         ]
     );
 

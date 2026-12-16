@@ -53,6 +53,7 @@ fn config() -> OAuthProviderProperties {
         client_id: String::new(),
         client_secret: String::new(),
         callback_url: String::new(),
+        ..Default::default()
     }
 }
 

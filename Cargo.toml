@@ -62,7 +62,7 @@ sha2 = "0.10"
 siwx = { version = "0.6.1", features = ["serde"] }
 siwx-evm = { version = "0.6.1", features = ["eip1271", "eip6492"] }
 siwx-svm = "0.6.1"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "sqlite", "postgres", "macros", "migrate", "json", "uuid"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "sqlite", "postgres", "macros", "migrate", "json", "uuid", "chrono"] }
 thiserror = "2.0"
 time = "0.3"
 tokio = { version = "1.47", features = ["macros", "rt-multi-thread", "net", "signal", "sync"] }

@@ -66,7 +66,7 @@ src/common/src/storage/       底层按 SQLite/PostgreSQL、上层按 IAM 主实
 src/common/src/cache          Memory/Redis IAuthorizationCache（仅 opaque scope-token context）
 src/common/src/utils      AuthN/AuthZ 共用的 HTTP 匹配、JWT 等工具
 src/common/src/apm        AuthN/AuthZ 共用的 OTel、Prometheus 与运行时诊断
-migration/20260904195419/{postgres,sqlite}/  按数据库分目录的 IAM DDL/DML（含 AuthN identity binding 与 AuthZ policy）
+migration/{postgres,sqlite}/  按数据库分目录的 IAM DDL/DML（含 AuthN identity binding 与 AuthZ policy）
 src/sdk             Java、Go、Python、Rust workload SDK
 ```
 
@@ -93,7 +93,7 @@ AuthN 与 AuthZ 共用的唯一主配置为 `etc/authguard.yaml`，容器使用
 - `storage`：SQLite 或 PostgreSQL；本地默认 SQLite，生产多副本使用 PostgreSQL。
 - `cache`：Memory 或 Redis Cluster；本地默认 Memory，Helm 默认 Redis Cluster。
 
-AuthN/AuthZ schema 初始化按数据库加载 `migration/20260904195419/{postgres,sqlite}/` 下的
+AuthN/AuthZ schema 初始化按数据库加载 `migration/{postgres,sqlite}/` 下的
 `init.ddl.sql` 与 `init.dml.sql`；
 两者共用配置文件、migration 和 datastore，但数据库职责和 crate 依赖不耦合。
 
