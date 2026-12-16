@@ -101,7 +101,8 @@ spec:
           startupProbe:
             tcpSocket: {port: ldaps}
             periodSeconds: 2
-            failureThreshold: 60
+            # A cold directory initializes its persisted database before opening LDAPS.
+            failureThreshold: 300
           readinessProbe:
             tcpSocket: {port: ldaps}
             periodSeconds: 5

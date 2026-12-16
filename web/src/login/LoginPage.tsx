@@ -1,7 +1,7 @@
-import { Fingerprint, Github, KeyRound, MessageCircle, ScanFace, Shield, Sparkles } from 'lucide-react'
+import { ArrowRight, Fingerprint, Github, KeyRound, MessageCircle, ScanFace, Shield, Sparkles } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { authn, metadata as loadMetadata, type AuthnMetadata, type FederationProviderMetadata, type CeremonyResponse } from '../core/api'
+import { authn, authnUrl, discoverFederation, metadata as loadMetadata, type AuthnMetadata, type StaticProviderMetadata, type CeremonyResponse } from '../core/api'
 import { useI18n } from '../shared/i18n'
 import { useApplicationTheme } from '../shared/ApplicationTheme'
 import { Preferences } from '../shared/Preferences'
@@ -28,17 +28,19 @@ export function LoginPage() {
   const [login, setLogin] = useState('')
   const [password, setPassword] = useState('')
   const [totp, setTotp] = useState('')
+  const [ssoOpen, setSsoOpen] = useState(false)
+  const [businessEmail, setBusinessEmail] = useState('')
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
 
   useEffect(() => { loadMetadata().then(async value => {
-    setMeta(value); if (value.federation.ldap.enabled && value.federation.ldap.providers.some(provider => provider.enabled)) setPasswordSource('ldap')
+    setMeta(value); if (value.federation.ldap.length) setPasswordSource('ldap')
     if (value.standalone.oidcServer.enabled && !pendingAuthorization && !authorizationStarted.current) {
       authorizationStarted.current = true; setBusy('oidc')
       await beginAuthorization(value.standalone.oidcServer, returnTo)
     }
   }).catch(() => { setError(t('apiError')); setBusy(''); authorizationStarted.current = false }) }, [])
-  const ldapProvider = meta?.federation.ldap.enabled ? meta.federation.ldap.providers.find(provider => provider.enabled) : undefined
+  const ldapProvider = meta?.federation.ldap[0]
   function authenticated(result: CeremonyResponse) {
     if (hosted) {
       // AuthN has already normalized this to an allow-listed same-origin path.
@@ -78,18 +80,41 @@ export function LoginPage() {
     finally { setBusy('') }
   }
 
-  async function federationLogin(provider: FederationProviderMetadata) {
+  function federationLogin(provider: StaticProviderMetadata) {
     setError(''); setBusy(provider.id)
+    redirectToProvider(provider.endpoint)
+  }
+
+  function redirectToProvider(endpoint: string) {
+    const query = new URLSearchParams({ return_to: returnTo || '/' })
+    window.location.assign(authnUrl(`${endpoint}?${query}`))
+  }
+
+  const discoverEndpoint = meta?.federation.discoverEndpoint
+  const federatedProviders = meta
+    ? [...meta.federation.oauth2, ...meta.federation.oidc, ...meta.federation.saml2]
+    : []
+
+  async function ssoLogin(event: FormEvent) {
+    event.preventDefault()
+    if (!discoverEndpoint) return
+    setBusy('sso'); setError('')
     try {
-      const result = await authn<{ authorizationUri: string }>(`${provider.authorizationEndpoint}?return_to=${encodeURIComponent(returnTo || '/')}`)
-      window.location.assign(result.authorizationUri)
+      const domain = businessEmail.slice(businessEmail.lastIndexOf('@') + 1)
+      const provider = await discoverFederation(discoverEndpoint, domain)
+      if (provider) {
+        redirectToProvider(provider.endpoint)
+        return
+      }
+      if (meta?.standalone.password.enabled) {
+        setPasswordSource('standalone')
+        setPassword(''); setTotp('')
+      }
+      setSsoOpen(false); setError(t('ssoUnavailable')); setBusy('')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('apiError')); setBusy('')
     }
   }
-
-  const federatedProviders = meta ? [meta.federation.oauth2, meta.federation.oidc, meta.federation.saml2]
-    .filter(protocol => protocol.enabled).flatMap(protocol => protocol.providers.filter(provider => provider.enabled)) : []
 
   // Application branding belongs only to the hosted relying-party surface.
   // The AuthGuard Dashboard keeps its own brand even if it shares a hostname in
@@ -115,7 +140,11 @@ export function LoginPage() {
           if (!meta.standalone.oidcServer.enabled) return
           setBusy('oidc'); setError('')
           void beginAuthorization(meta.standalone.oidcServer, returnTo).catch(() => { setError(t('apiError')); setBusy('') })
-        }}>{busy ? t('connecting') : t('login')}</button> : <>
+        }}>{busy ? t('connecting') : t('login')}</button> : ssoOpen ? <form onSubmit={ssoLogin}>
+          <label>{t('businessEmail')}<input data-testid="login-sso-email" type="email" autoComplete="email" autoFocus value={businessEmail} maxLength={254} placeholder={t('businessEmailPlaceholder')} onChange={event => setBusinessEmail(event.target.value)} disabled={busy !== ''} required /></label>
+          <button data-testid="login-sso-continue" className="authguard-primary" disabled={busy !== ''}>{busy === 'sso' ? t('connecting') : t('continueLogin')}<ArrowRight size={18}/></button>
+          <button type="button" className="authguard-back-link" disabled={busy !== ''} onClick={() => { setSsoOpen(false); setError('') }}>{t('cancel')}</button>
+        </form> : <>
         {(meta.standalone.password.enabled || !!ldapProvider) && <form onSubmit={passwordLogin}>
           {ldapProvider && meta?.standalone.password.enabled && <label>{t('provider')}<select data-testid="login-password-source" value={passwordSource} disabled={busy !== ''} onChange={event => { setPasswordSource(event.target.value as 'standalone' | 'ldap'); setPassword(''); setTotp('') }}><option value="ldap">{t('directoryAccount')}</option><option value="standalone">{t('standaloneAccount')}</option></select></label>}
           <label>{t('loginId')}<input data-testid="login-id" autoComplete="username" value={login} onChange={event => setLogin(event.target.value)} required /></label>
@@ -126,10 +155,13 @@ export function LoginPage() {
         {!meta.standalone.password.enabled && !ldapProvider && meta.standalone.webauthn.enabled && <label>{t('loginId')}<input data-testid="login-id" autoComplete="username" value={login} onChange={event => setLogin(event.target.value)} required /></label>}
         {meta?.standalone.webauthn.enabled && <button data-testid="login-webauthn" className="authguard-auth-method" disabled={busy !== '' || !login} onClick={passkeyLogin}><ScanFace size={19}/><span>{t('passkey')}</span><i>FIDO2</i></button>}
         {meta.standalone.wallet.enabled && <Suspense fallback={null}><WalletLogin metadata={meta} returnTo={returnTo} onAuthenticated={authenticated}/></Suspense>}
-        {!!federatedProviders.length && <><div className="authguard-divider"><span>{t('orFederated')}</span></div><div className="authguard-provider-grid">{federatedProviders.map(provider => <button data-testid={`login-provider-${provider.id.toLowerCase()}`} key={provider.id} disabled={busy !== ''} onClick={() => void federationLogin(provider)}>{providerMark[provider.id.toLowerCase()] || <Shield/>}<span>{provider.id === 'entraid' ? 'Microsoft Entra ID' : provider.id}</span></button>)}</div></>}
+        {(discoverEndpoint || !!federatedProviders.length) && <><div className="authguard-divider"><span>{t('orFederated')}</span></div><div className="authguard-provider-grid">
+          {discoverEndpoint && <button type="button" data-testid="login-sso" disabled={busy !== ''} onClick={() => { setSsoOpen(true); setError('') }}><Shield/><span>SSO</span></button>}
+          {federatedProviders.map(provider => <button data-testid={`login-provider-${provider.id.toLowerCase()}`} key={provider.id} disabled={busy !== ''} onClick={() => void federationLogin(provider)}>{providerMark[provider.id.toLowerCase()] || <Shield/>}<span>{provider.displayName || (provider.id === 'entraid' ? 'Microsoft Entra ID' : provider.id)}</span></button>)}
+        </div></>}
         </>}
-        {meta?.standalone.password.registration.public.enabled && <Link className="authguard-back-link" data-testid="registration-open" to="/auth/register">{t('registrationOpen')}</Link>}
-        {error && <div className="authguard-error-banner">{error}</div>}
+        {!ssoOpen && meta?.standalone.password.registration.public.enabled && <Link className="authguard-back-link" data-testid="registration-open" to="/auth/register">{t('registrationOpen')}</Link>}
+        {error && <div className="authguard-error-banner" role="alert">{error}</div>}
         <div className="authguard-proof-line"><span/><small>{hosted ? t('authguard_secured_by') : t('authguard_auth_boundary')}</small></div>
       </div>
     </div>

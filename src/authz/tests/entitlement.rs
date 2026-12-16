@@ -220,6 +220,19 @@ fn l0_schema_accepts_the_record_contract() {
 }
 
 #[test]
+fn builtin_authguard_catalog_passes_schema_and_record_validation() {
+    let catalog: serde_json::Value = serde_yaml::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../etc/authz/entitlement.base.yaml"
+    )))
+    .unwrap();
+    jsonschema::validator_for(&schema_value()).unwrap().validate(&catalog).unwrap();
+    let definitions: EntitlementDefinitions = serde_json::from_value(catalog).unwrap();
+    definitions.validate().unwrap();
+    assert_eq!(definitions.service, "authguard");
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn four_gates_apply_priority_and_conditions() {
     let definitions = definitions();

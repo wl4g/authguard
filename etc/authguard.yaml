@@ -11,6 +11,7 @@ server:
   authn:
     service_name: authguard-authn
     api_http_bind: 0.0.0.0:8082
+    # federation_admin_secret_ref: AG_AUTHN_FEDERATION_ADMIN_KEY
   authz:
     service_name: authguard-authz
     api_http_bind: 0.0.0.0:9090 # null disables the administration HTTP API
@@ -308,50 +309,57 @@ authn:
     #   allow_insecure: false
     # # The Federation Authentication method of OIDC configuration.
     # oidc:
-    #   enabled: false
-    #   metadata_url: https://sso.example.com/realms/example/.well-known/openid-configuration
-    #   client_id: example-authguard
-    #   client_secret: "${AG_AUTHN_OIDC_CLIENT_SECRET}"
-    #   callback_url: https://auth.example.com/auth/federation/oidc/oidc/callback
-    #   tls:
-    #     enabled: true
-    #     trust_ca_cert_base64: "${AG_AUTHN_OIDC_TLS_CA}"
-    #   scopes: [openid, profile, email]
-    #   userinfo: true
-    #   token_introspection:
-    #     enabled: false
-    #     endpoint: https://sso.example.com/realms/example/protocol/openid-connect/token/introspect
-    #     accepted_audiences:
-    #     - example-authguard
-    #   identity:
-    #     subject: $.sub
-    #     username: $.preferred_username
-    #     email: $.email
+    #   static_providers:
+    #     - id: oidc
+    #       enabled: false
+    #       issuer: "https://sso.example.com/realms/example"
+    #       authorization_endpoint: "https://sso.example.com/realms/example/protocol/openid-connect/auth"
+    #       token_endpoint: "https://sso.example.com/realms/example/protocol/openid-connect/token"
+    #       jwks_uri: "https://sso.example.com/realms/example/protocol/openid-connect/certs"
+    #       userinfo_endpoint: "https://sso.example.com/realms/example/protocol/openid-connect/userinfo"
+    #       client_id: example-authguard
+    #       secret_ref: AG_AUTHN_OIDC_CLIENT_SECRET
+    #       callback_url: https://auth.example.com/auth/federation/oidc/oidc/callback
+    #       tls:
+    #         enabled: true
+    #         trust_ca_cert_base64: "${AG_AUTHN_OIDC_TLS_CA}"
+    #       scopes: [openid, profile, email]
+    #       token_introspection:
+    #         enabled: false
+    #         endpoint: https://sso.example.com/realms/example/protocol/openid-connect/token/introspect
+    #         accepted_audiences:
+    #         - example-authguard
+    #       identity:
+    #         subject: $.sub
+    #         username: $.preferred_username
+    #         email: $.email
     # # The Federation Authentication method of SAML2 configuration.
     # saml2:
-    #   enabled: false
-    #   entity_id: https://auth.example.com
-    #   metadata_url: https://sso.example.com/realms/example/protocol/saml/descriptor
-    #   metadata_base64: ''
-    #   callback_url: https://auth.example.com/auth/federation/saml2/saml2/callback
-    #   tls:
-    #     enabled: true
-    #     trust_ca_cert_base64: "${AG_AUTHN_SAML2_TLS_CA}"
-    #   signing:
-    #     private_key_base64: "${AG_AUTHN_SAML2_PRIVATE_KEY_BASE64}"
-    #     certificate_base64: "${AG_AUTHN_SAML2_CERTIFICATE_BASE64}"
-    #   name_id_format: urn:oasis:names:tc:SAML:2.0:nameid-format:persistent
-    #   attribute_mapping:
-    #     tenant_id: tenant
-    #   request_timeout: 10s
-    #   allow_insecure_http: false
+    #   static_providers:
+    #     - id: saml2
+    #       enabled: false
+    #       entity_id: https://auth.example.com
+    #       idp_metadata_url: https://sso.example.com/realms/example/protocol/saml/descriptor
+    #       metadata_base64: ''
+    #       callback_url: https://auth.example.com/auth/federation/saml2/saml2/callback
+    #       tls:
+    #         enabled: true
+    #         trust_ca_cert_base64: "${AG_AUTHN_SAML2_TLS_CA}"
+    #       signing:
+    #         secret_ref: AG_AUTHN_SAML2_PRIVATE_KEY_BASE64
+    #         certificate_base64: "${AG_AUTHN_SAML2_CERTIFICATE_BASE64}"
+    #       name_id_format: urn:oasis:names:tc:SAML:2.0:nameid-format:persistent
+    #       attribute_mapping:
+    #         tenant_id: tenant
+    #       request_timeout: 10s
+    #       allow_insecure_http: false
     # # The Federation Authentication method of OAuth2.1 configuration.
     # oauth2:
-    #   enabled: false
-    #   providers:
-    #     github:
+    #   static_providers:
+    #     - id: github
+    #       enabled: false
     #       client_id: example-github
-    #       client_secret: ${AG_AUTHN_OAUTH2_GITHUB_SECRET}
+    #       secret_ref: AG_AUTHN_OAUTH2_GITHUB_SECRET
     #       callback_url: https://auth.example.com/auth/federation/oauth2/github/callback
     #       authorization:
     #         endpoint: https://idp.example.com/github/login/oauth/authorize
@@ -379,9 +387,10 @@ authn:
     #       tls:
     #         enabled: true
     #         trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_GITHUB_TLS_CA}
-    #     google:
+    #     - id: google
+    #       enabled: false
     #       client_id: example-google
-    #       client_secret: ${AG_AUTHN_OAUTH2_GOOGLE_SECRET}
+    #       secret_ref: AG_AUTHN_OAUTH2_GOOGLE_SECRET
     #       callback_url: https://auth.example.com/auth/federation/oauth2/google/callback
     #       authorization:
     #         endpoint: https://idp.example.com/google/o/oauth2/v2/auth
@@ -537,10 +546,10 @@ authz:
   entitlement:
     enabled: false
     environment: dev
-    # L0 is a standard JSON Schema maintained by business-side platform architects; L1 is the
-    # business definitions file. L1 must pass L0 validation before registration.
+    # L0 defines the policy-record schema. L1 is the API or business resource catalog
+    # for one service and must pass L0 validation before registration.
     schema_file: /etc/authz/schema/entitlement.v1.schema.json
-    definitions_file: /etc/authz/entitlement.yaml
+    definitions_file: /etc/authz/entitlement.base.yaml
     # System bootstrap approvers: stable Authguard USER Principal IDs, with no
     # email or employee-number correlation. Additional approvers are managed at
     # runtime through /api/v1/entitlement/approvers; bootstrap entries cannot be

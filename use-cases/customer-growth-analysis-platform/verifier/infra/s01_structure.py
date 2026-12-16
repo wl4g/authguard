@@ -352,6 +352,7 @@ class E2ES01StructureVerifier(BaseVerifier):
         )
         source_files = (
             source_chart / "values.yaml",
+            source_chart / "files/entitlement/entitlement.base.yaml",
             *(source_chart / "templates").rglob("*.yaml"),
             *(source_chart / "templates").rglob("*.tpl"),
         )

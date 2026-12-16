@@ -234,18 +234,20 @@ and configured workload `principal_id` values must be UUID v7, obtained from Pri
 codes, SDK TLS/cache/rotation, disabled Principals and absence of browser cookies on workload
 responses through the unified E2E runner (scenario 04); retain the deployed workload/notification (24) and user row-policy (31) cases as well.
 
-Capability discovery uses metadata v2: `bizApp`, `federation.{ldap,oauth2,oidc,saml2}.{enabled,providers}`,
-and the leaf `enabled` flags in `standalone.{password,webauthn,wallet,oidc_server,mobile}`. UI integrations must
-honor both protocol and provider flags. Native RP settings live in `standalone.oidc_server`; no flat
-`methods` or provider aliases exist. Service CLI accepts only `--config` / `-c` for configuration;
+Capability discovery uses metadata v3. Read the enabled static arrays in
+`federation.{ldap,oauth2,oidc,saml2}`, `federation.discoverEndpoint`, and the standalone
+`enabled` flags. Configure static providers under their protocol's `static_providers` list
+and register the callback path for each stable ID. Supply OIDC endpoints explicitly and use
+`secret_ref` from the AuthN secret bundle. Native RP settings live in `standalone.oidc_server`.
 AuthN's socket comes from `server.authn.api_http_bind`.
 
-For SAML, configure the single `authn.federation.saml2` entry with `entity_id`, exact `callback_url`,
-and trusted HTTPS `metadata_url` or encoded `metadata_base64`. Register its `/metadata` SP descriptor
-with the IdP; `/connect` and `/link` start Redirect Web SSO, `/callback` receives POST assertions.
-Inject paired SP `signing.private_key_base64`/`signing.certificate_base64` through the AuthN env
-bundle; request signing is required when the IdP requests it. Signed assertions, original-request
-and browser binding, lifetime, audience/recipient and shared-cache replay checks are mandatory.
+For email-based SSO, verify the customer's domain ownership, then register the provider and
+`email_domain` via `POST /api/federation/providers` on the private AuthN management listener.
+Set `server.authn.federation_admin_secret_ref` for the onboarding client. Verify discovery,
+the protocol callback and password fallback through the actual Gateway.
+For SAML, register the SP `/metadata` descriptor with the IdP. Configure `entity_id`,
+`callback_url`, and `idp_metadata_url` or explicit trusted SSO endpoints and certificates.
+Use `signing.secret_ref` with the SP signing certificate when requested by the IdP.
 SAML also establishes only an AS session; business tokens still come from `/auth/oidc/token`.
 Publish overlapping IdP certificates and roll AuthN before removing the old key. Artifact/ECP,
 unsolicited login, encrypted/multiple assertions and SLO are not advertised or accepted.
@@ -254,8 +256,7 @@ unsolicited login, encrypted/multiple assertions and SLO are not advertised or a
 
 Keep runtime AuthN sections ordered `canonical`, `resign`, `standalone`, `federation`.
 `canonical` owns token signing and account linking; root `applications` is shared by Web/AuthN/AuthZ; standalone owns local
-password/TOTP, OIDC, wallet and WebAuthn. Federation contains one LDAP/OIDC/SAML server
-and the OAuth2 provider map at `authn.federation.oauth2.providers`. Configuration keys
+password/TOTP, OIDC, wallet and WebAuthn. Federation configures LDAP user bind and static provider lists under OIDC, SAML2 and OAuth2. Configuration keys
 are snake_case; protocol attribute values and standard claims keep their wire spelling.
 
 AuthZ is ordered `principal_discovery`, `identity`, `entitlement`, `scope_delivery`. Discovery LDAP,
@@ -299,6 +300,6 @@ unified runner (scenario 25), plus the real activation UI in scenario 40.
 
 ## 9. Enterprise resource entitlement
 
-HR/ServiceNow owns corporate directory/group provisioning; AuthGuard maps stable identities and consumes trusted group functional grants. Fine data access belongs to the business platform. Policy URNs use `urn:iam:<partition>:<region>:<service>:<tenant>:<resource-path>`: `partition` is the default non-interoperable legal/compliance isolation domain (for example `global` or `cn`), `region` may use `global` when it is irrelevant, the fixed service must equal the L1 `service`, and only resource-path segments accept `*` (anywhere) or a trailing `**`. Deployment environment belongs in record conditions, never in the URN. Canonical USER tokens carry `partition`, `tenant`, `region` and `authguard_scope`; the Gateway enforces the partition, service-audience, tenant, region and path/method/scope/condition gates, with Redis caching the identity sets. When enabled, configure `authz.entitlement` with canonical USER `bootstrap_approvers` (deployment root approvers), `schema_file`, `definitions_file`, verified AuthN-session TLS trust and timeout. Additional approvers are managed at runtime via `/api/v1/entitlement/approvers`. L0 is a standard JSON Schema maintained by platform architects; L1 is the business definitions file. L0 and a default catalog are packaged with the image; select the complete environment catalog with `--set authguard-middleware.authguard.environment=dev|staging|pprd|prod`, which renders `files/entitlement/entitlement-<environment>.yaml` at `authguard-middleware.authguard.entitlement.mountPath`. Startup compiles L0, validates L1 and upserts only accepted definitions; a schema violation rejects registration with the failing instance path. Business services compile granted records into driver-bound row predicates with the AuthZ SDK entitlement entry points (`currentScopeForTable`, `compileEntitlementScope` and language equivalents); never concatenate URN values into SQL.
+HR/ServiceNow owns corporate directory/group provisioning; AuthGuard maps stable identities and consumes trusted group functional grants. Fine data access belongs to the business platform. Policy URNs use `urn:iam:<partition>:<region>:<service>:<tenant>:<resource-path>`: `partition` is the default non-interoperable legal/compliance isolation domain (for example `global` or `cn`), `region` may use `global` when it is irrelevant, the fixed service must equal the L1 `service`, and only resource-path segments accept `*` (anywhere) or a trailing `**`. Deployment environment belongs in record conditions, never in the URN. Canonical USER tokens carry `partition`, `tenant`, `region` and `authguard_scope`; the Gateway enforces the partition, service-audience, tenant, region and path/method/scope/condition gates, with Redis caching the identity sets. When enabled, configure `authz.entitlement` with canonical USER `bootstrap_approvers` (deployment root approvers), `schema_file`, `definitions_file`, verified AuthN-session TLS trust and timeout. Additional approvers are managed at runtime via `/api/v1/entitlement/approvers`. L0 is a standard JSON Schema maintained by platform architects; L1 is the business definitions file. The image packages L0 and the AuthGuard API catalog. For a business integration, add the complete L1 file at `files/entitlement/entitlement-<environment>.yaml` inside the AuthGuard Chart and select it with `--set authguard-middleware.authguard.environment=dev|staging|pprd|prod`. The Chart mounts the selected catalog at `authguard-middleware.authguard.entitlement.mountPath`. Startup compiles L0, validates L1 and upserts only accepted definitions; a schema violation rejects registration with the failing instance path. Business services compile granted records into driver-bound row predicates with the AuthZ SDK entitlement entry points (`currentScopeForTable`, `compileEntitlementScope` and language equivalents); never concatenate URN values into SQL.
 
 Mount `authguard/ProfileMenuItem` in the business header and navigate to a host-owned slot loading `authguard/Profile`. Cookie sessions work at the first-party Gateway origin; other hosts may pass their current canonical USER token in `authguard_access_token` in memory. Never supply a management key to employee requests. The profile includes request history, withdrawal, one-step approvals and administrator grant/revocation; self-approval and direct self-grants are denied. Approval only intersects current functional RoleBinding data scope, preserves denies and never grants an Action. Re-login refreshes LDAP groups; current grants apply on the next protected check, subject to already-issued scope TTLs. Preserve existing `scope_delivery` settings and verify scenario 33 plus real production remotes in 42 through the unified runner.

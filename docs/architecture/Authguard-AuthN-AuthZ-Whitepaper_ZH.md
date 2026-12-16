@@ -340,11 +340,15 @@ authn:
 
 #### 5.3 SAML 2.0 联邦认证
 
-AuthN 作为企业 IdP 的 SAML Service Provider：`/auth/federation/saml2/{provider}/metadata` 发布 SP metadata，`/connect` 返回浏览器跳转地址，`/callback` 接收 IdP 的 HTTP POST，`/link` 发起显式授权的身份绑定。成功后只建立 canonical AS session，RP 仍通过 Authorization Code + PKCE 从唯一的 `/auth/oidc/token` 获取业务 token。
+AuthN 作为 SAML SP，通过 HTTP Redirect 发送 AuthnRequest，并在 HTTP POST 回调验证签名断言。通过 `GET /auth/federation/saml2/{id}/metadata` 向 IdP 注册 SP 描述。配置 `entity_id`、`callback_url`，以及可信 `idp_metadata_url` 或显式的 `idp_issuer`、`sso_url`、`signing_certificates_base64`。IdP 要求签名时，使用配对的 `signing.secret_ref` 与 `signing.certificate_base64`。回调建立 canonical AS 会话，业务令牌由 RP 通过 `/auth/oidc/token` 获取。
 
-在单个 `authn.federation.saml2` 配置中定义 SP `entity_id`、精确 `callback_url`，以及受信 HTTPS `metadata_url` 或已审核的`metadata_base64`。签名请求使用 `signing.private_key_base64` 和匹配的 `signing.certificate_base64`；IdP 要求签名时必须配置。Secret 沿用 `AUTHGUARD__...` 递归注入，公开 metadata 不包含私钥或凭据路径。IdP metadata 在启动时加载；轮换时先发布重叠证书、滚动 AuthN，再移除旧证书并滚动更新。
+##### 联邦提供方注册与发现
 
-支持 SP 发起的 Redirect AuthnRequest（签名时为 RSA-SHA256）与单个已签名明文 POST assertion（RSA-SHA256/SHA256、exclusive canonicalization、RSA 2048–8192）。验证覆盖实际消费断言的签名引用、IdP/SP、目的地址/接收地址、原始请求、有效期及 NameID 格式；共享缓存防重放，HttpOnly/Secure/SameSite=None cookie 将回调绑定到发起浏览器。IdP 的 `SessionNotOnOrAfter` 同时限制本地 AS session 与下游 token。拒绝未签名、包装/重复 ID、外部引用、不支持算法、加密/多断言、IdP 主动发起、Artifact/ECP 和 SLO；不宣告未实现能力。NameID 仍按 provider/issuer 隔离；email 绝不合并 Principal，关联始终显式，见第 4 节。
+部署方在 `authn.federation.{oidc,saml2,oauth2}.static_providers` 定义静态 provider，以稳定 ID 通过 path 选择。静态 provider 无 `email_domain`。静态 OIDC 必须明确配置 `issuer`、`authorization_endpoint`、`token_endpoint`、`jwks_uri`，可按需配置 `userinfo_endpoint`。AuthN 启动时不拉取上游 OIDC discovery。OIDC 和 OAuth2 默认使用 S256 PKCE，可对单个 provider 设置 `pkce_enabled: false`。
+
+可信的机构注册服务先验证域名归属并审核 IdP，再使用 `server.authn.federation_admin_secret_ref` 对应的 Bearer 凭据访问 AuthN 私有管理监听器。凭据使用 AuthN 环境或投影密钥中的 `secret_ref`。SQLite/PostgreSQL 的 `iam_federation_provider` 每行保存一个唯一的小写邮箱域名。OIDC 仅在注册或刷新时拉取 `{issuer}/.well-known/openid-configuration`，校验 issuer 并固化端点。SAML2 固化 metadata 中的 SSO 地址与签名证书。OAuth2 使用显式端点。更新即时生效，旧配置发起的登录需要重试。
+
+Hosted Login 通过 `POST /auth/federation/discover` 提交邮箱域名。接口接受 `{"email":"alice@customer.example"}` 或 `{"domain":"customer.example"}`，请求体最多 1024 字节，只读本地库，按域名精确匹配已启用的动态 provider。成功仅返回 `protocol`、`provider`、`endpoint`，浏览器跳转到对应的 `/auth/federation/{protocol}/{id}/connect`。格式错误返回 `400 invalid_email`，未命中返回 `404 sso_not_enabled`，页面回到可用的登录方式，优先选择已启用的 standalone 密码和 TOTP。响应不可缓存。公共元数据 v3 仅公开启用的静态 provider 数组与 `discoverEndpoint`。选择域名不授予账户关联或资源权限。
 
 #### 5.4 Kerberos / SPNEGO 企业免密 SSO
 
@@ -400,7 +404,7 @@ HR/Central IAM 在集团目录创建员工，ServiceNow 审批更新 AD Group，
 
 业务顶栏的 **Profile** 菜单加载独立联邦模块 `authguard/Profile`。员工选择已注册的 L1 entitlement URN 并填写申请理由；`authz.entitlement.bootstrap_approvers` 仅预置部署级（root）审批人，后续通过 `GET/POST /api/v1/entitlement/approvers` 与 `DELETE /api/v1/entitlement/approvers/{principal_id}` 动态管理。只有现有审批人可管理该列表，bootstrap 条目不能通过 API 删除，每次增删均写审计。一次审批即可，禁止自审批或直接为自己授权；申请、决定和授权通过事务持久化并保留审计标识，不引入完整工作流。员工 API 使用自身认证会话，不要求持有管理 API Key。
 
-`authz.entitlement` 采用两层策略记录模型。**L0**（`schema_file`）由平台架构师维护，是标准 JSON Schema（draft 2020-12），定义 `service`、`urn:iam:<partition>:<region>:<service>:<tenant>:<resource-path>` 模板（`*` 可出现在任意单段，`**` 仅允许末尾）、唯一 `scope`、可选 `method`、条件键（`environment`、`ip_range`、`time_window`、`http`）及声明式 `resource_filter`（`table`、`field_map`）。**L1**（`definitions_file`）注册 `{service, entitlement:[{urn, scope, method?, conditions, resource_filter?}]}`；违反 L0 时返回具体实例路径并拒绝注册。网关执行五闸：partition（canonical Token 携带的法律/合规隔离域）、service audience、tenant、region（`global` 跳过）和 path/method/scope/conditions；路径匹配优先级为精确 > `*` > `**`，同级按注册顺序。canonical Token 携带已授权的 `scope` 及其 `partition`、`tenant`、`region` claims；Redis 的 service/partition/tenant/region 集合加速身份闸。conditions 只做 allow/deny，不生成 SQL。镜像内置 L0 与默认目录；Chart 通过 `authguard.environment`（`dev|staging|pprd|prod`）选择 `files/entitlement/entitlement-<environment>.yaml` 并挂载到 `authguard.entitlement.mountPath`。业务 SDK 将命中记录的路径对（奇数段=字段、偶数段=值、末段=表名）翻译为参数化 SQL，`resource_filter.field_map` 用于列名映射，单段/多段通配不产生谓词。
+`authz.entitlement` 采用两层策略记录模型。**L0**（`schema_file`）由平台架构师维护，是标准 JSON Schema（draft 2020-12），定义 `service`、`urn:iam:<partition>:<region>:<service>:<tenant>:<resource-path>` 模板（`*` 可出现在任意单段，`**` 仅允许末尾）、唯一 `scope`、可选 `method`、条件键（`environment`、`ip_range`、`time_window`、`http`）及声明式 `resource_filter`（`table`、`field_map`）。**L1**（`definitions_file`）注册 `{service, entitlement:[{urn, scope, method?, conditions, resource_filter?}]}`；违反 L0 时返回具体实例路径并拒绝注册。网关执行五闸：partition（canonical Token 携带的法律/合规隔离域）、service audience、tenant、region（`global` 跳过）和 path/method/scope/conditions；路径匹配优先级为精确 > `*` > `**`，同级按注册顺序。canonical Token 携带已授权的 `scope` 及其 `partition`、`tenant`、`region` claims；Redis 的 service/partition/tenant/region 集合加速身份闸。conditions 只做 allow/deny，不生成 SQL。镜像内置 L0 和 AuthGuard 自身的 API 权限目录 `/etc/authz/entitlement.base.yaml`。Chart 默认将同一份目录挂载到 `authguard.entitlement.mountPath`。业务部署可在 Chart 的 `files/entitlement/entitlement-<environment>.yaml` 提供完整的 L1 目录，并通过 `authguard.environment`（`dev|staging|pprd|prod`）启用对应的覆盖配置。业务 SDK 将命中记录的路径对（奇数段=字段、偶数段=值、末段=表名）翻译为参数化 SQL，`resource_filter.field_map` 用于列名映射，单段/多段通配不产生谓词。
 
 目录根前缀内 USER 请求的有效数据范围为 **功能 RoleBinding 范围 ∩ 当前资源授权 − 显式拒绝**。资源审批不创建 Action、Role 或功能权限；WORKLOAD 和目录根之外的资源保持原有策略。AuthZ 在每次受保护请求检查当前授权，登录 JWT 仍只承载身份；已签发的直接 scope 或引用 scope 仅在其有限 TTL 内可用。重新登录刷新目录组关系，LDAP 移除成员不能瞬时撤销已签发的身份 JWT。`scope_delivery` 继续负责运行时 scope 传输，与授权申请生命周期分开。
 
@@ -480,23 +484,27 @@ Canonical 登录令牌标识客户端及获准访问的 API audience，不携带
 
 两个进程读取同一份 `authguard.yaml`，各自解析职责范围；配置优先级为 `defaults < YAML < AUTHGUARD__... environment`。共享 `authguard-common` 不得造成 AuthN 依赖 AuthZ 策略实现。四语言 SDK 独立定义协议模型，Rust SDK 不依赖服务端包。`AuthguardAuthnClient.fromEnv()` 创建认证总入口，与 AuthZ 入口一致；再通过实例方法 `forWorkloadIdentity()` 获取并复用 `authn/workloadidentity/` 下的 `WorkloadIdentityClient`；`AuthguardAuthzClient` 统一提供框架适配与 action 绑定的 SQL scope，内部按 `authz/{access,filter,model,util}` 分包。PostgreSQL 用于多副本持久化，Redis 用于跨副本瞬态数据；仅配置这两者不等于已经具备策略一致性。
 
-服务 CLI 仅以 `--config` / `-c` 指定配置。`server.authn` 定义 `service_name`、`api_http_bind`；`server.authz` 定义 `service_name`、`api_http_bind`、`ext_auth_grpc_bind`、`scope_grpc_bind` 和 `api_key`，HTTP bind 为 null 时关闭管理 API。console 从该 bind 推导 HTTPS 地址，不再使用 `authz.api`。运行配置统一 snake_case，`authn` 按 `canonical`、`resign`、`standalone`、`federation` 排列，`authz` 按 `principal_discovery`、`identity`、`entitlement`、`scope_delivery` 排列。短环境引用使用 `${AG_<MODULE>_<DOMAIN>_...}`，递归覆盖继续使用 `AUTHGUARD__<SECTION>__<FIELD>`。证书和私钥只通过所属角色 env 文件中的 `*_base64: ${AG_...}` 配置，不支持文件回退；`auth.type` 明确选择发现认证方式。metadata v2 使用 `federation.{ldap,oauth2,oidc,saml2}.{enabled,providers}` 与 `standalone.{password,webauthn,wallet,oidc_server,mobile}` 叶级开关，`accountLinking.providers` 只暴露已配置的 `support_providers` 绑定选项，品牌信息为 `bizApp`，原生 RP 信息为 `oidcServer`，不保留扁平兼容字段。OIDC 不支持的参数、类型、认证方式和端点均明确拒绝并记录 `warn`，不记录凭据值；UserInfo 仅支持 Authorization bearer。
+服务 CLI 仅以 `--config` / `-c` 指定配置。`server.authn` 定义 `service_name`、`api_http_bind`；`server.authz` 定义 `service_name`、`api_http_bind`、`ext_auth_grpc_bind`、`scope_grpc_bind` 和 `api_key`，HTTP bind 为 null 时关闭管理 API。console 从该 bind 推导 HTTPS 地址，不再使用 `authz.api`。运行配置统一 snake_case，`authn` 按 `canonical`、`resign`、`standalone`、`federation` 排列，`authz` 按 `principal_discovery`、`identity`、`entitlement`、`scope_delivery` 排列。短环境引用使用 `${AG_<MODULE>_<DOMAIN>_...}`，递归覆盖继续使用 `AUTHGUARD__<SECTION>__<FIELD>`。证书和私钥只通过所属角色 env 文件中的 `*_base64: ${AG_...}` 配置，不支持文件回退；`auth.type` 明确选择发现认证方式。metadata v3 通过 `federation.{ldap,oauth2,oidc,saml2}` 列出静态能力并提供 `discoverEndpoint`。通过 `standalone.{password,webauthn,wallet,oidc_server,mobile}` 叶级开关，`accountLinking.providers` 只暴露已配置的 `support_providers` 绑定选项，品牌信息为 `bizApp`，原生 RP 信息为 `oidcServer`，不保留扁平兼容字段。OIDC 不支持的参数、类型、认证方式和端点均明确拒绝并记录 `warn`，不记录凭据值；UserInfo 仅支持 Authorization bearer。
 
 | 已有接口 | 职责 |
 |---|---|
 | `GET /auth/oidc/authorize`、`POST /auth/oidc/token`、`GET/POST /auth/oidc/userinfo` | opt-in 统一 USER/WORKLOAD OIDC，见 [5.1.1](#native-oidc) |
 | `GET /.well-known/openid-configuration` | opt-in 原生协议发现 |
 | `POST /auth/totp/enroll/challenge`、`/verify` | Principal 级 TOTP enrollment |
-| `/auth/federation/oauth2/{provider}/{connect,callback,link,token-exchange}` | OAuth2/OAuth2-like 联邦与显式 linking |
-| `/auth/federation/oidc/{provider}/{connect,callback,link,token-exchange}` | 外部 OIDC client，与原生 OIDC server 分离 |
-| `/auth/federation/saml2/{provider}/{metadata,connect,callback,link}` | SAML SP Web SSO；callback 使用 POST |
-| `POST /auth/federation/ldap/verify` | LDAP 用户密码认证 |
-| `POST /auth/password/register`、`POST /auth/password/verify` | 邮箱证明注册、密码与 MFA 登录 |
+| `/auth/federation/oauth2/{id}/{connect,callback,link,token-exchange}` | OAuth2/OAuth2-like 联邦与显式 linking |
+| `/auth/federation/oidc/{id}/{connect,callback,link,token-exchange}` | 外部 OIDC client，与原生 OIDC server 分离 |
+| `/auth/federation/saml2/{id}/{metadata,connect,callback,link}` | SAML SP Web SSO；callback 使用 POST |
+| `POST /auth/federation/ldap/{verify,link}` | LDAP 密码认证与显式关联 |
+| `POST /auth/password/{register,verify,link}` | 邮箱证明注册、密码与 MFA 登录 |
 | `POST /auth/password/activation/{info,challenge,verify}` | 一次性邮箱／邀请证明及强制 TOTP 激活 |
 | `POST /api/v1/principal-invitations`、`DELETE /api/v1/principal-invitations/{challenge_id}` | 管理员签发／撤销邀请，沿用管理 API 认证 |
-| `/auth/webauthn/*` | WebAuthn enrollment/assertion |
+| `POST /auth/webauthn/{register,authenticate}/{challenge,verify}` | WebAuthn enrollment/assertion |
 | `POST /auth/wallet/challenge`、`/verify`、`/link` | opt-in 钱包认证 |
-| `GET /.well-known/authn.json`、`GET /auth/oidc/jwks` | 公开能力与 canonical JWT 公钥 |
+| `GET /.well-known/authn.json`、`POST /auth/federation/discover` | 公开能力与邮箱域名发现 |
+| `GET /auth/session`、`GET /auth/account/bindings`、`POST /auth/logout` | 会话、关联身份与退出 |
+| `POST /auth/mobile/link/{challenge,verify}` | 手机 OTP 关联 |
+| `GET /auth/oidc/jwks` | canonical JWT 公钥 |
+| `GET/POST /api/federation/providers`、`GET/PUT/DELETE /api/federation/providers/{id}`、`POST /api/federation/providers/{id}/refresh` | AuthN 私有 provider 管理 |
 | Envoy v3 `ext_authz`；独立 access-context gRPC resolver | 资源判定；opaque scope 解析 |
 | AuthZ `/api/v1/*`、`/scim/v2/Users`、`/scim/v2/Groups` | 策略/Principal 管理；SCIM subset ingestion |
 
@@ -504,7 +512,7 @@ Canonical 登录令牌标识客户端及获准访问的 API audience，不携带
 
 Hosted Login Web 路由为 `GET /auth/login`、`GET /auth/register`、`GET /auth/activate`、`GET /auth/oidc/callback`、`GET /auth/account/security` 与 `GET /auth/assets/*`；`/.well-known/*` 和其余 `/auth/*` 路由到 AuthN。网关保留可信 Host，`applications` 解析品牌与 allow-listed `return_to`。token 通过 `HttpOnly; Secure; SameSite=Lax` cookie 返回，主题只允许同源 CSS/静态资源。账户安全操作需要已有 canonical session 与同一 Principal 的 step-up；不得把未认证登录页变成 Passkey 注册入口。
 
-公开登录路径不挂业务 `ext_authz`。产品管理 API 与 health/metrics/profiling 运维 listener MUST 分离；后者不得暴露为业务 Gateway 路由。企业产品控制面 MUST 有身份化管理员/同步代理授权与审计，不能把所有 bearer 调用者等同于全权管理员。
+公开登录路径不挂业务 `ext_authz`。AuthN 私有管理监听器提供经鉴权的 federation 注册和运维端点，禁止通过业务网关暴露。控制面须对管理员与同步代理授权，记录注册和变更审计。
 
 ### 11. 策略管理、生效与隔离
 
@@ -542,7 +550,7 @@ Hosted Login Web 路由为 `GET /auth/login`、`GET /auth/register`、`GET /auth
 | 代码 | 已有能力 |
 |---|---|
 | [`src/authn`](../../src/authn/src/handler/standalone/oidc/issuer.rs) | route → handler → provider；统一 Principal 与 OIDC 签发；OIDC/OAuth2-like/SAML 联邦、opt-in standalone/WebAuthn/wallet |
-| [`migration`](../../migration/20260904195419/) | PostgreSQL/SQLite DDL 与 DML：canonical Principal/identity 唯一约束、独立 credential 与资源授权目录 |
+| [`migration`](../../migration/) | PostgreSQL/SQLite DDL 与 DML：canonical Principal/identity 唯一约束、独立 credential 与资源授权目录 |
 | [`Envoy SecurityPolicy`](../../deploy/helm/authguard/templates/gateway/security-policy.yaml) | 受保护业务路由 canonical JWT + `ext_authz`，`failOpen: false` |
 | [`AuthZ evaluator`](../../src/authz/src/handler/policy/mod.rs) | URL-to-URN、RoleBinding、显式 DENY 与默认拒绝 |
 | [`SDK / SQL`](../../src/sdk/rust/src/sdk/authz/util/mod.rs) | 签名/opaque scope 与显式列映射的 allow/deny SQL 编译 |

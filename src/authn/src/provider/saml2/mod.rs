@@ -50,10 +50,22 @@ pub(crate) struct Saml2Provider {
 impl Saml2Provider {
     pub(crate) async fn init(
         id: &str,
-        config: Saml2ProviderProperties,
+        mut config: Saml2ProviderProperties,
         cache: Arc<dyn ICache>,
     ) -> anyhow::Result<Self> {
+        if config.sso_url.is_empty() {
+            Self::refresh_metadata(&mut config).await?;
+        }
+        Self::from_config(id, config, cache)
+    }
+
+    pub(crate) async fn refresh_metadata(
+        config: &mut Saml2ProviderProperties,
+    ) -> anyhow::Result<()> {
         config.validate()?;
+        if config.metadata_url.is_empty() && config.metadata_base64.is_empty() {
+            bail!("SAML refresh requires an IdP metadata source");
+        }
         let xml = if config.metadata_base64.is_empty() {
             let mut response = authguard_common::utils::tls::client_trust(
                 reqwest::Client::builder(),
@@ -81,16 +93,21 @@ impl Saml2Provider {
             String::from_utf8(STANDARD.decode(&config.metadata_base64)?)
                 .context("decode trusted SAML metadata")?
         };
-        Self::from_metadata(id, config, &xml, cache)
+        Self::apply_metadata(config, &xml)
     }
 
+    #[cfg(test)]
     pub(crate) fn from_metadata(
         id: &str,
-        config: Saml2ProviderProperties,
+        mut config: Saml2ProviderProperties,
         xml: &str,
         cache: Arc<dyn ICache>,
     ) -> anyhow::Result<Self> {
-        config.validate()?;
+        Self::apply_metadata(&mut config, xml)?;
+        Self::from_config(id, config, cache)
+    }
+
+    fn apply_metadata(config: &mut Saml2ProviderProperties, xml: &str) -> anyhow::Result<()> {
         if xml.len() > 1_048_576 {
             bail!("SAML metadata exceeds 1 MiB");
         }
@@ -114,6 +131,59 @@ impl Saml2Provider {
         if certificates.is_empty() || certificates.len() > 8 {
             bail!("SAML IdP metadata must contain 1 to 8 trusted signing certificates");
         }
+        config.idp_issuer.clone_from(&entity.entity_id);
+        config.sso_url = destination;
+        config.want_authn_requests_signed = idp.want_authn_requests_signed == Some(true);
+        config.signing_certificates_base64 =
+            certificates.iter().map(|certificate| STANDARD.encode(certificate)).collect();
+        config.metadata_valid_until = entity.valid_until;
+        config.metadata_base64.clear();
+        Ok(())
+    }
+
+    pub(crate) fn from_config(
+        id: &str,
+        config: Saml2ProviderProperties,
+        cache: Arc<dyn ICache>,
+    ) -> anyhow::Result<Self> {
+        Self::validate_metadata(&config)?;
+        let verifier = Self::verifier(&config)?;
+        let (signer, signing_certificate) = Self::sp_signer(&config)?;
+        Ok(Self {
+            id: id.to_string(),
+            idp_issuer: config.idp_issuer.clone(),
+            destination: config.sso_url.clone(),
+            config,
+            verifier: Arc::new(verifier),
+            signer,
+            signing_certificate,
+            cache,
+        })
+    }
+
+    pub(crate) fn validate_registration(config: &Saml2ProviderProperties) -> anyhow::Result<()> {
+        Self::validate_metadata(config)?;
+        Self::verifier(config)?;
+        Self::sp_signer(config)?;
+        Ok(())
+    }
+
+    fn validate_metadata(config: &Saml2ProviderProperties) -> anyhow::Result<()> {
+        config.validate()?;
+        if config.sso_url.is_empty()
+            || config.metadata_valid_until.is_some_and(|end| end <= Utc::now())
+        {
+            bail!("SAML IdP metadata is missing or expired");
+        }
+        Ok(())
+    }
+
+    fn verifier(config: &Saml2ProviderProperties) -> anyhow::Result<SamlVerifier> {
+        let certificates = config
+            .signing_certificates_base64
+            .iter()
+            .map(|certificate| STANDARD.decode(certificate))
+            .collect::<Result<Vec<_>, _>>()?;
         let mut keys = KeysManager::new();
         for certificate in certificates {
             let mut key = gamlastan::crypto::keys::loader::load_x509_cert_der(&certificate)?;
@@ -121,15 +191,25 @@ impl Saml2Provider {
             keys.add_key(key);
             keys.add_trusted_cert(certificate);
         }
-        let verifier = SamlVerifier::new(keys)
-            .with_algorithm_policy(AlgorithmPolicy::allow_only([RSA_SHA256], [SHA256]));
-        let (signer, signing_certificate) = if config.signing.private_key_base64.is_empty() {
-            if idp.want_authn_requests_signed == Some(true) {
+        Ok(SamlVerifier::new(keys)
+            .with_algorithm_policy(AlgorithmPolicy::allow_only([RSA_SHA256], [SHA256])))
+    }
+
+    fn sp_signer(
+        config: &Saml2ProviderProperties,
+    ) -> anyhow::Result<(Option<Arc<SamlSigner>>, Option<String>)> {
+        let private_key = if config.signing.secret_ref.is_empty() {
+            config.signing.private_key_base64.clone()
+        } else {
+            authguard_common::config::federation_secret("saml2", &config.signing.secret_ref)?
+        };
+        Ok(if private_key.is_empty() {
+            if config.want_authn_requests_signed {
                 bail!("SAML IdP requires signed AuthnRequests; configure private_key_base64 and certificate_base64");
             }
             (None, None)
         } else {
-            let key = Self::signing_material(&config.signing.private_key_base64)?;
+            let key = Self::signing_material(&private_key)?;
             let certificate_bytes = Self::signing_material(&config.signing.certificate_base64)?;
             let certificate =
                 String::from_utf8(certificate_bytes).context("SAML SP certificate must be PEM")?;
@@ -145,16 +225,6 @@ impl Saml2Provider {
             let mut keys = KeysManager::new();
             keys.add_key(signing_key);
             (Some(Arc::new(SamlSigner::new(keys))), Some(certificate))
-        };
-        Ok(Self {
-            id: id.to_string(),
-            idp_issuer: entity.entity_id.clone(),
-            config,
-            destination,
-            verifier: Arc::new(verifier),
-            signer,
-            signing_certificate,
-            cache,
         })
     }
 

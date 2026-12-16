@@ -6,14 +6,50 @@ use serde_json::json;
 use super::*;
 
 #[test]
+fn discovery_request_requires_one_valid_email_or_domain() {
+    for (value, expected) in [
+        (json!({"email": "user+tag@Business.Example"}), Some("business.example")),
+        (json!({"domain": "Business.Example"}), Some("business.example")),
+        (json!({"domain": "business..example"}), None),
+        (json!({"email": "user@@business.example"}), None),
+        (json!({"email": ".user@business.example"}), None),
+        (json!({"email": "user", "domain": "business.example"}), None),
+        (json!({}), None),
+    ] {
+        let request: FederationDiscoveryRequest = serde_json::from_value(value).unwrap();
+        assert_eq!(request.domain().as_deref(), expected);
+    }
+}
+
+#[test]
+fn named_static_provider_uses_its_protocol_for_explicit_linking() {
+    let mut config = AuthnProperties::default();
+    config.federation.oidc.static_providers.push(OidcProviderProperties {
+        id: "partner".into(),
+        enabled: true,
+        ..Default::default()
+    });
+    config.canonical.account_linking.support_providers.insert("partner".into());
+    let metadata = serde_json::to_value(MetaHandler::build_metadata(&config, None)).unwrap();
+    assert!(metadata["federation"].get("sso").is_none());
+    assert_eq!(
+        metadata["accountLinking"]["providers"][0],
+        json!({
+            "id": "partner", "protocol": "oidc", "linkEndpoint": "/auth/federation/oidc/partner/link"
+        })
+    );
+}
+
+#[test]
 fn discovery_exposes_capabilities_without_provider_secrets() {
     let mut config = AuthnProperties::default();
     let oidc = OidcProviderProperties {
-        metadata_url: "https://id.example/.well-known/openid-configuration".to_string(),
+        id: "oidc".into(),
+        issuer: "https://id.example".into(),
         client_secret: "must-not-leak".to_string(),
         ..OidcProviderProperties::default()
     };
-    config.federation.oidc = OidcProviderProperties { enabled: true, ..oidc };
+    config.federation.oidc.static_providers.push(OidcProviderProperties { enabled: true, ..oidc });
     config.standalone.password.enabled = true;
     config.standalone.webauthn.enabled = true;
     config.standalone.wallet.enabled = true;
@@ -24,7 +60,7 @@ fn discovery_exposes_capabilities_without_provider_secrets() {
 
     let value =
         serde_json::to_value(MetaHandler::build_metadata(&config, None)).expect("metadata JSON");
-    assert_eq!(value["federation"]["oidc"]["providers"][0]["id"], "oidc");
+    assert_eq!(value["federation"]["oidc"][0]["id"], "oidc");
     assert_eq!(value["standalone"]["webauthn"]["enabled"], true);
     assert_eq!(value["standalone"]["wallet"]["chains"], json!(["eip155:1"]));
     assert_eq!(value["standalone"]["wallet"]["contractVerificationChains"], json!(["eip155:1"]));
@@ -41,52 +77,49 @@ fn ldap_only_login_is_discoverable_without_directory_credentials() {
     config.federation.ldap.bind_password = "must-not-leak".into();
     config.canonical.account_linking.support_providers.insert("ldap".into());
     let value = serde_json::to_value(MetaHandler::build_metadata(&config, None)).unwrap();
-    assert_eq!(value["federation"]["ldap"]["enabled"], true);
+    assert!(value["federation"]["ldap"][0].get("enabled").is_none());
     assert_eq!(
         value["accountLinking"]["providers"][0]["linkEndpoint"],
         "/auth/federation/ldap/link"
     );
     assert_eq!(value["standalone"]["password"]["enabled"], false);
-    assert_eq!(
-        value["federation"]["ldap"]["providers"][0]["loginEndpoint"],
-        "/auth/federation/ldap/verify"
-    );
+    assert_eq!(value["federation"]["ldap"][0]["loginEndpoint"], "/auth/federation/ldap/verify");
     assert!(!value.to_string().contains("must-not-leak"));
     assert!(!value.to_string().contains("private-directory"));
 }
 
 #[test]
-fn metadata_is_grouped_by_protocol_with_leaf_enable_flags() {
+fn metadata_lists_enabled_static_providers_by_protocol() {
     let mut config = AuthnProperties::default();
     config.standalone.password.totp.enabled = true;
     config.federation.ldap.enabled = true;
-    config.federation.oauth2.enabled = true;
-    config
-        .federation
-        .oauth2
-        .providers
-        .insert("github".into(), authguard_common::config::OAuthProviderProperties::default());
-    config.federation.saml2 = authguard_common::config::Saml2ProviderProperties {
-        enabled: true,
-        metadata_url: "https://private.example/metadata".into(),
-
-        ..Default::default()
-    };
+    config.federation.oauth2.static_providers.push(
+        authguard_common::config::OAuthProviderProperties {
+            id: "github".into(),
+            enabled: true,
+            ..Default::default()
+        },
+    );
+    config.federation.saml2.static_providers.push(
+        authguard_common::config::Saml2ProviderProperties {
+            id: "saml2".into(),
+            enabled: true,
+            metadata_url: "https://private.example/metadata".into(),
+            ..Default::default()
+        },
+    );
     config.canonical.account_linking.support_providers.insert("oauth2:github".into());
     let value = serde_json::to_value(MetaHandler::build_metadata(&config, None)).unwrap();
-    assert_eq!(value["version"], "2");
+    assert_eq!(value["version"], "3");
     assert_eq!(
-        value["federation"]["oauth2"]["providers"][0]["authorizationEndpoint"],
+        value["federation"]["oauth2"][0]["endpoint"],
         "/auth/federation/oauth2/github/connect"
     );
-    assert_eq!(
-        value["federation"]["saml2"]["providers"][0]["authorizationEndpoint"],
-        "/auth/federation/saml2/saml2/connect"
-    );
-    assert_eq!(value["federation"]["oidc"]["providers"], json!([]));
+    assert_eq!(value["federation"]["saml2"][0]["endpoint"], "/auth/federation/saml2/saml2/connect");
+    assert_eq!(value["federation"]["oidc"], json!([]));
     assert_eq!(value["standalone"]["password"]["enabled"], false);
     assert_eq!(value["standalone"]["password"]["totp"]["enabled"], true);
-    assert_eq!(value["federation"]["ldap"]["providers"][0]["totp"]["enabled"], true);
+    assert_eq!(value["federation"]["ldap"][0]["totp"]["enabled"], true);
     for field in ["password", "webauthn", "wallet", "oidcServer", "mobile"] {
         assert!(value["standalone"][field]["enabled"].is_boolean());
     }
@@ -108,11 +141,13 @@ fn complete_reference_definitions_do_not_activate_disabled_features() {
     )
     .unwrap();
     let value = serde_json::to_value(MetaHandler::build_metadata(&config.authn, None)).unwrap();
-    for section in ["standalone", "federation"] {
-        for (_, feature) in value[section].as_object().unwrap() {
-            assert_eq!(feature["enabled"], false, "{section}: {feature}");
-        }
+    for (_, feature) in value["standalone"].as_object().unwrap() {
+        assert_eq!(feature["enabled"], false, "{feature}");
     }
+    for protocol in ["ldap", "oidc", "saml2", "oauth2"] {
+        assert_eq!(value["federation"][protocol], json!([]));
+    }
+    assert_eq!(value["federation"]["discoverEndpoint"], "/auth/federation/discover");
     assert!(!value.to_string().contains("AG_AUTH"));
 }
 

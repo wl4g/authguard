@@ -234,6 +234,13 @@ For a local non-Kubernetes deployment, use the [Docker Compose guide](../../dock
 Native OIDC user/workload configuration is documented in
 [the protocol guide](../../../docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#native-oidc).
 
+Configure deployment-owned providers in `authn.federation.{oidc,saml2,oauth2}.static_providers`
+in the runtime YAML. Static providers are selected by path. For email-domain SSO, register
+verified customer domains with `POST /api/federation/providers` on the private AuthN management
+listener. Set `server.authn.federation_admin_secret_ref` and put its value and the provider
+`secret_ref` values in the AuthN credential bundle. Grant access to the onboarding workload using
+the management NetworkPolicy selectors. Browser requests use the AuthN API listener.
+
 Runtime addresses come from `server.authn` and `server.authz`: `service_name`,
 `api_http_bind`, `ext_auth_grpc_bind` and `scope_grpc_bind`. The shared YAML uses snake_case
 keys throughout. A null AuthZ `api_http_bind` disables its administration HTTP API; in default
@@ -242,8 +249,8 @@ The console derives the HTTPS origin from this binding and uses the configured c
 chain; service certificates include loopback SANs unless explicitly overridden.
 
 AuthN configuration is ordered `canonical`, `resign`, `standalone`, `federation`; AuthZ is
-ordered `principal_discovery`, `identity`, `scope_delivery`. Federation and discovery protocol
-entries are single configurations except `authn.federation.oauth2.providers`. Protocol field
+ordered `principal_discovery`, `identity`, `scope_delivery`. LDAP federation and AuthZ principal discovery use individual configurations. Redirect-based
+federation protocols each define a `static_providers` list. Protocol field
 names and attribute values such as SCIM `displayName` retain their wire spelling.
 `etc/authguard.yaml` is the fully expanded reference, including disabled features and
 example values. Keep its component definitions populated; use `enabled: false` instead
@@ -344,6 +351,8 @@ hops explicitly; the managed edge defaults to using the actual downstream peer.
 
 ### Employee resource entitlement
 
-Keep `authz.entitlement.enabled: false` until the platform owns a reviewed L0 schema, L1 policy records and bootstrap approver. Set the enabled runtime block in `authguard.authguard-config`, use canonical USER Principal IDs in `bootstrap_approvers` (deployment root approvers), and configure verified TLS trust for the existing AuthN `/auth/session` endpoint. Additional approvers are managed at runtime through `/api/v1/entitlement/approvers`; bootstrap entries cannot be removed through that API. Deployments select their complete L1 policy-record catalog with `--set authguard.environment=dev|staging|pprd|prod` (enforced by `values.schema.json`); the chart renders `files/entitlement/entitlement-<environment>.yaml` into the `<fullname>-entitlement` ConfigMap and mounts it at `authguard.entitlement.mountPath` (default `/etc/authz/entitlement.yaml`). The image packages [the L0 schema](../../../etc/authz/schema/entitlement.v1.schema.json) and the default catalog [entitlement.base.yaml](../../../etc/authz/entitlement.base.yaml); [the example catalog](../../../etc/entitlement-urns-example.json) documents the L1 policy-record shape. Startup compiles L0, validates L1 with it, then upserts only accepted definitions; a schema violation rejects registration with the failing instance path.
+Keep `authz.entitlement.enabled: false` until the platform owns a reviewed L0 schema, L1 policy records and bootstrap approver. Set the enabled runtime block in `authguard.authguard-config`, use canonical USER Principal IDs in `bootstrap_approvers` (deployment root approvers), and configure verified TLS trust for the existing AuthN `/auth/session` endpoint. Additional approvers are managed at runtime through `/api/v1/entitlement/approvers`; bootstrap entries cannot be removed through that API.
+
+The image packages [the L0 schema](../../../etc/authz/schema/entitlement.v1.schema.json) and [the L1 catalog for AuthGuard's AuthN and AuthZ APIs](../../../etc/authz/entitlement.base.yaml). The Chart renders that catalog into the `<fullname>-entitlement` ConfigMap and mounts it at `authguard.entitlement.mountPath` (default `/etc/authz/entitlement.yaml`). To deploy a business catalog, add the complete L1 file at `files/entitlement/entitlement-<environment>.yaml` in the Chart and select it with `--set authguard.environment=dev|staging|pprd|prod`. AuthZ validates the selected L1 catalog with L0 at startup and reports the failing instance path if registration is rejected.
 
 The Web `/auth/profile` page and the independent `authguard/Profile` / `ProfileMenuItem` remotes provide employee requests and single-step approvals. Employee APIs use a canonical USER session; a management API key cannot impersonate an employee. Approvals grant no functional actions and preserve explicit denies. See the [architecture contract](../../../docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md) for directory ownership and scope lifetime boundaries.

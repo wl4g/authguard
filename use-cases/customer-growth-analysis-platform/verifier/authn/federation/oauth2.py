@@ -81,6 +81,21 @@ class OAuth2LoginVerifier(AuthnProtocolVerifier):
         principal_id = login["principal"]["principalId"]
         return AuthenticatedLogin(token, principal_id, self._jwt_claims(token), login)
 
+    def fresh_login(self, provider: str) -> AuthenticatedLogin:
+        flow = next(
+            flow
+            for flow in self.authn_scenarios["provider_flows"]
+            if flow["provider_id"] == provider
+        )
+        with (
+            self._forward_service(self._envoy_proxy_service(), 8082) as authn_port,
+            self._forward_service(self.mock_idp_service, 8080) as idp_port,
+        ):
+            login = self._social_login(
+                authn_port, idp_port, provider, flow["expected_principal"]["trusted_claims"]
+            )
+        return self._as_authenticated_login(login)
+
     def _social_login(
         self,
         authn_gateway_port: int,
@@ -112,17 +127,17 @@ class OAuth2LoginVerifier(AuthnProtocolVerifier):
             headers = {**({"Host": host} if host else {}), **(headers or {})}
             outgoing = request.Request(url, headers=headers)
             try:
-                with opener.open(outgoing, timeout=15) as response:
-                    flow_cookie = response.headers.get("Set-Cookie", "").split(";", 1)[
-                        0
-                    ]
-                    return json.loads(response.read())["authorizationUri"]
+                with opener.open(outgoing, timeout=15):
+                    pass
             except error.HTTPError as response:
-                if response.code not in (302, 303, 307, 308):
+                if response.code != 302:
                     raise
-                location = response.headers.get("Location")
-                if location:
-                    return location
+                with response:
+                    if cookie := response.headers.get("Set-Cookie"):
+                        flow_cookie = cookie.split(";", 1)[0]
+                    location = response.headers.get("Location")
+                    if location:
+                        return location
             raise RuntimeError(f"expected OAuth redirect from {url}")
 
         authorize_span = trace.start_client(
@@ -248,9 +263,11 @@ class OAuth2LoginVerifier(AuthnProtocolVerifier):
             f"/auth/federation/oauth2/{self.provider_id}/connect",
             follow_redirects=False,
         )
-        self._expect_status("start bound OAuth authorization", status, 200)
+        self._expect_status("start bound OAuth authorization", status, 302)
         cookie = headers["Set-Cookie"].split(";", 1)[0]
-        uri = parse.urlsplit(json.loads(body)["authorizationUri"])
+        uri = parse.urlsplit(headers["Location"])
+        query = parse.parse_qs(uri.query)
+        assert query["code_challenge_method"] == ["S256"] and query["code_challenge"][0]
         status, _, headers = self._http_response(
             idp_port,
             "mock-idp",
@@ -335,15 +352,13 @@ class OAuth2LoginVerifier(AuthnProtocolVerifier):
         self._expect_status("inspect provider wire-contract evidence", status, 200)
         calls = json.loads(history)
         assert calls and all(call["provider"] == self.provider_id for call in calls)
+        assert any({"code_challenge", "code_challenge_method"}.issubset(call["queryKeys"]) for call in calls)
         if self.provider_id in ("github", "google", "entraid"):
             assert any(
-                call["method"] == "POST" and "code" in call["formKeys"]
+                call["method"] == "POST" and {"code", "code_verifier"}.issubset(call["formKeys"])
                 for call in calls
             )
             assert any(call["bearer"] for call in calls)
-            if self.provider_id == "entraid":
-                assert any("code_verifier" in call["formKeys"] for call in calls)
-                assert any({"code_challenge", "code_challenge_method"}.issubset(call["queryKeys"]) for call in calls)
         elif self.provider_id == "wecom":
             assert any(
                 call["path"].endswith("/gettoken")
@@ -353,12 +368,12 @@ class OAuth2LoginVerifier(AuthnProtocolVerifier):
             )
             assert any(
                 call["path"].endswith("/auth/getuserinfo")
-                and {"access_token", "code"}.issubset(call["queryKeys"])
+                and {"access_token", "code", "code_verifier"}.issubset(call["queryKeys"])
                 for call in calls
             )
         else:
             assert any(
-                call["method"] == "GET" and "code" in call["queryKeys"]
+                call["method"] == "GET" and {"code", "code_verifier"}.issubset(call["queryKeys"])
                 for call in calls
             )
         self.details.append(

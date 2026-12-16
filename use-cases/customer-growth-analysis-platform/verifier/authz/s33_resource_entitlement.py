@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives import serialization
 from verifier.authn.standalone.workload_identity import WorkloadIdentityProof
 
 from util.authguard_config import E2EAuthguardConfig
+from util.certificates import E2ECertificates
 from util.constant import E2EOtherDefinitions
 from util.ldap import E2ELdap
 from verifier.authn.authn_protocol import AuthnProtocolVerifier
@@ -112,11 +113,10 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         raise RuntimeError(f"Gateway employee API did not recover after the AuthZ roll: {last}")
 
     def chart_catalog(self):
-        chart = E2EOtherDefinitions.PROJECT_ROOT / "deploy/helm/authguard"
-        environment = "dev"
-        relative = f"files/entitlement/entitlement-{environment}.yaml"
-        original = (chart / relative).read_text()
-        changed = original + "# catalog revision\n"
+        root = E2EOtherDefinitions.PROJECT_ROOT
+        chart = root / "deploy/helm/authguard"
+        base = (root / "etc/authz/entitlement.base.yaml").read_text()
+        override = E2EOtherDefinitions.ENTITLEMENT_CATALOG_PATH.read_text()
 
         def render(source):
             output = self._run(
@@ -128,11 +128,12 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                 if resource and resource["kind"] in ("Deployment", "ConfigMap")
             }
 
-        first = render(chart)
+        default = render(chart)
         with tempfile.TemporaryDirectory() as directory:
             changed_chart = Path(directory) / "authguard"
             shutil.copytree(chart, changed_chart)
-            (changed_chart / relative).write_text(changed)
+            override_path = changed_chart / "files/entitlement/entitlement-dev.yaml"
+            override_path.write_text(override)
             second = render(changed_chart)
         for role in ("authn", "authz"):
             name = next(
@@ -146,7 +147,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
             )
             before, after = (
                 resources[name]["spec"]["template"]["metadata"]["annotations"]
-                for resources in (first, second)
+                for resources in (default, second)
             )
             assert before["checksum/config"] == after["checksum/config"]
             if role == "authz":
@@ -161,8 +162,8 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                 and "entitlement.yaml" in resource.get("data", {})
             )
 
-        assert claim(first)["data"]["entitlement.yaml"].strip() == original.strip()
-        assert claim(second)["data"]["entitlement.yaml"].strip() == changed.strip()
+        assert claim(default)["data"]["entitlement.yaml"].strip() == base.strip()
+        assert claim(second)["data"]["entitlement.yaml"].strip() == override.strip()
         authz = next(
             resource
             for resource in second.values()
@@ -184,9 +185,24 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
             for env in pod["containers"][0]["env"]
         )
 
+    def base_catalog(self, config):
+        base = yaml.safe_load(
+            (E2EOtherDefinitions.PROJECT_ROOT / "etc/authz/entitlement.base.yaml").read_text()
+        )
+        with E2EAuthguardConfig.temporary(self, config):
+            status, catalog, _ = self.request("/catalog", self.employee.access_token)
+            assert status == 200 and catalog["service"] == "authguard", (status, catalog)
+            assert [
+                (record["urn"], record["scope"], record["method"])
+                for record in catalog["entitlement"]
+            ] == [
+                (record["urn"], record["scope"], record["method"])
+                for record in base["entitlement"]
+            ]
+
     def run(self):
         self.step(
-            "ENT-00: mount the URN JSON and roll only AuthZ on catalog updates",
+            "ENT-00A: mount the AuthGuard catalog by default and roll only AuthZ for an environment override",
             self.chart_catalog,
         )
         self.approver_id = next(
@@ -194,10 +210,31 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
             for user in self.principal_scenarios["keycloak"]["users"]
             if user["username"] == "direct-reader"
         )
+        config = {
+            "authz": {
+                "entitlement": {
+                    "enabled": True,
+                    "bootstrap_approvers": [self.approver_id],
+                    "schema_file": "/etc/authz/schema/entitlement.v1.schema.json",
+                    "definitions_file": "/etc/authz/entitlement.yaml",
+                }
+            }
+        }
         self.created_group = False
-        with self._forward_service(self._envoy_proxy_service(), 8082) as self.port:
+        gateway = self._envoy_proxy_service()
+        if self.context.deployer == "kubernetes" and "tls_spki" not in self.context.state:
+            E2ECertificates.load_trust(self.infrastructure)
+            self.context.state["gateway_cluster_ip"] = self.infrastructure.kubectl(
+                "get", "service", gateway, "-n", self.namespace,
+                "-o", "jsonpath={.spec.clusterIP}",
+            ).output.strip()
+        with self._forward_service(gateway, 8082) as self.port:
             self.original_policy = self.admin("/api/v1/policy")[1]
             self.employee = self.login_ldap()
+            self.step(
+                "ENT-00B: register and serve the built-in AuthGuard API catalog",
+                lambda: self.base_catalog(config),
+            )
             self.approver = self.login_oidc("direct-reader")
             self.other = self.login_oidc("no-data-reader")
             try:
@@ -206,10 +243,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                     self.group,
                 )
                 definitions = json.loads(
-                    (
-                        E2EOtherDefinitions.PROJECT_ROOT
-                        / "etc/entitlement-urns-example.json"
-                    ).read_text()
+                    E2EOtherDefinitions.ENTITLEMENT_CATALOG_PATH.read_text()
                 )
                 definitions["entitlement"].append(
                     {
@@ -227,16 +261,6 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                         },
                     }
                 )
-                config = {
-                    "authz": {
-                        "entitlement": {
-                            "enabled": True,
-                            "bootstrap_approvers": [self.approver_id],
-                            "schema_file": "/etc/authz/schema/entitlement.v1.schema.json",
-                            "definitions_file": "/etc/authz/entitlement.yaml",
-                        }
-                    }
-                }
                 with E2EAuthguardConfig.temporary(
                     self,
                     config,
@@ -640,13 +664,16 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         self.record_evidence(self._active_case_id, title, "image/png", path)
 
     def browser(self):
-        with sync_playwright() as playwright:
+        with (
+            self._forward_service(self._envoy_proxy_service(), 8082) as browser_port,
+            sync_playwright() as playwright,
+        ):
             browser = playwright.chromium.launch(
                 args=[
                     f"--ignore-certificate-errors-spki-list={self.tls_spki}",
                     "--proxy-server=direct://",
                     "--proxy-bypass-list=*",
-                    f"--host-resolver-rules=MAP {E2EOtherDefinitions.AUTHN_HOST}:8082 127.0.0.1:{self.port}",
+                    f"--host-resolver-rules=MAP {E2EOtherDefinitions.AUTHN_HOST}:8082 127.0.0.1:{browser_port}",
                 ]
             )
             try:

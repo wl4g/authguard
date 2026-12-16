@@ -54,6 +54,7 @@ fn provider(
                 fallback_subject: Some("$.openid".to_string()),
                 ..IdentityMappingProperties::default()
             },
+            ..Default::default()
         },
         StubTransport { exchange },
     )

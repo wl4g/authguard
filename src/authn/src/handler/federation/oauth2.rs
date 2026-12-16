@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use authguard_common::apm::AuthnMetrics;
 use authguard_common::cache::ICache;
 use authguard_common::model::PrincipalKind;
+use authguard_common::storage::authn::federation::FederationRepository;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
@@ -25,6 +26,7 @@ use super::{
 #[derive(Clone)]
 pub(crate) struct OAuth2LikeFederationHandler {
     providers: Arc<BTreeMap<String, ProviderRegistration>>,
+    federation: Option<Arc<dyn FederationRepository>>,
     challenges: Arc<dyn ICache>,
     oidc: Arc<OidcIssuer>,
     principals: Arc<PrincipalProvider>,
@@ -33,14 +35,14 @@ pub(crate) struct OAuth2LikeFederationHandler {
 }
 
 impl OAuth2LikeFederationHandler {
-    pub(crate) async fn init(
+    pub(crate) fn init(
         metrics: AuthnMetrics,
         server: &AuthnServer,
     ) -> anyhow::Result<Option<Self>> {
         let application = authguard_common::config::AppConfig::get();
         let config = application.get_authn();
-        let providers = ProviderRegistration::init(config, ProviderProtocol::OAuth2).await?;
-        if providers.is_empty() {
+        let providers = ProviderRegistration::init(config, ProviderProtocol::OAuth2)?;
+        if providers.is_empty() && !server.dynamic_federation {
             return Ok(None);
         }
         let challenges = server
@@ -53,6 +55,7 @@ impl OAuth2LikeFederationHandler {
         );
         Ok(Some(Self {
             providers: Arc::new(providers),
+            federation: server.dynamic_federation.then(|| server.federation.clone()),
             challenges,
             oidc: server.oidc.clone(),
             principals: server.principals.clone(),
@@ -109,13 +112,16 @@ impl OAuth2LikeFederationHandler {
             let resolver =
                 crate::router::appresolver::ApplicationResolver::new(&application, headers);
             let return_uri = resolver.validate_return_to(&return_uri)?;
-            let server = state
-                .providers
-                .get(provider)
-                .ok_or_else(|| ApiError::not_found("authentication provider is not configured"))?;
+            let server = ProviderRegistration::lookup(
+                &state.providers,
+                state.federation.as_deref(),
+                provider,
+                "oauth2",
+            )
+            .await?;
             FederationChallenge::issue(
                 provider,
-                server,
+                &server,
                 state.challenges.as_ref(),
                 state.challenge_ttl,
                 return_uri,
@@ -143,10 +149,18 @@ impl OAuth2LikeFederationHandler {
                 &provider,
             )
             .await?;
-            let server = state
-                .providers
-                .get(&provider)
-                .ok_or_else(|| ApiError::not_found("authentication provider is not configured"))?;
+            let server = ProviderRegistration::lookup(
+                &state.providers,
+                state.federation.as_deref(),
+                &provider,
+                "oauth2",
+            )
+            .await?;
+            if flow.revision != server.revision {
+                return Err(ApiError::bad_request(
+                    "federation provider changed; start sign-in again",
+                ));
+            }
             let authentication =
                 server.authenticate_code(query.code, flow.nonce, flow.pkce_verifier).await?;
             let issued = if let Some(principal_id) = flow.link_principal_id {
@@ -156,7 +170,7 @@ impl OAuth2LikeFederationHandler {
             }
             .map_err(ApiError::authentication)?;
             let response =
-                LoginResponse::new(&authentication, issued, &state.oidc, flow.return_uri)?;
+                LoginResponse::federated(&authentication, issued, &state.oidc, flow.return_uri)?;
             let mut response = response.into_redirect()?;
             response.headers_mut().append(
                 axum::http::header::SET_COOKIE,

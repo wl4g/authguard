@@ -102,6 +102,10 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                             self.browser,
                         ),
                         (
+                            "Register live OIDC and SAML IdPs, reject conflicts and invalidate changed flows",
+                            self.register_dynamic_federation_providers,
+                        ),
+                        (
                             "Real Keycloak federation connect/callback and native OIDC completion",
                             self.federated_browser,
                         ),
@@ -112,6 +116,10 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                         (
                             "Credential rotation, disabled Principal and restart persistence",
                             self.rotation,
+                        ),
+                        (
+                            "Database SSO survives restart and deletion immediately removes discovery",
+                            self.delete_dynamic_federation_providers,
                         ),
                         (
                             "Commented reference examples leave authentication features disabled",
@@ -135,10 +143,16 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
         self.spawn()
         status, metadata, _ = self.http("/.well-known/authn.json")
         assert status == 200
-        for section in ("standalone", "federation"):
-            for feature in metadata[section].values():
-                assert feature["enabled"] is False, (section, feature)
+        for feature in metadata["standalone"].values():
+            assert feature["enabled"] is False, feature
+        for protocol in ("ldap", "oidc", "saml2", "oauth2"):
+            assert metadata["federation"][protocol] == []
         assert "AG_AUTH" not in json.dumps(metadata)
+        status, result, headers = self.http(
+            "/auth/federation/discover", json_body={"domain": "oidc.example.org"}
+        )
+        assert status == 404 and result["error"] == "sso_not_enabled"
+        assert headers["Cache-Control"] == "no-store"
         for path in (
             "/auth/password/verify",
             "/auth/totp/enroll/challenge",
@@ -151,6 +165,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
         for path in (
             "/.well-known/openid-configuration",
             "/auth/federation/oidc/oidc/connect",
+            "/auth/federation/oidc/corporate/connect",
             "/auth/federation/saml2/saml2/connect",
             "/auth/federation/oauth2/github/connect",
         ):
@@ -984,13 +999,156 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
             finally:
                 browser.close()
 
+    def federation_management(self, suffix="", body=None, method="GET", authorized=True):
+        headers = {"Authorization": f"Bearer {self.federation_admin_key}"} if authorized else {}
+        return self.http(
+            "/api/federation/providers" + suffix,
+            json_body=body,
+            headers=headers,
+            method=method,
+            origin=f"https://localhost:{self.federation_management_port}",
+        )
+
+    def register_dynamic_federation_providers(self):
+        runtime = yaml.safe_load(self.config_path.read_text())["authn"]["federation"]
+        static_oidc = runtime["oidc"]["static_providers"][0]
+        static_saml = runtime["saml2"]["static_providers"][0]
+        oidc = {
+            "id": "customer-oidc",
+            "tenant_id": "customer",
+            "protocol": "oidc",
+            "enabled": True,
+            "display_name": "Customer OIDC",
+            "email_domain": "Customer.Example.Org",
+            **{key: static_oidc[key] for key in ("issuer", "tls", "client_id", "secret_ref", "scopes", "identity")},
+        }
+        saml = {
+            **static_saml,
+            "id": "customer-saml",
+            "tenant_id": "customer",
+            "protocol": "saml2",
+            "display_name": "Customer SAML",
+            "email_domain": "customer-saml.example.org",
+            "entity_id": "urn:authguard:e2e:customer-saml",
+            "callback_url": self.origin + "/auth/federation/saml2/customer-saml/callback",
+        }
+        assert self.http("/api/federation/providers", origin=f"https://localhost:{self.port}")[0] == 404
+        assert self.federation_management(authorized=False)[0] == 401
+        assert self.federation_management(body=oidc, method="POST", authorized=False)[0] == 401
+        assert self.federation_management(body={**oidc, "id": "corporate"}, method="POST")[0] == 400
+        assert self.federation_management(body={**oidc, "client_secret": "invalid-field"}, method="POST")[0] == 400
+        assert self.federation_management(body={**oidc, "issuer": oidc["issuer"] + "/missing"}, method="POST")[0] == 400
+        assert self.federation_management()[1] == []
+        status, created, _ = self.federation_management(body=oidc, method="POST")
+        assert status == 201 and created["issuer"] == oidc["issuer"], created
+        assert created["email_domain"] == "customer.example.org"
+        assert created["config_json"]["jwks_uri"] == static_oidc["jwks_uri"]
+        assert created["config_json"]["secret_ref"] == static_oidc["secret_ref"]
+        assert "client_secret" not in created["config_json"]
+        assert self.federation_management("/customer-oidc")[1] == created
+        status, created_saml, _ = self.federation_management(body=saml, method="POST")
+        assert status == 201 and created_saml["config_json"]["sso_url"], created_saml
+        oauth = {
+            "id": "customer-oauth",
+            "tenant_id": "customer",
+            "protocol": "oauth2",
+            "enabled": True,
+            "display_name": "Customer OAuth",
+            "email_domain": "customer-oauth.example.org",
+            "client_id": "authguard",
+            "authorize_url": "https://idp.example.invalid/authorize",
+            "token_url": "https://idp.example.invalid/token",
+            "identity": {"endpoint": "https://idp.example.invalid/userinfo", "subject": "$.sub"},
+        }
+        status, _, _ = self.federation_management(body=oauth, method="POST")
+        assert status == 201
+        status, route, _ = self.http("/auth/federation/discover", json_body={"domain": oauth["email_domain"]})
+        assert status == 200 and route == {
+            "protocol": "oauth2",
+            "provider": oauth["id"],
+            "endpoint": "/auth/federation/oauth2/customer-oauth/connect",
+        }
+        status, _, headers = self.http(route["endpoint"])
+        assert status == 302 and headers["Location"].startswith(oauth["authorize_url"] + "?")
+        assert self.federation_management("/customer-oauth", method="DELETE")[0] == 204
+        status, registered, _ = self.federation_management()
+        assert status == 200 and {entry["id"] for entry in registered} == {"customer-oidc", "customer-saml"}
+        statement = "SELECT CAST(config_json AS TEXT) FROM iam_federation_provider WHERE id = 'customer-oidc'"
+        if self.backend == "sqlite":
+            with sqlite3.connect(self.database) as database:
+                row = database.execute(statement).fetchone()[0]
+        else:
+            row = self.pg_query(statement).strip()
+        assert json.loads(row)["secret_ref"] == oidc["secret_ref"] and self.idp_secret not in row
+
+        conflict = {**oidc, "email_domain": "customer-saml.example.org"}
+        assert self.federation_management("/customer-oidc", conflict, "PUT")[0] == 409
+        assert self.federation_management()[1] == registered
+
+        provider = "/customer-oidc"
+        status, disabled, _ = self.federation_management(provider, {**oidc, "enabled": False}, "PUT")
+        assert status == 200 and disabled["enabled"] is False
+        assert self.http("/auth/federation/discover", json_body={"domain": "customer.example.org"})[0] == 404
+        assert self.http("/auth/federation/oidc/customer-oidc/connect")[0] == 404
+        assert self.federation_management(provider, {**oidc, "pkce_enabled": False}, "PUT")[0] == 200
+        status, _, headers = self.http("/auth/federation/oidc/customer-oidc/connect", opener=self.new_opener())
+        assert status == 302 and "code_challenge" not in parse.parse_qs(parse.urlsplit(headers["Location"]).query)
+        assert self.federation_management(provider, oidc, "PUT")[0] == 200
+
+        connect = "/auth/federation/oidc/customer-oidc"
+        status, _, headers = self.http(connect + "/connect", opener=self.new_opener())
+        assert status == 302
+        query = parse.parse_qs(parse.urlsplit(headers["Location"]).query)
+        assert query["code_challenge_method"] == ["S256"]
+        cookie = headers["Set-Cookie"].split(";", 1)[0]
+        assert self.federation_management("/customer-oidc/refresh", method="POST")[0] == 200
+        callback = connect + "/callback?" + parse.urlencode({"state": query["state"][0], "code": "unused"})
+        status, detail, _ = self.http(callback, headers={"Cookie": cookie}, opener=self.new_opener())
+        assert status == 400 and "provider changed" in detail["message"]
+
+    def delete_dynamic_federation_providers(self):
+        discovery = "/auth/federation/discover"
+        assert self.federation_management("/customer-oidc", method="DELETE", authorized=False)[0] == 401
+        for provider, domain in (
+            ("customer-oidc", "customer.example.org"),
+            ("customer-saml", "customer-saml.example.org"),
+        ):
+            status, found, _ = self.http(discovery, json_body={"domain": domain})
+            assert status == 200 and found["provider"] == provider
+            assert self.federation_management("/" + provider, method="DELETE")[0] == 204
+            assert self.federation_management("/" + provider)[0] == 404
+            assert self.federation_management("/" + provider, method="DELETE")[0] == 404
+            assert self.http(discovery, json_body={"domain": domain})[0] == 404
+            assert self.http(found["endpoint"])[0] == 404
+        assert self.federation_management()[1] == []
+
     def federated_browser(self):
-        status, connection, headers = self.http(
-            "/auth/federation/oidc/oidc/connect", opener=self.new_opener()
+        discovery = "/auth/federation/discover"
+        for protocol, provider, email in (
+            ("oidc", "customer-oidc", "reader@CUSTOMER.Example.Org"),
+            ("saml2", "customer-saml", "reader@customer-saml.example.org"),
+        ):
+            status, result, headers = self.http(discovery, json_body={"email": email})
+            assert status == 200 and result == {
+                "protocol": protocol,
+                "provider": provider,
+                "endpoint": f"/auth/federation/{protocol}/{provider}/connect",
+            }
+            assert headers["Cache-Control"] == "no-store"
+        for domain in ("oidc.example.org", "saml.example.org", "sub.customer.example.org"):
+            status, result, headers = self.http(discovery, json_body={"domain": domain})
+            assert status == 404 and result["error"] == "sso_not_enabled"
+            assert headers["Cache-Control"] == "no-store"
+        status, result, headers = self.http(discovery, json_body={"email": "invalid"})
+        assert status == 400 and result["error"] == "invalid_email"
+        assert headers["Cache-Control"] == "no-store"
+        status, result, headers = self.http(discovery, json_body={"domain": "a" * 1024})
+        assert status == 413 and result["error"] == "payload_too_large"
+        assert headers["Cache-Control"] == "no-store"
+        status, _, headers = self.http(
+            "/auth/federation/oidc/corporate/connect", opener=self.new_opener()
         )
-        assert status == 200 and connection["authorizationUri"].startswith(
-            self.idp_origin
-        )
+        assert status == 302 and headers["Location"].startswith(self.idp_origin)
         assert "authguard_federation_" in headers.get("Set-Cookie", "")
         assert (
             self.http(
@@ -998,18 +1156,18 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
             )[0]
             == 404
         )
-        state = parse.parse_qs(parse.urlsplit(connection["authorizationUri"]).query)[
+        state = parse.parse_qs(parse.urlsplit(headers["Location"]).query)[
             "state"
         ][0]
         assert (
             self.http(
-                "/auth/federation/oidc/oidc/callback?"
+                "/auth/federation/oidc/corporate/callback?"
                 + parse.urlencode({"state": state, "code": "not-used"}),
                 opener=self.new_opener(),
             )[0]
             == 400
         )
-        callback = "/auth/federation/oidc/oidc/callback?" + parse.urlencode(
+        callback = "/auth/federation/oidc/corporate/callback?" + parse.urlencode(
             {"state": state, "code": "not-used"}
         )
         binding = headers.get("Set-Cookie", "").split(";", 1)[0]
@@ -1032,13 +1190,44 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
             )
             try:
                 context = browser.new_context(
-                    ignore_https_errors=True, viewport={"width": 1440, "height": 1080}
+                    ignore_https_errors=True, viewport={"width": 1440, "height": 1080}, locale="en-US"
                 )
                 page = context.new_page()
                 page.goto(
                     self.origin + "/auth/login?return_to=%2Fauth%2Faccount%2Fsecurity"
                 )
-                page.get_by_test_id("login-provider-oidc").click()
+                sso = page.get_by_test_id("login-sso")
+                expect(sso).to_have_count(1)
+                sso.click()
+                email = page.get_by_test_id("login-sso-email")
+                submit = page.get_by_test_id("login-sso-continue")
+                expect(page.get_by_test_id("login-password")).to_have_count(0)
+                expect(page.get_by_test_id("login-provider-oidc")).to_have_count(0)
+                expect(page.get_by_test_id("login-provider-saml2")).to_have_count(0)
+                page.get_by_role("button", name="Cancel", exact=True).click()
+                expect(page.get_by_test_id("login-password")).to_be_visible()
+                sso.click()
+                email.fill("invalid-email")
+                submit.click()
+                expect(page.locator("input:invalid")).to_have_count(1)
+                email.fill("employee@unknown.example")
+                submit.click()
+                expect(page.get_by_role("alert")).to_have_text("SSO is not enabled for this account.")
+                expect(page.get_by_test_id("login-password-source")).to_have_value("standalone")
+                expect(page.get_by_test_id("login-totp")).to_be_visible()
+                fallback = self.evidence_path(self._active_case_id, f"sso_fallback_{self.backend}", "png")
+                page.screenshot(path=str(fallback), full_page=True)
+                self.record_evidence(self._active_case_id, "Unknown SSO domain and password/TOTP fallback", "image/png", fallback)
+                sso.click()
+                email.clear()
+                expect(email).to_have_attribute("placeholder", "Enter your business email")
+                screen = self.evidence_path(self._active_case_id, f"sso_email_{self.backend}", "png")
+                page.screenshot(path=str(screen), full_page=True)
+                self.record_evidence(self._active_case_id, "Enterprise SSO email form", "image/png", screen)
+                email.fill("employee@Customer.Example.Org")
+                with page.expect_request("**/auth/federation/discover") as request:
+                    submit.click()
+                assert request.value.post_data_json == {"domain": "Customer.Example.Org"}
                 page.locator("input[name=username]").fill("reader")
                 page.locator("input[name=password]").fill("corporate-test-password")
                 page.locator("#kc-login").click()
@@ -1087,10 +1276,11 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                 browser.close()
 
     def saml_browser(self):
-        endpoint = "/auth/federation/saml2/saml2"
+        endpoint = "/auth/federation/saml2/customer-saml"
         status, metadata, _ = self.http("/.well-known/authn.json")
-        assert status == 200 and metadata["federation"]["saml2"]["enabled"]
-        assert metadata["federation"]["saml2"]["providers"][0]["enabled"]
+        assert status == 200 and metadata["federation"]["saml2"] == [
+            {"id": "saml2", "endpoint": "/auth/federation/saml2/saml2/connect"}
+        ]
         assert "methods" not in metadata and "oauth2" not in metadata
         status, document, _ = self.http(endpoint + "/metadata")
         assert (
@@ -1109,7 +1299,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                 for intercept in (True, False):
                     context = browser.new_context(
                         ignore_https_errors=True,
-                        viewport={"width": 1440, "height": 1000},
+                        viewport={"width": 1440, "height": 1000} if intercept else {"width": 390, "height": 844},
                         locale="en-US",
                     )
                     page = context.new_page()
@@ -1130,7 +1320,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                             route.abort()
 
                         page.route(
-                            "**/auth/federation/saml2/saml2/callback",
+                            "**" + endpoint + "/callback",
                             stop_callback,
                         )
                     try:
@@ -1139,7 +1329,17 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                             + "/auth/login?return_to=/auth/account/security",
                             wait_until="domcontentloaded",
                         )
-                        page.get_by_test_id("login-provider-saml2").click()
+                        page.get_by_test_id("login-sso").click()
+                        page.get_by_test_id("login-sso-email").fill("employee@customer-saml.example.org")
+                        if not intercept:
+                            image = self.evidence_path(
+                                self._active_case_id, f"sso_email_{self.backend}_390", "png"
+                            )
+                            page.screenshot(path=str(image), full_page=True)
+                            self.record_evidence(
+                                self._active_case_id, "Enterprise SSO on mobile", "image/png", image
+                            )
+                        page.get_by_test_id("login-sso-continue").click()
                         page.locator("#username").fill("reader")
                         page.locator("#password").fill("corporate-test-password")
                         page.locator("#kc-login").click()
@@ -1253,7 +1453,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                                 == 200
                             )
                             image = self.evidence_path(
-                                self._active_case_id, f"saml_{self.backend}_1440", "png"
+                                self._active_case_id, f"saml_{self.backend}_390", "png"
                             )
                             page.screenshot(path=str(image), full_page=True)
                             self.record_evidence(

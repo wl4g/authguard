@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+use authguard_common::storage::authn::federation::FederationRepository;
 use authguard_common::{
     apm::AuthnMetrics,
     cache::ICache,
@@ -23,7 +24,8 @@ use crate::server::AuthnServer;
 
 #[derive(Clone)]
 pub(crate) struct Saml2FederationHandler {
-    providers: Arc<BTreeMap<String, Saml2Provider>>,
+    providers: Arc<BTreeMap<String, Arc<Saml2Provider>>>,
+    federation: Option<Arc<dyn FederationRepository>>,
     principals: Arc<PrincipalProvider>,
     oidc: Arc<OidcIssuer>,
     cache: Arc<dyn ICache>,
@@ -35,6 +37,8 @@ pub(crate) struct Saml2FederationHandler {
 #[derive(Serialize, Deserialize)]
 struct SamlChallenge {
     provider: String,
+    #[serde(default)]
+    revision: Option<String>,
     request_id: String,
     return_uri: String,
     link_principal_id: Option<String>,
@@ -63,14 +67,18 @@ impl Saml2FederationHandler {
                     .challenges
                     .clone()
                     .ok_or_else(|| anyhow::anyhow!("SAML requires the shared challenge cache"))?;
-                providers.insert(id.clone(), Saml2Provider::init(id, config.clone(), cache).await?);
+                providers.insert(
+                    id.clone(),
+                    Arc::new(Saml2Provider::init(id, config.clone(), cache).await?),
+                );
             }
         }
-        if providers.is_empty() {
+        if providers.is_empty() && !server.dynamic_federation {
             return Ok(None);
         }
         Ok(Some(Self {
             providers: Arc::new(providers),
+            federation: server.dynamic_federation.then(|| server.federation.clone()),
             principals: server.principals.clone(),
             oidc: server.oidc.clone(),
             cache: server
@@ -83,15 +91,26 @@ impl Saml2FederationHandler {
         }))
     }
 
-    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn provider(&self, id: &str) -> Result<(Arc<Saml2Provider>, Option<String>), ApiError> {
+        if let Some(provider) = self.providers.get(id) {
+            return Ok((provider.clone(), None));
+        }
+        let (stored, config) =
+            super::ProviderRegistration::load_dynamic(self.federation.as_deref(), id, "saml2")
+                .await?;
+        let ProviderProperties::Saml2(config) = config else {
+            return Err(ApiError::unavailable("SAML federation configuration is unavailable"));
+        };
+        let provider = Saml2Provider::from_config(id, config, self.cache.clone())
+            .map_err(|_| ApiError::unavailable("SAML federation configuration is unavailable"))?;
+        Ok((Arc::new(provider), Some(stored.updated_at.to_rfc3339())))
+    }
+
     pub(crate) async fn metadata(
         Path(id): Path<String>,
         State(handler): State<Self>,
     ) -> Result<Response, ApiError> {
-        let provider = handler
-            .providers
-            .get(&id)
-            .ok_or_else(|| ApiError::not_found("SAML provider is not configured"))?;
+        let (provider, _) = handler.provider(&id).await?;
         let xml = provider
             .metadata()
             .map_err(|_| ApiError::unavailable("SAML SP metadata is unavailable"))?;
@@ -138,10 +157,8 @@ impl Saml2FederationHandler {
             let return_uri =
                 crate::router::appresolver::ApplicationResolver::new(&AppConfig::get(), headers)
                     .validate_return_to(&return_uri)?;
-            let provider = self
-                .providers
-                .get(id)
-                .ok_or_else(|| ApiError::not_found("SAML provider is not configured"))?;
+            let (provider, revision) = self.provider(id).await?;
+            let linking = link_principal_id.is_some();
             let state = OidcIssuer::random_id();
             let binding = OidcIssuer::random_id();
             let (request_id, authorization_uri) = provider.authorize(&state)?;
@@ -151,6 +168,7 @@ impl Saml2FederationHandler {
                 &format!("{state}:{binding}"),
                 &SamlChallenge {
                     provider: id.to_string(),
+                    revision,
                     request_id,
                     return_uri,
                     link_principal_id,
@@ -159,8 +177,12 @@ impl Saml2FederationHandler {
             )
             .await
             .map_err(ApiError::challenge)?;
-            let mut response =
-                Json(serde_json::json!({"authorizationUri":authorization_uri})).into_response();
+            let mut response = if linking {
+                Json(serde_json::json!({"authorizationUri": authorization_uri})).into_response()
+            } else {
+                (StatusCode::FOUND, [(header::LOCATION, authorization_uri.as_str())])
+                    .into_response()
+            };
             response.headers_mut().append(
                 header::SET_COOKIE,
                 Self::cookie(
@@ -226,10 +248,10 @@ impl Saml2FederationHandler {
             .map_err(ApiError::challenge)?
             .filter(|flow| flow.provider == id)
             .ok_or_else(|| ApiError::bad_request("invalid or expired SAML request"))?;
-            let provider = handler
-                .providers
-                .get(&id)
-                .ok_or_else(|| ApiError::not_found("SAML provider is not configured"))?;
+            let (provider, revision) = handler.provider(&id).await?;
+            if flow.revision != revision {
+                return Err(ApiError::bad_request("SSO provider changed; start sign-in again"));
+            }
             let proof = provider.authenticate(form.response, flow.request_id).await?;
             let principal = if let Some(principal) = flow.link_principal_id {
                 handler.principals.link_identity(&principal, &proof).await
@@ -238,7 +260,7 @@ impl Saml2FederationHandler {
             }
             .map_err(ApiError::authentication)?;
             let mut response =
-                LoginResponse::new(&proof, principal, &handler.oidc, flow.return_uri)?
+                LoginResponse::federated(&proof, principal, &handler.oidc, flow.return_uri)?
                     .into_redirect()?;
             response.headers_mut().append(header::SET_COOKIE, Self::cookie(&cookie_name, "", 0)?);
             Ok(response)

@@ -175,10 +175,14 @@ app.kubernetes.io/component: web
 {{- printf "%s.%s.svc" (include "authguard.gatewayPeersName" .) .Release.Namespace -}}
 {{- end -}}
 
-{{/* The deployment environment selects its complete L1 entitlement catalog. */}}
+{{/* A complete environment catalog can replace the built-in AuthGuard catalog. */}}
 {{- define "authguard.entitlementFile" -}}
 {{- $path := printf "files/entitlement/entitlement-%s.yaml" .Values.authguard.environment -}}
-{{- required (printf "authguard.environment=%s requires %s" .Values.authguard.environment $path) (.Files.Get $path) -}}
+{{- if .Files.Glob $path -}}
+{{- required (printf "entitlement catalog %s is empty" $path) (.Files.Get $path | trim) -}}
+{{- else -}}
+{{- required "the built-in AuthGuard entitlement catalog is missing" (.Files.Get "files/entitlement/entitlement.base.yaml") -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "authguard.entitlementChecksum" -}}

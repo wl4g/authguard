@@ -524,16 +524,17 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
             raise RuntimeError(
                 "AuthZ denial metrics did not record every forbidden create"
             )
-        for component, host in E2EOtherDefinitions.WORKLOAD_HOSTS.items():
-            status, _ = self._http(
-                gateway_port,
-                host,
-                "/customer-growth/jobs/102",
-                headers={"Authorization": f"Bearer {editor_token}"},
-            )
-            self._expect_status(
-                f"{component}: rejected create did not mutate Biz DB", status, 404
-            )
+        with self._forward_service(self._envoy_proxy_service(), 8082) as read_port:
+            for component, host in E2EOtherDefinitions.WORKLOAD_HOSTS.items():
+                status, _ = self._http(
+                    read_port,
+                    host,
+                    "/customer-growth/jobs/102",
+                    headers={"Authorization": f"Bearer {editor_token}"},
+                )
+                self._expect_status(
+                    f"{component}: rejected create did not mutate Biz DB", status, 404
+                )
 
     def _verify_jwt_gate_precedes_ext_auth(
         self, gateway_port: int, host: str, valid_token: str

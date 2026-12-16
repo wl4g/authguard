@@ -18,8 +18,8 @@ const LINK_PENDING = 'authguard.link.pending'
 
 function providerLabel(provider: AccountLinkingProvider) {
   if (provider.protocol === 'ldap') return 'LDAP'
-  if (provider.protocol === 'oidc') return 'OIDC'
-  if (provider.protocol === 'saml2') return 'SAML 2.0'
+  if (provider.protocol === 'oidc' && provider.id === 'oidc') return 'OIDC'
+  if (provider.protocol === 'saml2' && provider.id === 'saml2') return 'SAML 2.0'
   return provider.id
 }
 

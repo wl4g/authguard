@@ -1,5 +1,7 @@
 mod error;
 pub(crate) mod federation;
+#[path = "api/federation.rs"]
+pub(crate) mod federation_api;
 pub(crate) mod meta;
 pub(crate) mod standalone;
 
@@ -30,9 +32,29 @@ impl LoginResponse {
         oidc: &crate::handler::standalone::oidc::OidcIssuer,
         return_uri: String,
     ) -> Result<Self, ApiError> {
-        let session = oidc
+        Self::from_proof(authentication, principal, oidc, return_uri, false)
+    }
+
+    pub(crate) fn federated(
+        authentication: &authguard_common::model::AuthenticationResult,
+        principal: AuthenticatedPrincipalContext,
+        oidc: &crate::handler::standalone::oidc::OidcIssuer,
+        return_uri: String,
+    ) -> Result<Self, ApiError> {
+        Self::from_proof(authentication, principal, oidc, return_uri, true)
+    }
+
+    fn from_proof(
+        authentication: &authguard_common::model::AuthenticationResult,
+        principal: AuthenticatedPrincipalContext,
+        oidc: &crate::handler::standalone::oidc::OidcIssuer,
+        return_uri: String,
+        federated: bool,
+    ) -> Result<Self, ApiError> {
+        let mut session = oidc
             .session(authentication, principal)
             .map_err(|_| ApiError::internal("canonical token could not be issued"))?;
+        session.federated |= federated;
         let sso = if session.principal.kind == authguard_common::model::PrincipalKind::User {
             Some((
                 oidc.sso_token(&session)

@@ -42,6 +42,7 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+subtle = "2.6"
 siwx = { workspace = true, optional = true }
 siwx-evm = { workspace = true, optional = true }
 siwx-svm = { workspace = true, optional = true }

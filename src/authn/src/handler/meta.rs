@@ -6,21 +6,26 @@ use authguard_common::config::{
     AppConfig, ApplicationThemeProperties, AuthnProperties, ProviderProperties,
 };
 use authguard_common::model::BoundIdentity;
+use authguard_common::storage::authn::federation::FederationRepository;
 use authguard_common::storage::IdentityBindingRepository;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
+use crate::handler::federation::ProviderRegistration;
 use crate::handler::standalone::oidc::OidcIssuer;
 use crate::handler::ApiError;
 use crate::router::appresolver::ApplicationResolver;
+
+pub(crate) const FEDERATION_DISCOVERY_ENDPOINT: &str = "/auth/federation/discover";
 
 #[derive(Clone)]
 pub(crate) struct MetaState {
     pub(crate) oidc: Arc<OidcIssuer>,
     pub(crate) identities: Arc<dyn IdentityBindingRepository>,
+    pub(crate) federation: Arc<dyn FederationRepository>,
 }
 
 #[derive(Debug, Serialize)]
@@ -51,22 +56,43 @@ struct BizAppMetadata {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct FederationAuthnMetadata {
-    ldap: FederationProtocolMetadata<LdapMetadata>,
-    oauth2: FederationProtocolMetadata<ProviderMetadata>,
-    oidc: FederationProtocolMetadata<ProviderMetadata>,
-    saml2: FederationProtocolMetadata<ProviderMetadata>,
+    discover_endpoint: &'static str,
+    ldap: Vec<LdapMetadata>,
+    oauth2: Vec<StaticProviderMetadata>,
+    oidc: Vec<StaticProviderMetadata>,
+    saml2: Vec<StaticProviderMetadata>,
 }
 
-#[derive(Debug, Serialize)]
-struct FederationProtocolMetadata<T> {
-    enabled: bool,
-    providers: Vec<T>,
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FederationDiscoveryRequest {
+    email: Option<String>,
+    domain: Option<String>,
 }
 
-impl<T> FederationProtocolMetadata<T> {
-    fn new(providers: Vec<T>) -> Self {
-        Self { enabled: !providers.is_empty(), providers }
+impl FederationDiscoveryRequest {
+    fn domain(&self) -> Option<String> {
+        match (&self.email, &self.domain) {
+            (Some(email), None) if email.len() <= 254 => {
+                let (local, domain) = email.split_once('@')?;
+                if local.is_empty()
+                    || local.len() > 64
+                    || local.starts_with('.')
+                    || local.ends_with('.')
+                    || local.contains("..")
+                    || !local.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || b".!#$%&'*+-/=?^_`{|}~".contains(&byte)
+                    })
+                {
+                    return None;
+                }
+                ProviderRegistration::normalize_email_domain(domain)
+            }
+            (None, Some(domain)) => ProviderRegistration::normalize_email_domain(domain),
+            _ => None,
+        }
     }
 }
 
@@ -104,10 +130,11 @@ struct MobileLinkMetadata {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ProviderMetadata {
-    enabled: bool,
+struct StaticProviderMetadata {
     id: String,
-    authorization_endpoint: String,
+    endpoint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_name: Option<String>,
 }
 
 #[derive(Debug, Serialize, Default)]
@@ -183,7 +210,6 @@ struct WalletMetadata {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LdapMetadata {
-    enabled: bool,
     id: String,
     login_endpoint: &'static str,
     totp: FeatureMetadata,
@@ -232,6 +258,60 @@ impl MetaHandler {
             }
         }
         Ok(Json(metadata))
+    }
+
+    pub(crate) async fn discover_federation(
+        State(state): State<MetaState>,
+        request: Result<Json<FederationDiscoveryRequest>, axum::extract::rejection::JsonRejection>,
+    ) -> Response {
+        use serde_json::json;
+        let result = match request {
+            Ok(Json(request)) => match request.domain() {
+                Some(domain) => {
+                    let config = AppConfig::get();
+                    match state.federation.discover(&domain).await {
+                        Ok(Some(provider))
+                            if !config.get_authn().federation.static_id(&provider.id) =>
+                        {
+                            (
+                                StatusCode::OK,
+                                json!({
+                                    "protocol": provider.protocol,
+                                    "provider": provider.id,
+                                    "endpoint": format!("/auth/federation/{}/{}/connect", provider.protocol, provider.id),
+                                }),
+                            )
+                        }
+                        Ok(_) => (
+                            StatusCode::NOT_FOUND,
+                            json!({
+                                "error": "sso_not_enabled", "message": "SSO not enabled for this account"
+                            }),
+                        ),
+                        Err(_) => (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            json!({
+                                "error": "service_unavailable", "message": "Federation discovery is unavailable"
+                            }),
+                        ),
+                    }
+                }
+                None => Self::invalid_business_email(),
+            },
+            Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({"error": "payload_too_large", "message": "Request body exceeds 1024 bytes"}),
+            ),
+            Err(_) => Self::invalid_business_email(),
+        };
+        (result.0, [(header::CACHE_CONTROL, "no-store")], Json(result.1)).into_response()
+    }
+
+    fn invalid_business_email() -> (StatusCode, serde_json::Value) {
+        (
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({"error": "invalid_email", "message": "Invalid business email"}),
+        )
     }
 
     pub(crate) async fn session(
@@ -355,15 +435,14 @@ impl MetaHandler {
                 ProviderProperties::Saml2(_) => ("saml2", &mut saml),
                 ProviderProperties::Custom(_) => continue,
             };
-            providers.push(ProviderMetadata {
-                enabled: true,
+            providers.push(StaticProviderMetadata {
                 id: id.clone(),
-                authorization_endpoint: format!("/auth/federation/{protocol}/{id}/connect"),
+                endpoint: format!("/auth/federation/{protocol}/{id}/connect"),
+                display_name: provider.display_name().map(ToString::to_string),
             });
         }
         let ldap = if config.federation.ldap.enabled {
             vec![LdapMetadata {
-                enabled: true,
                 id: "ldap".into(),
                 login_endpoint: "/auth/federation/ldap/verify",
                 totp: FeatureMetadata { enabled: config.standalone.password.totp.enabled },
@@ -372,13 +451,14 @@ impl MetaHandler {
             Vec::new()
         };
         AuthnMetadata {
-            version: "2",
+            version: "3",
             biz_app: application,
             federation: FederationAuthnMetadata {
-                ldap: FederationProtocolMetadata::new(ldap),
-                oauth2: FederationProtocolMetadata::new(oauth2),
-                oidc: FederationProtocolMetadata::new(oidc),
-                saml2: FederationProtocolMetadata::new(saml),
+                discover_endpoint: FEDERATION_DISCOVERY_ENDPOINT,
+                ldap,
+                oauth2,
+                oidc,
+                saml2: saml,
             },
             standalone: Self::standalone_metadata(config, server),
             account_linking,
@@ -440,21 +520,24 @@ impl MetaHandler {
             .account_linking
             .support_providers
             .iter()
-            .map(|provider| match provider.strip_prefix("oauth2:") {
-                Some(id) => AccountLinkingProviderMetadata {
-                    id: id.to_string(),
-                    protocol: "oauth2".into(),
-                    link_endpoint: format!("/auth/federation/oauth2/{id}/link"),
-                },
-                None => AccountLinkingProviderMetadata {
-                    id: provider.clone(),
-                    protocol: provider.clone(),
-                    link_endpoint: if provider == "ldap" {
-                        "/auth/federation/ldap/link".into()
-                    } else {
-                        format!("/auth/federation/{provider}/{provider}/link")
-                    },
-                },
+            .filter_map(|provider| {
+                if provider == "ldap" {
+                    return Some(AccountLinkingProviderMetadata {
+                        id: "ldap".into(),
+                        protocol: "ldap".into(),
+                        link_endpoint: "/auth/federation/ldap/link".into(),
+                    });
+                }
+                let (protocol, id) = if let Some(id) = provider.strip_prefix("oauth2:") {
+                    ("oauth2", id)
+                } else {
+                    (config.federation.static_protocol(provider)?, provider.as_str())
+                };
+                Some(AccountLinkingProviderMetadata {
+                    id: id.into(),
+                    protocol: protocol.into(),
+                    link_endpoint: format!("/auth/federation/{protocol}/{id}/link"),
+                })
             })
             .collect();
         AccountLinkingMetadata { providers }

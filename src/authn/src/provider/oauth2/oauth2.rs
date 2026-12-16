@@ -6,7 +6,7 @@ use base64::Engine as _;
 use reqwest::Url;
 use tracing::Instrument as _;
 
-use crate::config::{ClientCredentialPlacement, OAuthProviderProperties};
+use crate::config::{ClientCredentialPlacement, HttpMethod, OAuthProviderProperties};
 use crate::model::ExternalIdentity;
 use crate::provider::normalization::IdentityNormalizer;
 use crate::provider::oauth2::{IProviderAdapter, OAuth2LikeCallback};
@@ -148,7 +148,11 @@ impl<T> OAuth2LikeProvider<T> {
             }
         }
         if let Some(verifier) = &callback.pkce_verifier {
-            body.insert("code_verifier".into(), verifier.clone());
+            let parameters = match self.config.token.method {
+                HttpMethod::Get => &mut query,
+                HttpMethod::Post => &mut body,
+            };
+            parameters.insert("code_verifier".into(), verifier.clone());
         }
         TokenExchangeRequest {
             endpoint: self.config.token.endpoint.clone(),

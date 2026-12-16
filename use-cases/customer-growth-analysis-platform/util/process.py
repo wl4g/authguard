@@ -10,6 +10,7 @@ import selectors
 import shlex
 import signal
 import subprocess
+import tempfile
 import time
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
@@ -235,13 +236,17 @@ class E2EProcessHelper:
         if len(display) > 240:
             display = f"{display[:237]}..."
         print(f"      $ {display}", flush=True)
+        diagnostics = None
         try:
+            if command[:2] == ("helm", "template"):
+                # Callers parse Helm's manifest stream as YAML.
+                diagnostics = tempfile.TemporaryFile(mode="w+t")
             process = subprocess.Popen(
                 command,
                 cwd=cwd,
                 env=env,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
+                stderr=diagnostics if diagnostics is not None else subprocess.STDOUT,
                 text=True,
                 bufsize=1,
                 start_new_session=True,
@@ -283,10 +288,20 @@ class E2EProcessHelper:
                 output_lines.append(message)
                 print(f"        {message}", end="", flush=True)
             output = "".join(output_lines)
+            if diagnostics is not None:
+                diagnostics.seek(0)
+                messages = diagnostics.read()
+                if return_code:
+                    output += messages
+                elif messages:
+                    print(messages, end="", flush=True)
         except OSError as error:
             return_code = 127
             output = str(error)
             print(f"        {output}", flush=True)
+        finally:
+            if diagnostics is not None:
+                diagnostics.close()
         return E2EProcessHelper.CommandResult(
             command=command,
             cwd=cwd,

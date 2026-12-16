@@ -238,6 +238,7 @@ def wecom_userinfo():
         or flow is None
         or flow["provider"] != "wecom"
         or flow["client_id"] != client_id
+        or not _valid_pkce(flow["code_challenge"], request.args.get("code_verifier", ""))
     ):
         return jsonify(errcode=40029, errmsg="invalid or replayed code")
     AUTHORIZATION_CODES.pop(code)
@@ -396,7 +397,7 @@ def wechat_token():
         request.args.get("secret", ""),
         None,
         request.args.get("grant_type", ""),
-        "",
+        request.args.get("code_verifier", ""),
     )
     if isinstance(response, tuple):
         return response
@@ -424,7 +425,7 @@ def qq_token():
         request.args.get("client_secret", ""),
         request.args.get("redirect_uri", ""),
         request.args.get("grant_type", ""),
-        "",
+        request.args.get("code_verifier", ""),
     )
     if isinstance(response, tuple):
         return response

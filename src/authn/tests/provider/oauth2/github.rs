@@ -48,6 +48,7 @@ async fn uses_user_api_instead_of_treating_oauth_as_oidc() {
                 email: Some("$.email".to_string()),
                 ..IdentityMappingProperties::default()
             },
+            ..Default::default()
         },
         StubTransport,
     )

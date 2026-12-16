@@ -26,8 +26,7 @@ export type ApplicationBrand = {
   theme?: { id: string; stylesheet: string } | null
 }
 
-export type FederationProviderMetadata = { enabled: boolean; id: string; authorizationEndpoint: string }
-type FederationMetadata<T> = { enabled: boolean; providers: T[] }
+export type StaticProviderMetadata = { id: string; endpoint: string; displayName?: string }
 type TotpMetadata = { enabled: boolean }
 export type AccountLinkingProvider = { id: string; protocol: string; linkEndpoint: string }
 export type MobileLinkMetadata = { enabled: boolean; linkChallengeEndpoint: string; linkVerifyEndpoint: string }
@@ -47,10 +46,11 @@ export type AuthnMetadata = {
   version: string
   bizApp: ApplicationBrand | null
   federation: {
-    ldap: FederationMetadata<{ enabled: boolean; id: string; loginEndpoint: string; totp: TotpMetadata }>
-    oauth2: FederationMetadata<FederationProviderMetadata>
-    oidc: FederationMetadata<FederationProviderMetadata>
-    saml2: FederationMetadata<FederationProviderMetadata>
+    discoverEndpoint: string
+    ldap: { id: string; loginEndpoint: string; totp: TotpMetadata }[]
+    oauth2: StaticProviderMetadata[]
+    oidc: StaticProviderMetadata[]
+    saml2: StaticProviderMetadata[]
   }
   standalone: {
     oidcServer: OidcMetadata
@@ -80,6 +80,19 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
 
 export function authn<T>(path: string, init?: RequestInit) { return json<T>(`${authnBase}${path}`, init) }
 export function authnUrl(path: string) { return `${authnBase}${path}` }
+export async function discoverFederation(path: string, domain: string): Promise<{ endpoint: string } | null> {
+  const response = await fetch(authnUrl(path), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ domain }),
+  })
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({})) as { error?: string; message?: string }
+    if (response.status === 404 && body.error === 'sso_not_enabled') return null
+    throw new Error(body.message || `${response.status} ${response.statusText}`)
+  }
+  return response.json() as Promise<{ endpoint: string }>
+}
 export function metadata() { return authn<AuthnMetadata>('/.well-known/authn.json') }
 export function browserSession(token?: string) { return authn<BrowserSession>('/auth/session', token ? { headers: { authorization: `Bearer ${token}` } } : undefined) }
 export function accountBindings(token?: string) { return authn<AccountBindings>('/auth/account/bindings', token ? { headers: { authorization: `Bearer ${token}` } } : undefined) }

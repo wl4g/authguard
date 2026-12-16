@@ -203,6 +203,7 @@ async fn metadata_rotation_signed_requests_and_sp_descriptor_are_consistent() {
         Fixture::metadata(&[Fixture::certificate(OTHER_KEY), fixture.certificate.clone()], true);
     let config = Saml2ProviderProperties {
         signing: authguard_common::config::Saml2SigningProperties {
+            secret_ref: String::new(),
             private_key_base64: STANDARD.encode(KEY),
             certificate_base64: STANDARD.encode(&fixture.certificate),
         },
@@ -328,6 +329,7 @@ async fn rejects_missing_authentication_statement_multiple_assertions_and_unsign
 fn private_sp_credentials_are_not_printed_by_config_debug() {
     let config = Saml2ProviderProperties {
         signing: authguard_common::config::Saml2SigningProperties {
+            secret_ref: String::new(),
             private_key_base64: "do-not-print-private-key".into(),
             certificate_base64: "large-certificate".into(),
         },

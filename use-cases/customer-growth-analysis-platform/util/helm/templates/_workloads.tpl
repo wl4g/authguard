@@ -133,7 +133,8 @@ spec:
           startupProbe:
             httpGet: { path: /healthz, port: http, scheme: HTTPS }
             periodSeconds: 2
-            failureThreshold: 60
+            # Cold JVM initialization takes longer on emulated CPUs.
+            failureThreshold: {{ ternary 300 60 (hasKey $workload "springProfile") }}
           readinessProbe:
             httpGet: { path: /healthz, port: http, scheme: HTTPS }
             periodSeconds: 5

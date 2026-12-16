@@ -4,6 +4,7 @@
 mod credential;
 mod credential_postgres;
 mod credential_sqlite;
+pub mod federation;
 
 pub use credential::TotpCredential;
 

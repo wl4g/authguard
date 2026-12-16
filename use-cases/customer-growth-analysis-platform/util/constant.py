@@ -28,6 +28,7 @@ class E2EOtherDefinitions:
         DEPLOY_DIR / "mock-biz-gateway-service" / "web" / "Dockerfile"
     )
     AUTHGUARD_CONFIG_DIR = DEPLOY_DIR / "mock-biz-gateway-service" / "config"
+    ENTITLEMENT_CATALOG_PATH = AUTHGUARD_CONFIG_DIR / "entitlement.json"
     AUTHGUARD_INIT_SQL_PATH = AUTHGUARD_CONFIG_DIR / "init.sql"
     SCENARIOS_PATH = E2E_DIR / "verifier" / "scenarios.json"
     AUTHGUARD_JWT_KEYS_DIR = AUTHGUARD_CONFIG_DIR / "jwt-keys"

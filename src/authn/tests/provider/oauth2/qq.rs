@@ -58,6 +58,7 @@ async fn uses_qq_get_exchange_and_query_token_for_openid() {
                 subject: "$.openid".to_string(),
                 ..IdentityMappingProperties::default()
             },
+            ..Default::default()
         },
         StubTransport { token: token.clone(), identity: identity.clone() },
     )

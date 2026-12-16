@@ -285,25 +285,15 @@ class E2ES50MetricsVerifier(BaseVerifier):
 
         with self._forward_service(self._envoy_proxy_service(), 8082) as port:
             for _ in range(count):
-                outgoing = request.Request(
-                    f"https://127.0.0.1:{port}/auth/federation/oauth2/github/connect",
-                    headers={"Host": E2EOtherDefinitions.AUTHN_HOST},
+                status, _, headers = self._http_response(
+                    port,
+                    E2EOtherDefinitions.AUTHN_HOST,
+                    "/auth/federation/oauth2/github/connect",
+                    follow_redirects=False,
                 )
-                with request.urlopen(
-                    outgoing, timeout=15, context=self.tls_context()
-                ) as response:
-                    self._expect_status(
-                        "controlled OAuth connect request", response.status, 200
-                    )
-                    uri = parse.urlsplit(
-                        json.loads(response.read())["authorizationUri"]
-                    )
-                    if uri.scheme not in ("http", "https") or not parse.parse_qs(
-                        uri.query
-                    ).get("state"):
-                        raise RuntimeError(
-                            "controlled OAuth connect returned no bound authorization URI"
-                        )
+                self._expect_status("controlled OAuth connect request", status, 302)
+                if not parse.parse_qs(parse.urlsplit(headers["Location"]).query).get("state"):
+                    raise RuntimeError("controlled OAuth connect returned no bound authorization URI")
         after = self.metric_sum(
             self._scrape_metrics(self.authguard_authn_service),
             "authguard_authn_flows_total",

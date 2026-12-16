@@ -101,9 +101,14 @@ class E2ES25AccountRegistrationVerifier(AuthnProtocolVerifier):
             ]:
                 status, result, _ = client.request("/auth/password/register", body)
                 assert status == expected and "principal" not in result, (status, result)
-            email = self.email("public")
-            # Official dummy keys still call Cloudflare over verified HTTPS; no local Siteverify mock.
-            status, result, headers = self.public_form(port, email)
+            # Official dummy keys call Cloudflare over verified HTTPS. A fresh
+            # registration avoids reusing an email or bot proof after a gateway failure.
+            for attempt in range(3):
+                email = self.email(f"public-{attempt}")
+                status, result, headers = self.public_form(port, email)
+                if status not in (502, 503, 504):
+                    break
+                self.details.append(f"Registration form attempt {attempt + 1} returned HTTP {status}")
             assert status == 202, (status, result)
             assert "Set-Cookie" not in headers and "principal" not in result
             assert self.postgres_scalar(f"SELECT count(*) FROM iam_credential WHERE credential_key='{email}';") == "0"
@@ -178,8 +183,14 @@ class E2ES25AccountRegistrationVerifier(AuthnProtocolVerifier):
                 with page.expect_response(lambda response: response.url.endswith("/auth/password/register")) as completed:
                     page.get_by_test_id("registration-submit").click()
                 response = completed.value
-                status, result = response.status, response.json()
+                status = response.status
                 headers = {key.title(): value for key, value in response.all_headers().items()}
+                content_type = headers.get("Content-Type", "")
+                result = (
+                    response.json()
+                    if status == 202 or "application/json" in content_type
+                    else {"content_type": content_type}
+                )
                 if status == 202:
                     expect(page.get_by_test_id("registration-complete")).to_be_visible()
                 return status, result, headers
@@ -330,7 +341,7 @@ for attempt in range(int(count)):
         body = json.loads(response.read())
         responses.append({'client_ip': client, 'status': response.status, 'code': body.get('code'), 'retry_after': response.getheader('Retry-After')})
         connection.close()
-print(json.dumps(responses))
+print("registration-responses=" + json.dumps(responses))
 """
         gateway = self.internal_hostname(self._envoy_proxy_service())
         command = ("python", "-c", program, gateway, "8082", E2EOtherDefinitions.AUTHN_HOST, email, str(count))
@@ -338,7 +349,10 @@ print(json.dumps(responses))
             result = self.infrastructure._compose("exec", "-T", service, *command)
         else:
             result = self.infrastructure.exec("deployment/" + service, *command)
-        return json.loads(result.output)
+        prefix = "registration-responses="
+        records = [line.removeprefix(prefix) for line in result.output.splitlines() if line.startswith(prefix)]
+        assert len(records) == 1, "expected one registration response record from the test client"
+        return json.loads(records[0])
 
     def forwarded_clients(self):
         peers = []

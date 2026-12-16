@@ -116,6 +116,9 @@ impl<T: ProviderTransport> IProviderAdapter for OAuth2LikeWecomProvider<T> {
                 )?)
                 .map_err(|_| ProviderError::InvalidConfiguration("invalid WeCom identity URL"))?;
             endpoint.query_pairs_mut().append_pair("code", &callback.authorization_code);
+            if let Some(verifier) = &callback.pkce_verifier {
+                endpoint.query_pairs_mut().append_pair("code_verifier", verifier);
+            }
             let identity = self
                 .transport
                 .lookup_identity(IdentityLookupRequest {

@@ -127,23 +127,24 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
             ):
                 errors.append(f"{label} requires explicit verified TLS trust")
 
-        for protocol in ("ldap", "oidc", "saml2"):
-            if not isinstance(federation.get(protocol), dict):
-                errors.append(
-                    f"AuthN federation.{protocol} must be one configured server"
-                )
-            else:
-                validate_tls(federation[protocol], f"authn.federation.{protocol}")
-        oauth = federation.get("oauth2", {}).get("providers", {})
-        for name, entry in oauth.items():
-            validate_tls(entry, f"authn.federation.oauth2.providers.{name}")
+        validate_tls(federation["ldap"], "authn.federation.ldap")
+        for protocol in ("oidc", "saml2", "oauth2"):
+            providers = federation.get(protocol, {}).get("static_providers", [])
+            ids = [provider["id"] for provider in providers]
+            if len(ids) != len(set(ids)):
+                errors.append(f"Duplicate static {protocol} provider IDs")
+            for provider in providers:
+                if "email_domain" in provider:
+                    errors.append(f"Static {protocol} provider must use path-based selection")
+                validate_tls(provider, f"authn.federation.{protocol}.static_providers.{provider['id']}")
+        oauth = {provider["id"] for provider in federation["oauth2"]["static_providers"]}
         expected = {
             flow["provider_id"]
             for flow in scenario_data.get("authn", {}).get("provider_flows", [])
         }
         if set(oauth) != expected:
             errors.append(
-                "Runtime OAuth2 provider map must match all six provider-flow fixtures"
+                "Runtime static OAuth2 providers must match all six provider-flow fixtures"
             )
         discovery = authz.get("principal_discovery", {})
         protocols = ("ldap", "scim", "keycloak", "custom")
@@ -160,10 +161,6 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
             errors.append(
                 "runtime credentials must use role env bundles, not a secrets YAML root"
             )
-        for protocol in ("ldap", "oidc", "saml2"):
-            entry = federation[protocol]
-            if "provider_id" in entry:
-                errors.append(f"singleton {protocol} must not configure provider_id")
         for protocol in protocols:
             entry = discovery[protocol]
             if "discovery_id" in entry:
@@ -238,8 +235,9 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
                 parent = path[-1] if path else ""
                 if parent in opaque_maps:
                     return  # Protocol headers, claims, attributes and JWKs retain wire spelling.
+                indexed = parent in indexed_maps
                 for key, item in value.items():
-                    if parent not in indexed_maps and not re.fullmatch(
+                    if not indexed and not re.fullmatch(
                         r"[a-z][a-z0-9_]*", str(key)
                     ):
                         errors.append(

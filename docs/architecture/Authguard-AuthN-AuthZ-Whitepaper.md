@@ -340,11 +340,25 @@ authn:
 
 #### 5.3 SAML 2.0 federation
 
-AuthN acts as a SAML Service Provider for corporate IdPs. `/auth/federation/saml2/{provider}/metadata` publishes SP metadata, `/connect` returns a browser redirect URI, `/callback` consumes the IdP's HTTP POST, and `/link` starts an explicitly authorized identity binding. Successful SAML authentication establishes only the canonical AS session; the RP completes Authorization Code + PKCE and obtains business tokens exclusively from `/auth/oidc/token`.
+AuthN acts as a SAML Service Provider. The IdP receives an AuthnRequest through HTTP Redirect and sends a signed assertion to the HTTP POST callback. Register the SP descriptor from `GET /auth/federation/saml2/{id}/metadata` with the IdP. Configure `entity_id`, `callback_url`, and trusted `idp_metadata_url` or explicit `idp_issuer`, `sso_url`, and `signing_certificates_base64`. IdP-requested SP signing uses the matching `signing.secret_ref` and `signing.certificate_base64`. A successful callback establishes a canonical AS session. The RP still obtains business tokens from `/auth/oidc/token`.
 
-Configure the single `authn.federation.saml2` provider with SP `entity_id`, exact `callback_url`, and one trusted `metadata_url` (HTTPS) or vetted `metadata_base64`. SP request signing uses `signing.private_key_base64` and matching `signing.certificate_base64`; the Base64 signing identity is mandatory when the IdP metadata requires signed requests. Secrets use the existing recursive `AUTHGUARD__...` injection. Public capability metadata contains no private keys or credential paths. IdP metadata is loaded on startup: publish overlapping signing certificates, roll AuthN to load them, then remove the old certificate and roll again.
+##### Federation provider registration and discovery
 
-The login profile supports SP-initiated Redirect AuthnRequests (RSA-SHA256 when signed) and one signed plaintext POST assertion (RSA-SHA256/SHA256, exclusive canonicalization, RSA 2048–8192). Validation binds the consumed assertion to cryptographically verified references, the configured IdP/SP, destination/recipient, original request, validity and NameID format. Shared-cache replay detection and an HttpOnly/Secure/SameSite=None browser-binding cookie protect the return POST. IdP `SessionNotOnOrAfter` caps the local AS session and resulting token expiry. Unsigned assertions, wrapping/duplicate IDs, external references, unsupported algorithms, encrypted/multiple assertions, unsolicited login, Artifact/ECP and SLO are rejected; unimplemented profiles are never advertised. NameID remains a provider-scoped identity key; email never merges Principals, and linking is always explicit as described in section 4.
+Deployment-owned providers live under `authn.federation.{oidc,saml2,oauth2}.static_providers`. Each enabled provider has a stable ID and an optional `display_name`. Static providers are selected by protocol and ID in the route. Their configuration has no `email_domain`. Static OIDC requires `issuer`, `authorization_endpoint`, `token_endpoint`, and `jwks_uri`, with optional `userinfo_endpoint`. AuthN starts without fetching upstream OIDC discovery documents. OIDC and OAuth2 use S256 PKCE by default, with `pkce_enabled: false` available per provider when required by the IdP.
+
+The onboarding service verifies domain ownership against customer registration and approves the IdP before writing to the private AuthN management listener. It authenticates with the Bearer credential referenced by `server.authn.federation_admin_secret_ref`. Configure `mgmt.enabled`, verified TLS, and network access for the onboarding workload. Provider credentials use `secret_ref` resolved from the AuthN role's environment or projected secret bundle.
+
+| Request | Operation |
+| --- | --- |
+| `GET /api/federation/providers`, `GET /api/federation/providers/{id}` | Read registrations and their protocol configuration including issuer, where applicable |
+| `POST /api/federation/providers` | Register `id`, `tenant_id`, `protocol`, `enabled`, `email_domain`, `display_name`, and the protocol settings |
+| `PUT /api/federation/providers/{id}` | Replace registration settings while retaining the protocol and OIDC issuer |
+| `DELETE /api/federation/providers/{id}` | Delete a registration |
+| `POST /api/federation/providers/{id}/refresh` | Refresh stored IdP metadata |
+
+SQLite and PostgreSQL persist one normalized, unique email domain per row in `iam_federation_provider`. OIDC registration and refresh fetch `{issuer}/.well-known/openid-configuration`, verify the returned issuer, and persist validated endpoints. SAML accepts a trusted metadata URL or XML and persists the parsed SSO endpoint and signing certificates. OAuth2 uses explicitly configured endpoints. Updates take effect on the next request. A callback started against a superseded registration must restart sign-in.
+
+Hosted Login sends the business email's domain to `POST /auth/federation/discover`. This public endpoint accepts `{"email":"alice@customer.example"}` or `{"domain":"customer.example"}` in at most 1024 bytes. It searches enabled database registrations by exact lowercase domain and returns only `protocol`, `provider`, and the same-origin `endpoint`. Responses are non-cacheable. Malformed input returns `400 invalid_email`. Unknown or disabled domains return `404 sso_not_enabled`, and Hosted Login offers the available sign-in methods, preferring standalone password and TOTP when enabled. Discovery uses local storage and never contacts an IdP. Public metadata v3 lists only enabled static providers and publishes `discoverEndpoint`. Redirecting to `/auth/federation/{protocol}/{id}/connect` starts the existing federation proof. Domain selection grants no account linkage or authorization.
 
 #### 5.4 Kerberos / SPNEGO enterprise SSO
 
@@ -415,7 +429,7 @@ HR/Central IAM creates the employee in the corporate directory; ServiceNow appro
 
 The business header's **Profile** item opens the independently federated `authguard/Profile`. Employees choose a registered entitlement record (scope) and submit a reason. `authz.entitlement.bootstrap_approvers` seeds deployment-level (root) approvers; additional approvers are managed at runtime through `GET/POST /api/v1/entitlement/approvers` and `DELETE /api/v1/entitlement/approvers/{principal_id}`. Only an existing approver may manage that list, bootstrap entries cannot be removed through the API, and every add/remove is audited. One decision is sufficient; self-approval and direct self-grants are forbidden. Requests, decisions and grants persist atomically with audit IDs; there is no workflow engine. Employees use their authenticated session, never an administration API key.
 
-`authz.entitlement` uses a two-layer policy-record model. **L0** (`schema_file`) is a standard JSON Schema (draft 2020-12) maintained by platform architects; it defines the allowed `service`, `urn:iam:<partition>:<region>:<service>:<tenant>:<resource-path>` template (single-segment `*` anywhere, trailing `**` only), unique `scope`, optional `method`, condition keys (`environment`, `ip_range`, `time_window`, `http`) and the declarative `resource_filter` (`table`, `field_map`). **L1** (`definitions_file`) registers `{service, entitlement:[{urn, scope, method?, conditions, resource_filter?}]}`. AuthGuard rejects a registration with the failing instance path, then applies five gateway gates: partition (the legal/compliance isolation domain carried by the canonical token), service audience, tenant, region (skipping `global`) and path/method/scope/conditions. Matching prefers exact paths over `*` over `**`, then registration order. Canonical tokens carry the granted `scope` values plus their `partition`, `tenant` and `region` claims; Redis service/partition/tenant/region sets accelerate the identity gates. Conditions only allow or deny; they never generate SQL. The image packages L0 and a default catalog; the Chart selects the complete environment catalog with `authguard.environment` (`dev|staging|pprd|prod`) from `files/entitlement/entitlement-<environment>.yaml` and mounts it at `authguard.entitlement.mountPath`. Business SDKs translate the matched record's path pairs (odd = field, even = value, final = table) into parameterized SQL, with `resource_filter.field_map` renaming columns and single/glob wildcards contributing no predicate.
+`authz.entitlement` uses a two-layer policy-record model. **L0** (`schema_file`) is a standard JSON Schema (draft 2020-12) maintained by platform architects; it defines the allowed `service`, `urn:iam:<partition>:<region>:<service>:<tenant>:<resource-path>` template (single-segment `*` anywhere, trailing `**` only), unique `scope`, optional `method`, condition keys (`environment`, `ip_range`, `time_window`, `http`) and the declarative `resource_filter` (`table`, `field_map`). **L1** (`definitions_file`) registers `{service, entitlement:[{urn, scope, method?, conditions, resource_filter?}]}`. AuthGuard rejects a registration with the failing instance path, then applies five gateway gates: partition (the legal/compliance isolation domain carried by the canonical token), service audience, tenant, region (skipping `global`) and path/method/scope/conditions. Matching prefers exact paths over `*` over `**`, then registration order. Canonical tokens carry the granted `scope` values plus their `partition`, `tenant` and `region` claims; Redis service/partition/tenant/region sets accelerate the identity gates. Conditions only allow or deny; they never generate SQL. The image packages L0 and the AuthGuard API catalog at `/etc/authz/entitlement.base.yaml`. The Chart mounts the same catalog by default at `authguard.entitlement.mountPath`. A business deployment can supply a complete replacement at `files/entitlement/entitlement-<environment>.yaml` in the Chart and select it with `authguard.environment` (`dev|staging|pprd|prod`). Business SDKs translate the matched record's path pairs (odd = field, even = value, final = table) into parameterized SQL, with `resource_filter.field_map` renaming columns and single/glob wildcards contributing no predicate.
 
 For USER requests beneath catalog roots, effective data scope is **functional RoleBinding scope ∩ active resource grants − explicit denies**. Approval cannot create an Action, Role or functional permission. WORKLOAD policy and resources outside catalog roots retain their existing behavior. AuthZ applies current grants on every protected check; login JWTs remain identity tokens. Existing direct/opaque scopes remain usable only until their bounded TTL. Re-login refreshes directory membership; LDAP removal cannot invalidate an already-issued identity JWT instantaneously. `scope_delivery` continues to control runtime scope transport and is separate from entitlement lifecycle.
 
@@ -506,16 +520,20 @@ Both processes read one `authguard.yaml` and consume their own responsibilities.
 | `GET /auth/oidc/authorize`, `POST /auth/oidc/token`, `GET/POST /auth/oidc/userinfo` | Opt-in native USER/WORKLOAD OIDC; see [5.1.1](#native-oidc) |
 | `GET /.well-known/openid-configuration` | Opt-in native protocol discovery |
 | `POST /auth/totp/enroll/challenge`, `/verify` | Principal-owned TOTP enrollment |
-| `/auth/federation/oauth2/{provider}/{connect,callback,link,token-exchange}` | OAuth2/OAuth2-like federation and explicit linking |
-| `/auth/federation/oidc/{provider}/{connect,callback,link,token-exchange}` | External OIDC client; independent of the native OIDC server |
-| `/auth/federation/saml2/{provider}/{metadata,connect,callback,link}` | SAML SP Web SSO; callback uses POST |
-| `POST /auth/federation/ldap/verify` | LDAP user-password authentication |
-| `POST /auth/password/register`, `POST /auth/password/verify` | Email-proven registration, password and MFA login |
+| `/auth/federation/oauth2/{id}/{connect,callback,link,token-exchange}` | OAuth2/OAuth2-like federation and explicit linking |
+| `/auth/federation/oidc/{id}/{connect,callback,link,token-exchange}` | External OIDC client; independent of the native OIDC server |
+| `/auth/federation/saml2/{id}/{metadata,connect,callback,link}` | SAML SP Web SSO; callback uses POST |
+| `POST /auth/federation/ldap/{verify,link}` | LDAP password authentication and explicit linking |
+| `POST /auth/password/{register,verify,link}` | Email-proven registration, password and MFA login |
 | `POST /auth/password/activation/{info,challenge,verify}` | One-use email/invitation proof and mandatory TOTP activation |
 | `POST /api/v1/principal-invitations`, `DELETE /api/v1/principal-invitations/{challenge_id}` | Administrator invitation issuance/revocation behind the existing management API authentication |
-| `/auth/webauthn/*` | WebAuthn enrollment/assertion |
+| `POST /auth/webauthn/{register,authenticate}/{challenge,verify}` | WebAuthn enrollment and authentication |
 | `POST /auth/wallet/challenge`, `/verify`, `/link` | Opt-in wallet authentication |
-| `GET /.well-known/authn.json`, `GET /auth/oidc/jwks` | Public capability metadata and canonical JWT public keys |
+| `GET /.well-known/authn.json`, `POST /auth/federation/discover` | Public capabilities and email-domain federation discovery |
+| `GET /auth/session`, `GET /auth/account/bindings`, `POST /auth/logout` | Session, bound identities, and logout |
+| `POST /auth/mobile/link/{challenge,verify}` | Mobile OTP linking |
+| `GET /auth/oidc/jwks` | Canonical JWT public keys |
+| `/api/federation/providers`, `/api/federation/providers/{id}`, `/api/federation/providers/{id}/refresh` | Private AuthN provider administration |
 | Envoy v3 `ext_authz`; separate access-context gRPC resolver | Resource decisions; opaque scope resolution |
 | AuthZ `/api/v1/*`, `/scim/v2/Users`, `/scim/v2/Groups` | Policy/Principal administration; SCIM subset ingestion |
 
@@ -523,7 +541,7 @@ Here `...` and `*` describe route families, not new endpoints. LDAP login is imp
 
 Hosted Login Web serves `GET /auth/login`, `GET /auth/oidc/callback`, `GET /auth/account/security`, and `GET /auth/assets/*`. `/.well-known/*` and other `/auth/*` routes reach AuthN. Gateway preserves the trusted Host; `applications` selects branding and allow-listed `return_to`. The token returns in an `HttpOnly; Secure; SameSite=Lax` cookie. Themes contain same-origin CSS/static assets only. Account-security operations need an existing canonical session and step-up for the same Principal; unauthenticated login must not expose Passkey enrollment.
 
-Public login routes do not receive business `ext_authz`. Product administration APIs MUST remain separate from the health/metrics/profiling listener, which MUST NOT become a business Gateway route. Enterprise administration MUST identify and authorize administrators/synchronization agents and record audit evidence, rather than treating every bearer caller as a full administrator.
+Public login routes do not receive business `ext_authz`. The private AuthN management listener serves authenticated federation registration alongside operational endpoints. It MUST NOT become a business Gateway route. Enterprise administration MUST identify and authorize administrators/synchronization agents and record audit evidence, rather than treating every bearer caller as a full administrator.
 
 ### 11. Policy administration, activation, and isolation
 
@@ -561,7 +579,7 @@ The **2026-12-04 source review** checked the native OIDC issuer, federation prov
 | Source | Existing behavior |
 |---|---|
 | [`src/authn`](../../src/authn/src/handler/standalone/oidc/issuer.rs) | Route → handler → provider; canonical linking and OIDC issuance; OIDC/OAuth2-like/SAML federation and opt-in standalone/WebAuthn/wallet |
-| [`migration`](../../migration/20260904195419/) | PostgreSQL/SQLite DDL and DML for canonical Principal/identity uniqueness, separate credentials and resource-policy catalog |
+| [`migration`](../../migration/) | PostgreSQL/SQLite DDL and DML for canonical Principal/identity uniqueness, separate credentials and resource-policy catalog |
 | [`Envoy SecurityPolicy`](../../deploy/helm/authguard/templates/gateway/security-policy.yaml) | Canonical JWT + `ext_authz` on protected business routes; `failOpen: false` |
 | [`AuthZ evaluator`](../../src/authz/src/handler/policy/mod.rs) | URL-to-URN, RoleBindings, explicit DENY, and default denial |
 | [`SDK / SQL`](../../src/sdk/rust/src/sdk/authz/util/mod.rs) | Signed/opaque scopes and allow/deny SQL compilation with explicit column mapping |
