@@ -729,11 +729,15 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 )
 
             application = authguard_values["authguard"]
-            # Wait for PostgreSQL and Redis in the same release before starting their clients.
+            # The initial Helm install supplies the Gateway API CRDs.
+            # Wait for PostgreSQL and Redis before starting AuthGuard workloads.
             install(
                 {
                     **authguard_values,
-                    "envoy_gateway": {"enabled": False, "ext_authz": {"enabled": False}},
+                    "envoy_gateway": {
+                        **authguard_values["envoy_gateway"],
+                        "ext_authz": {"enabled": False},
+                    },
                     "authguard": {
                         **application,
                         **{
