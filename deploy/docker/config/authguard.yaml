@@ -47,11 +47,6 @@ mgmt:
     sample_rate: 1.0
 storage:
   provider: Postgres
-  bootstrap_policy:
-    revision: 0
-    actions: []
-    roles: []
-    role_bindings: []
   sqlite:
     url: sqlite://authguard.db
     max_connections: 1
@@ -84,7 +79,7 @@ cache:
     max_retry_wait: 65s
     min_retry_wait: 1280ms
     read_from_replica: false
-applications:
+backend-apps:
   authguard:
     display_name: AuthGuard
     hosts:
@@ -533,17 +528,9 @@ authz:
       response_max_bytes: 1m
       max_page_size: 100
       allow_insecure_http: false
-  identity:
-    token_header: authorization
-    principal_id_claim: principal_id
-    principal_kind_claim: principal_kind
-    groups_claim: authguard_group_ids
   entitlement:
     enabled: false
     environment: dev
-    schema_file: /etc/authz/schema/entitlement.v1.schema.json
-    definitions_file: /etc/authz/entitlement.yaml
-    bootstrap_approvers: [019c3a51-0000-7000-8000-000000000001]
     tls:
       enabled: true
       trust_ca_cert_base64: "${AG_AUTHZ_ENTITLEMENT_TLS_CA}"

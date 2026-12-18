@@ -183,7 +183,7 @@ impl Default for AuthzMetrics {
         );
         registry.register(
             "authguard_policy_reloads",
-            "IamPolicyInfo snapshot reload attempts by outcome",
+            "Policy catalog imports by outcome",
             policy_reloads.clone(),
         );
         registry.register(

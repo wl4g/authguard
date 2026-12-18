@@ -64,7 +64,7 @@ spec:
             capabilities: { drop: ["ALL"] }
           env:
             {{- include "authguard.roleSecretEnv" $role | nindent 12 }}
-            - name: AUTHGUARD__AUTHZ__ENTITLEMENT__DEFINITIONS_FILE
+            - name: AUTHGUARD__AUTHZ__SYSTEM_MANIFEST
               value: {{ .Values.authguard.entitlement.mountPath | quote }}
             - name: AUTHGUARD__AUTHZ__ENTITLEMENT__ENVIRONMENT
               value: {{ .Values.authguard.environment | quote }}

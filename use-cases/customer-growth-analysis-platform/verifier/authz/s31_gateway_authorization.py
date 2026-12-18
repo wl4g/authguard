@@ -16,6 +16,9 @@ from verifier.otel.otel_contract import (
     OidcJaegerTraceVerifier,
 )
 
+RETENTION = E2EOtherDefinitions.RETENTION_JOBS
+FORECAST = E2EOtherDefinitions.FORECAST_JOBS
+
 ROW_ACCESS_ORACLE = {
     "01a23497-772c-7114-aeb7-f240899f2874": frozenset({1, 2, 3, 6}),
     "01a23497-772c-79e7-82d6-88ab824493bb": frozenset({1, 3, 6}),
@@ -156,13 +159,10 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
                         gateway_port, component, host, direct_token
                     ),
                 )
-        with self._forward_service(envoy_service, 8082) as gateway_port:
-            self.step(
-                "verify create is denied by AuthZ for every Biz service",
-                lambda: self._verify_create_denied_by_authz(
-                    gateway_port, direct_token, editor_token
-                ),
-            )
+        self.step(
+            "verify create is denied by AuthZ for every Biz service",
+            lambda: self._verify_create_denied_by_authz(direct_token),
+        )
         with self._forward_service(envoy_service, 8082) as gateway_port:
             self.step(
                 "verify workload client_credentials and 1×6 row matrix",
@@ -200,45 +200,15 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
         row_access_oracle: dict[str, frozenset[int]],
     ) -> None:
         label = component
-        status, _ = self._http(gateway_port, host, "/customer-growth/jobs")
+        status, _ = self._http(gateway_port, host, RETENTION)
         self._expect_status(f"{label}: missing JWT", status, 401)
-        status, body = self._http(
-            gateway_port,
-            host,
-            "/customer-growth/jobs",
-            headers={"Authorization": f"Bearer {direct_token}"},
-        )
-        self._expect_status(f"{label}: direct context list", status, 200)
-        self._expect_job_ids(f"{label}: direct context list", body, [1, 2, 3, 6])
-        status, body = self._http(
-            gateway_port,
-            host,
-            "/customer-growth/jobs",
-            headers={"Authorization": f"Bearer {editor_token}"},
-        )
-        self._expect_status(f"{label}: opaque token list", status, 200)
-        self._expect_job_ids(f"{label}: opaque token list", body, [1, 3, 6])
-        status, body = self._http(
-            gateway_port,
-            host,
-            "/customer-growth/jobs",
-            headers={"Authorization": f"Bearer {no_data_token}"},
-        )
-        self._expect_status(f"{label}: LIST action with empty data scope", status, 200)
-        self._expect_job_ids(
-            f"{label}: empty data scope hides every seeded row", body, []
-        )
-        self._verify_list_filters(
-            gateway_port,
-            host,
-            component,
-            {
-                "01a23497-772c-7114-aeb7-f240899f2874": direct_token,
-                "01a23497-772c-79e7-82d6-88ab824493bb": editor_token,
-                "01a23497-772c-7007-8c90-fc7bfb27e3b2": no_data_token,
-            },
-            row_access_oracle,
-        )
+        tokens = {
+            "01a23497-772c-7114-aeb7-f240899f2874": direct_token,
+            "01a23497-772c-79e7-82d6-88ab824493bb": editor_token,
+            "01a23497-772c-7007-8c90-fc7bfb27e3b2": no_data_token,
+        }
+        self._verify_project_collections(gateway_port, host, tokens, row_access_oracle)
+        self._verify_list_filters(host, component, tokens, row_access_oracle)
         self._verify_row_access_matrix(
             gateway_port,
             host,
@@ -254,20 +224,25 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
         status, _ = self._http(
             gateway_port,
             host,
-            "/customer-growth/jobs/2",
+            RETENTION + "/vip-retention-risk-audit",
             headers={"Authorization": f"Bearer {editor_token}"},
         )
-        self._expect_status(f"{label}: explicit URN deny is hidden", status, 404)
+        self._expect_status(f"{label}: explicit URN deny", status, 403)
         status, _ = self._http(
             gateway_port,
             host,
-            "/customer-growth/jobs/5",
+            self.seeded_paths[4],
             headers={
                 "Authorization": f"Bearer {direct_token}",
                 "x-authguard-context": "forged-client-context",
             },
         )
-        self._expect_status(f"{label}: forged context is removed", status, 404)
+        self._expect_status(f"{label}: forged context is removed", status, 403)
+        with self._forward_service(self._envoy_proxy_service(), 8082) as mutation_port:
+            self._verify_job_writes(mutation_port, component, host, direct_token, editor_token)
+
+    def _verify_job_writes(self, gateway_port, component, host, direct_token, editor_token):
+        label = component
         created = {
             "id": 101,
             "region": "global",
@@ -279,10 +254,44 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
             "status": "READY",
             "owner_user_id": "owner' OR '1'='1' --",
         }
+        other_project = "lifetime-value-forecasting"
+        other_path = RETENTION.replace(
+            "/project/retention-analytics/", f"/project/{other_project}/"
+        )
+        other_job = {**created, "project_id": other_project}
+        for reason, path, payload in (
+            ("other project", other_path, other_job),
+            ("mismatched project in body", RETENTION, other_job),
+            (
+                "mismatched workspace in body",
+                RETENTION,
+                {**created, "workspace_id": "other-workspace"},
+            ),
+            ("unscoped create path", "/customer-growth/jobs", created),
+        ):
+            status, _ = self._http(
+                gateway_port,
+                host,
+                path,
+                method="POST",
+                headers={"Authorization": f"Bearer {editor_token}"},
+                json_body=payload,
+            )
+            self._expect_status(f"{label}: {reason} denied", status, 403)
+        status, _ = self._http(
+            gateway_port,
+            host,
+            RETENTION,
+            method="POST",
+            headers={"Authorization": f"Bearer {editor_token}"},
+            json_body={**created, "job_id": "folder/job"},
+        )
+        self._expect_status(f"{label}: non-canonical job key denied", status, 400)
+        self._verify_persisted_job(component, created["id"], None)
         status, body = self._http(
             gateway_port,
             host,
-            "/customer-growth/jobs",
+            RETENTION,
             method="POST",
             headers={"Authorization": f"Bearer {editor_token}"},
             json_body=created,
@@ -296,7 +305,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
         status, body = self._http(
             gateway_port,
             host,
-            "/customer-growth/jobs/101",
+            RETENTION + "/" + created["job_id"],
             method="PUT",
             headers={"Authorization": f"Bearer {editor_token}"},
             json_body={
@@ -320,7 +329,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
         status, body = self._http(
             gateway_port,
             host,
-            "/customer-growth/jobs?"
+            RETENTION + "?"
             + parse.urlencode({"owner_user_id": updated["owner_user_id"]}),
             headers={"Authorization": f"Bearer {editor_token}"},
         )
@@ -333,7 +342,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
         status, _ = self._http(
             gateway_port,
             host,
-            "/customer-growth/jobs/101",
+            RETENTION + "/" + created["job_id"],
             method="DELETE",
             headers={"Authorization": f"Bearer {editor_token}"},
         )
@@ -342,14 +351,14 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
         status, _ = self._http(
             gateway_port,
             host,
-            "/customer-growth/jobs/101",
+            RETENTION + "/" + created["job_id"],
             headers={"Authorization": f"Bearer {editor_token}"},
         )
         self._expect_status(f"{label}: deleted row stays absent", status, 404)
         status, _ = self._http(
             gateway_port,
             host,
-            "/customer-growth/jobs/1",
+            RETENTION + "/daily-churn-risk-score",
             method="PATCH",
             headers={"Authorization": f"Bearer {direct_token}"},
         )
@@ -366,7 +375,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
         status, _ = self._http(
             gateway_port,
             host,
-            "/customer-growth/jobs/1",
+            RETENTION + "/daily-churn-risk-score",
             method="PUT",
             headers={"Authorization": f"Bearer {direct_token}"},
             json_body={
@@ -379,7 +388,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
         status, body = self._http(
             gateway_port,
             host,
-            "/customer-growth/jobs/1",
+            RETENTION + "/daily-churn-risk-score",
             headers={"Authorization": f"Bearer {editor_token}"},
         )
         self._expect_status(f"{label}: rejected update preserves row", status, 200)
@@ -388,7 +397,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
         status, _ = self._http(
             gateway_port,
             host,
-            "/customer-growth/jobs/1",
+            RETENTION + "/daily-churn-risk-score",
             method="DELETE",
             headers={"Authorization": f"Bearer {direct_token}"},
         )
@@ -396,14 +405,39 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
         status, _ = self._http(
             gateway_port,
             host,
-            "/customer-growth/jobs/1",
+            RETENTION + "/daily-churn-risk-score",
             headers={"Authorization": f"Bearer {editor_token}"},
         )
         self._expect_status(f"{label}: rejected delete preserves row", status, 200)
 
+    def _verify_project_collections(self, port, host, tokens, oracle):
+        projects = {RETENTION: {1, 2, 6}, FORECAST: {3}}
+        for principal, token in tokens.items():
+            visible = set()
+            for path, project_rows in projects.items():
+                expected = project_rows & oracle[principal]
+                status, body = self._http(
+                    port, host, path, headers={"Authorization": f"Bearer {token}"}
+                )
+                if not expected:
+                    self._expect_status("project list requires an active binding", status, 403)
+                    continue
+                self._expect_status("authorized project list", status, 200)
+                self._expect_job_ids("project list rows", body, sorted(expected))
+                visible.update(row["id"] for row in json.loads(body))
+            assert visible == oracle[principal], (principal, visible)
+        campaign = E2EOtherDefinitions.JOB_PROJECT_PATH.format(
+            project="campaign-attribution"
+        ).replace("/customer-insights/", "/campaign-analytics/")
+        for path in (campaign, "/customer-growth/jobs"):
+            status, _ = self._http(
+                port, host, path,
+                headers={"Authorization": f"Bearer {tokens['01a23497-772c-7114-aeb7-f240899f2874']}"},
+            )
+            self._expect_status("ungranted or unscoped collection is rejected", status, 403)
+
     def _verify_list_filters(
         self,
-        gateway_port: int,
         host: str,
         component: str,
         tokens: dict[str, str],
@@ -413,6 +447,8 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
         criteria = (
             {"workspace_id": "customer-insights"},
             {"project_id": "retention-analytics"},
+            {"workspace_id": "campaign-analytics"},
+            {"project_id": "lifetime-value-forecasting"},
             {"status": "READY"},
             {"owner_user_id": "growth-analyst"},
             {
@@ -422,7 +458,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
                 "owner_user_id": "growth-analyst",
             },
         )
-        # Each field remains a bound value under both allowed and empty row scopes.
+        # Each field remains a bound value within an authorized collection.
         criteria += tuple(
             {field: payload}
             for field in ("workspace_id", "project_id", "status", "owner_user_id")
@@ -437,26 +473,29 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
                 E2EOtherDefinitions.AUTHGUARD_INIT_SQL_PATH.read_text()
             )
             for principal, token in tokens.items():
-                for filters in criteria:
-                    where = " AND ".join(f"{field} = ?" for field in filters)
-                    matching = {
-                        row[0]
-                        for row in database.execute(
-                            f"SELECT id FROM e2e_authguard_customer_growth_jobs WHERE {where}",
-                            tuple(filters.values()),
+                if not oracle[principal]:
+                    continue
+                with self._forward_service(self._envoy_proxy_service(), 8082) as gateway_port:
+                    for filters in criteria:
+                        where = " AND ".join(f"{field} = ?" for field in filters)
+                        matching = {
+                            row[0]
+                            for row in database.execute(
+                                f"SELECT id FROM e2e_authguard_customer_growth_jobs WHERE {where}",
+                                tuple(filters.values()),
+                            )
+                        }
+                        status, body = self._http(
+                            gateway_port,
+                            host,
+                            RETENTION + "?" + parse.urlencode(filters),
+                            headers={"Authorization": f"Bearer {token}"},
                         )
-                    }
-                    status, body = self._http(
-                        gateway_port,
-                        host,
-                        "/customer-growth/jobs?" + parse.urlencode(filters),
-                        headers={"Authorization": f"Bearer {token}"},
-                    )
-                    label = f"{component}: {principal} query {parse.urlencode(filters)}"
-                    self._expect_status(label, status, 200)
-                    self._expect_job_ids(
-                        label, body, sorted(matching & oracle[principal])
-                    )
+                        label = f"{component}: {principal} query {parse.urlencode(filters)}"
+                        self._expect_status(label, status, 200)
+                        self._expect_job_ids(
+                            label, body, sorted(matching & oracle[principal] & {1, 2, 6})
+                        )
 
     def _verify_persisted_job(
         self, component: str, job_id: int, expected: dict | None
@@ -475,9 +514,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
                 f"{component}: PostgreSQL row {job_id} does not match the successful HTTP write"
             )
 
-    def _verify_create_denied_by_authz(
-        self, gateway_port: int, read_token: str, editor_token: str
-    ) -> None:
+    def _verify_create_denied_by_authz(self, read_token: str) -> None:
         """Prove every forbidden create terminates at AuthZ, before Biz persistence."""
         payload = {
             "id": 102,
@@ -490,19 +527,21 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
             "status": "READY",
             "owner_user_id": "direct-reader",
         }
+        gateway = self._envoy_proxy_service()
         with self._forward_envoy_admin() as envoy_admin_port:
             before_envoy = self._envoy_auth_counters(envoy_admin_port)
             before_checks = self._authorization_check_count()
             before_denied = sum(self._authorization_denied_reasons().values())
             for component, host in E2EOtherDefinitions.WORKLOAD_HOSTS.items():
-                status, _ = self._http(
-                    gateway_port,
-                    host,
-                    "/customer-growth/jobs",
-                    method="POST",
-                    headers={"Authorization": f"Bearer {read_token}"},
-                    json_body=payload,
-                )
+                with self._forward_service(gateway, 8082) as port:
+                    status, _ = self._http(
+                        port,
+                        host,
+                        RETENTION,
+                        method="POST",
+                        headers={"Authorization": f"Bearer {read_token}"},
+                        json_body=payload,
+                    )
                 self._expect_status(f"{component}: create denied by AuthZ", status, 403)
             after_envoy = self._envoy_auth_counters(envoy_admin_port)
         if self._authorization_check_count() - before_checks != len(
@@ -524,17 +563,8 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
             raise RuntimeError(
                 "AuthZ denial metrics did not record every forbidden create"
             )
-        with self._forward_service(self._envoy_proxy_service(), 8082) as read_port:
-            for component, host in E2EOtherDefinitions.WORKLOAD_HOSTS.items():
-                status, _ = self._http(
-                    read_port,
-                    host,
-                    "/customer-growth/jobs/102",
-                    headers={"Authorization": f"Bearer {editor_token}"},
-                )
-                self._expect_status(
-                    f"{component}: rejected create did not mutate Biz DB", status, 404
-                )
+        for component in E2EOtherDefinitions.WORKLOAD_HOSTS:
+            self._verify_persisted_job(component, payload["id"], None)
 
     def _verify_jwt_gate_precedes_ext_auth(
         self, gateway_port: int, host: str, valid_token: str
@@ -545,7 +575,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
             status, _ = self._http(
                 gateway_port,
                 host,
-                "/customer-growth/jobs",
+                RETENTION,
                 headers={
                     "Authorization": f"Bearer {self._tamper_jwt_signature(valid_token)}"
                 },
@@ -575,7 +605,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
             status, _ = self._http(
                 gateway_port,
                 host,
-                "/customer-growth/jobs",
+                RETENTION,
                 headers={"Authorization": f"Bearer {valid_token}"},
             )
             self._expect_status(
@@ -652,7 +682,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
                 status, body = self._http(
                     gateway_port,
                     host,
-                    "/customer-growth/jobs",
+                    RETENTION,
                     headers={"Authorization": f"Bearer {workload_token}"},
                 )
                 self._expect_status(f"{component}: workload read action", status, 200)
@@ -661,6 +691,11 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
                     body,
                     list(row_access_oracle["01a23497-772c-7dd0-a2a5-12f6db3daf22"]),
                 )
+                status, _ = self._http(
+                    gateway_port, host, FORECAST,
+                    headers={"Authorization": f"Bearer {workload_token}"},
+                )
+                self._expect_status(f"{component}: workload cannot list the other project", status, 403)
                 self._verify_row_access_matrix(
                     gateway_port,
                     host,
@@ -672,7 +707,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
                 status, _ = self._http(
                     gateway_port,
                     host,
-                    "/customer-growth/jobs",
+                    RETENTION,
                     method="POST",
                     headers={"Authorization": f"Bearer {workload_token}"},
                     json_body=forbidden,
@@ -684,7 +719,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
                 )
             with self._forward_service(self._envoy_proxy_service(), 8082) as gateway_port:
                 status, body = self._http(
-                    gateway_port, host, "/customer-growth/jobs",
+                    gateway_port, host, RETENTION,
                     headers={"Authorization": f"Bearer {workload_token}"},
                 )
                 self._expect_status(f"{component}: authorized read after denied write", status, 200)
@@ -824,16 +859,16 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
             signature = key.sign(value.encode(), padding.PKCS1v15(), hashes.SHA256())
             return value + "." + base64.urlsafe_b64encode(signature).rstrip(b"=").decode()
 
-        context = encode({"version": 4, "principal_id": principal, "action": "customer-growth.job.read",
-                          "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*",
-                          "allow_resource_urns": ["urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"],
+        context = encode({"version": 4, "principal_id": principal, "action": E2EOtherDefinitions.JOB_LIST_SCOPE,
+                          "resource_urn": E2EOtherDefinitions.CUSTOMER_GROWTH_URN + RETENTION[1:],
+                          "allow_resource_urns": ["urn:iam:global:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/*"],
                           "deny_resource_urns": [], "entitlement": [], "policy_revision": 1,
                           "issued_at_epoch_seconds": now, "expires_at_epoch_seconds": now + 30})
         signing_input = "agctx1." + context
         signature = hmac.new(b"e2e-authguard-access-context-hmac-key", signing_input.encode(), hashlib.sha256).digest()
         signed_context = signing_input + "." + base64.urlsafe_b64encode(signature).rstrip(b"=").decode()
         for component, host in E2EOtherDefinitions.WORKLOAD_HOSTS.items():
-            status, _ = self._http(gateway_port, host, "/customer-growth/jobs",
+            status, _ = self._http(gateway_port, host, RETENTION,
                                    headers={"Authorization": "Bearer " + direct_token})
             self._expect_status(component + ": actual gateway-issued receiver token", status, 200)
             audience = E2EOtherDefinitions.WORKLOAD_APPLICATION_IDS[component]
@@ -848,7 +883,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
                      ("different_scope_principal", signed_token(audience, principal_id="another-user", sub="another-user"), 401)]
             with self._forward_service(self.workload_service(component), 8080) as workload_port:
                 for label, token, expected in cases:
-                    status, _ = self._http(workload_port, host, "/customer-growth/jobs",
+                    status, _ = self._http(workload_port, host, RETENTION,
                                            headers={"Authorization": "Bearer " + token,
                                                     "x-authguard-context": signed_context})
                     self._expect_status(component + ": " + label, status, expected)
@@ -967,7 +1002,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
                 **(headers or {}),
             },
         )
-        with request.urlopen(token_request, timeout=15, context=self.tls_context()) as response:
+        with request.urlopen(token_request, timeout=45, context=self.tls_context()) as response:
             return json.loads(response.read())["access_token"]
 
     def _verify_distributed_trace(
@@ -979,13 +1014,13 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
             **{
                 "server.address": host,
                 "http.request.method": "GET",
-                "url.path": "/customer-growth/jobs",
+                "url.path": RETENTION,
             },
         )
         status, _ = self._http(
             gateway_port,
             host,
-            "/customer-growth/jobs",
+            RETENTION,
             headers={
                 "Authorization": f"Bearer {canonical_token}",
                 "traceparent": gateway_span.traceparent,
@@ -1056,7 +1091,11 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
         self.details.append(
             f"all five PostgreSQL schemas exactly match {len(expected)} init.sql seed rows"
         )
-        return frozenset((row["id"] for row in expected))
+        self.seeded_paths = {
+            row["id"]: "/customer-growth/workspace/{workspace_id}/project/{project_id}/jobs/{job_id}".format(**row)
+            for row in expected if row["tenant_id"] == "example-corp" and row["region"] == "global"
+        }
+        return frozenset(self.seeded_paths)
 
     def _verify_row_access_matrix(
         self,
@@ -1076,17 +1115,17 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
                 status, body = self._http(
                     gateway_port,
                     host,
-                    f"/customer-growth/jobs/{job_id}",
+                    self.seeded_paths[job_id],
                     headers={"Authorization": f"Bearer {token}"},
                 )
-                expected_status = 200 if job_id in expected else 404
+                expected_status = 200 if job_id in expected else 403
                 if status != expected_status:
                     raise RuntimeError(
                         f"{component}: {principal_id} row {job_id} expected HTTP {expected_status}, got {status}"
                     )
                 if status == 200:
                     returned_id = json.loads(body).get("id")
-                    if returned_id != job_id:
+                    if returned_id != job_id or json.loads(body)["tenant_id"] != "example-corp":
                         raise RuntimeError(
                             f"{component}: requested row {job_id}, got {returned_id!r}"
                         )

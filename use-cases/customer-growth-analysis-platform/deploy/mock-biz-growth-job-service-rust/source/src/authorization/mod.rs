@@ -2,6 +2,7 @@ use authguard_sdk_rust::sdk::authz::model::{PathMap, ResourceSqlMapping, Segment
 
 pub const ACTION_CREATE: &str = "customer-growth.job.create";
 pub const ACTION_READ: &str = "customer-growth.job.read";
+pub const ACTION_LIST: &str = "customer-growth.job.list";
 pub const ACTION_UPDATE: &str = "customer-growth.job.update";
 pub const ACTION_DELETE: &str = "customer-growth.job.delete";
 

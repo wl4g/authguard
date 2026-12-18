@@ -13,6 +13,7 @@ type CustomerGrowthJobEntity struct {
 }
 
 type CustomerGrowthJobQueryCriteria struct {
+	JobID string
 	WorkspaceID string
 	ProjectID   string
 	Status      string

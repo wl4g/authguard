@@ -5,7 +5,8 @@ use std::sync::Arc;
 use authguard_common::{
     config::AppConfigProperties,
     model::{
-        AuthenticatedPrincipalContext, EntitlementGrant, EntitlementRecord, EntitlementRequest,
+        AuthenticatedPrincipalContext, BindingRestriction, EntitlementConditions, EntitlementGrant,
+        EntitlementRequest,
     },
     utils::{parse_id, tls::client_trust},
 };
@@ -19,7 +20,8 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::handler::entitlement::{Entitlement, EntitlementError};
+use super::ApiAuthenticator;
+use crate::handler::entitlement::{ApprovalTarget, Entitlement, EntitlementError, PolicySelector};
 
 #[derive(Clone)]
 struct IdentityVerifier {
@@ -43,8 +45,15 @@ struct Session {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApplicationRequest {
-    scope: String,
+    project: Option<String>,
+    service: Option<String>,
+    scope: Option<String>,
+    role_id: Option<String>,
     reason: String,
+    duration_seconds: Option<u32>,
+    resource_urn: Option<String>,
+    #[serde(default)]
+    conditions: EntitlementConditions,
 }
 
 #[derive(Deserialize)]
@@ -59,7 +68,13 @@ struct Decision {
 #[serde(deny_unknown_fields)]
 struct GrantRequest {
     principal_id: String,
+    project: Option<String>,
+    service: Option<String>,
     scope: String,
+    expires_at: Option<i64>,
+    resource_urn: Option<String>,
+    #[serde(default)]
+    conditions: EntitlementConditions,
 }
 
 #[derive(Deserialize)]
@@ -98,22 +113,34 @@ struct RequestSummary {
 #[derive(Serialize)]
 struct CatalogResponse {
     service: String,
-    entitlement: Vec<EntitlementRecord>,
+    requestable_roles: Vec<authguard_common::model::role::PublishedRole>,
+    entitlement: Vec<authguard_common::model::policy::PolicyDefinition>,
+    project_requests:
+        std::collections::BTreeMap<String, authguard_common::model::policy::PolicyRequestConfig>,
 }
 
 #[derive(Serialize)]
 struct ApproverSummary {
-    principal_id: String,
+    #[serde(flatten)]
+    delegation: authguard_common::model::EntitlementApprover,
     display_name: String,
-    bootstrap: bool,
-    granted_by: String,
-    created_at: i64,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApproverRequest {
     principal_id: String,
+    project: String,
+    expires_at: Option<i64>,
+    policy_id: Option<String>,
+    role_id: Option<String>,
+    resource_urn: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ApproverProject {
+    project: String,
+    delegation_id: Option<String>,
 }
 
 pub struct EntitlementRoutes;
@@ -138,14 +165,18 @@ impl EntitlementRoutes {
             .timeout(service.config.request_timeout)
             .build()?;
         let verifier = IdentityVerifier { client, session_url, service: service.clone() };
-        Ok(Router::new()
+        let employee = Router::new()
             .route("/api/v1/entitlement/me", get(Self::me))
             .route("/api/v1/entitlement/catalog", get(Self::catalog))
             .route("/api/v1/entitlement/requests", get(Self::requests).post(Self::apply))
             .route("/api/v1/entitlement/requests/{id}", get(Self::request).delete(Self::cancel))
             .route("/api/v1/entitlement/requests/{id}/decision", post(Self::decide))
             .route("/api/v1/entitlement/approvals", get(Self::approvals))
-            .route("/api/v1/entitlement/grants", get(Self::grants).post(Self::grant))
+            .route("/api/v1/entitlement/grants", get(Self::grants))
+            .with_state(service.clone())
+            .route_layer(middleware::from_fn_with_state(verifier, IdentityVerifier::authenticate));
+        let management = Router::new()
+            .route("/api/v1/entitlement/grants", post(Self::grant))
             .route("/api/v1/entitlement/grants/{id}", axum::routing::delete(Self::revoke))
             .route("/api/v1/entitlement/managed-grants", get(Self::managed_grants))
             .route("/api/v1/entitlement/approvers", get(Self::approvers).post(Self::add_approver))
@@ -154,7 +185,11 @@ impl EntitlementRoutes {
                 axum::routing::delete(Self::remove_approver),
             )
             .with_state(service)
-            .route_layer(middleware::from_fn_with_state(verifier, IdentityVerifier::authenticate)))
+            .route_layer(middleware::from_fn_with_state(
+                ApiAuthenticator::new(Some(config.server.authz.api_key.clone())),
+                ApiAuthenticator::authenticate,
+            ));
+        Ok(employee.merge(management))
     }
 
     async fn me(Extension(actor): Extension<Actor>) -> Json<serde_json::Value> {
@@ -163,11 +198,33 @@ impl EntitlementRoutes {
         )
     }
 
-    async fn catalog(State(service): State<Arc<Entitlement>>) -> Json<CatalogResponse> {
-        Json(CatalogResponse {
-            service: service.definitions.service.clone(),
-            entitlement: service.definitions.entitlement.clone(),
-        })
+    async fn catalog(
+        State(service): State<Arc<Entitlement>>,
+    ) -> Result<Json<CatalogResponse>, EntitlementError> {
+        let mut entitlement = service.catalog().await?;
+        if entitlement
+            .iter()
+            .any(|policy| policy.route().is_ok_and(|route| route.service != "authguard"))
+        {
+            entitlement
+                .retain(|policy| policy.route().is_ok_and(|route| route.service != "authguard"));
+        }
+        entitlement.retain(|policy| {
+            policy.active
+                && policy
+                    .statements
+                    .iter()
+                    .any(|statement| statement.effect == authguard_common::model::Effect::Allow)
+        });
+        let project_requests =
+            service.repository.project_requests().await.map_err(Entitlement::storage)?;
+        let requestable_roles =
+            service.repository.requestable_roles().await.map_err(Entitlement::storage)?;
+        let service = entitlement
+            .first()
+            .and_then(|policy| policy.route().ok())
+            .map_or_else(String::new, |route| route.service.to_owned());
+        Ok(Json(CatalogResponse { service, requestable_roles, entitlement, project_requests }))
     }
 
     async fn grants(
@@ -179,35 +236,27 @@ impl EntitlementRoutes {
 
     async fn managed_grants(
         State(service): State<Arc<Entitlement>>,
-        Extension(actor): Extension<Actor>,
     ) -> Result<Json<Vec<EntitlementGrant>>, EntitlementError> {
-        require_approver(&actor)?;
         Ok(Json(service.repository.grants(None).await.map_err(Entitlement::storage)?))
     }
 
     async fn approvers(
         State(service): State<Arc<Entitlement>>,
-        Extension(actor): Extension<Actor>,
     ) -> Result<Json<Vec<ApproverSummary>>, EntitlementError> {
-        require_approver(&actor)?;
         let listed = service.approvers().await?;
-        let ids =
-            listed.iter().map(|(approver, _)| approver.principal_id.clone()).collect::<Vec<_>>();
+        let ids = listed.iter().map(|approver| approver.principal_id.clone()).collect::<Vec<_>>();
         let principals =
             service.principals.find_by_ids(&ids).await.map_err(Entitlement::storage)?;
         Ok(Json(
             listed
                 .into_iter()
-                .map(|(approver, bootstrap)| ApproverSummary {
+                .map(|approver| ApproverSummary {
                     display_name: principals
                         .iter()
                         .find(|principal| principal.id == approver.principal_id)
                         .map(|principal| principal.display_name.clone())
                         .unwrap_or_default(),
-                    principal_id: approver.principal_id,
-                    bootstrap,
-                    granted_by: approver.granted_by,
-                    created_at: approver.created_at,
+                    delegation: approver,
                 })
                 .collect(),
         ))
@@ -215,23 +264,36 @@ impl EntitlementRoutes {
 
     async fn add_approver(
         State(service): State<Arc<Entitlement>>,
-        Extension(actor): Extension<Actor>,
         Json(body): Json<ApproverRequest>,
     ) -> Result<impl IntoResponse, EntitlementError> {
-        require_approver(&actor)?;
         valid_id(&body.principal_id)?;
-        let approver = service.add_approver(&actor.id, &body.principal_id).await?;
+        let approver = service
+            .add_approver(
+                &body.principal_id,
+                &body.project,
+                body.expires_at,
+                ApprovalTarget {
+                    policy_id: body.policy_id,
+                    role_id: body.role_id,
+                    resource_urn: body.resource_urn,
+                },
+            )
+            .await?;
         Ok((StatusCode::CREATED, Json(approver)))
     }
 
     async fn remove_approver(
         State(service): State<Arc<Entitlement>>,
-        Extension(actor): Extension<Actor>,
         Path(principal_id): Path<String>,
+        Query(query): Query<ApproverProject>,
     ) -> Result<StatusCode, EntitlementError> {
-        require_approver(&actor)?;
         valid_id(&principal_id)?;
-        service.remove_approver(&actor.id, &principal_id).await?;
+        if let Some(id) = &query.delegation_id {
+            valid_id(id)?;
+        }
+        service
+            .remove_approver(&principal_id, &query.project, query.delegation_id.as_deref())
+            .await?;
         Ok(StatusCode::NO_CONTENT)
     }
 
@@ -240,7 +302,7 @@ impl EntitlementRoutes {
         Extension(actor): Extension<Actor>,
         Query(page): Query<PageQuery>,
     ) -> Result<Json<RequestPage>, EntitlementError> {
-        Self::page(&service, Some(&actor.id), false, page).await
+        Self::page(&service, Some(&actor.id), None, false, page).await
     }
 
     async fn approvals(
@@ -249,21 +311,46 @@ impl EntitlementRoutes {
         Query(page): Query<PageQuery>,
     ) -> Result<Json<RequestPage>, EntitlementError> {
         require_approver(&actor)?;
-        Self::page(&service, None, true, page).await
+        Self::page(&service, None, Some(&actor.id), true, page).await
     }
 
     async fn page(
         service: &Entitlement,
         principal: Option<&str>,
+        reviewer: Option<&str>,
         pending: bool,
         page: PageQuery,
     ) -> Result<Json<RequestPage>, EntitlementError> {
         page.validate()?;
-        let items = service
-            .repository
-            .requests(principal, pending, page.before_id.as_deref(), page.limit)
-            .await
-            .map_err(Entitlement::storage)?;
+        let delegations = match reviewer {
+            Some(id) => {
+                service.repository.approvers(Some(id)).await.map_err(Entitlement::storage)?
+            }
+            None => Vec::new(),
+        };
+        let mut items = Vec::new();
+        let mut before = page.before_id;
+        while items.len() < page.limit as usize {
+            let batch = service
+                .repository
+                .requests(principal, reviewer, pending, before.as_deref(), page.limit)
+                .await
+                .map_err(Entitlement::storage)?;
+            before = batch.last().map(|request| request.id.clone());
+            let exhausted = batch.len() < page.limit as usize;
+            items.extend(
+                batch
+                    .into_iter()
+                    .filter(|request| {
+                        reviewer.is_none()
+                            || delegations.iter().any(|delegation| delegation.covers(request))
+                    })
+                    .take(page.limit as usize - items.len()),
+            );
+            if exhausted {
+                break;
+            }
+        }
         let next_cursor = (items.len() == page.limit as usize)
             .then(|| items.last().expect("nonempty page").id.clone());
         let ids = items.iter().map(|item| item.principal_id.clone()).collect::<Vec<_>>();
@@ -294,8 +381,17 @@ impl EntitlementRoutes {
             .request(&id)
             .await
             .map_err(Entitlement::storage)?
-            .filter(|record| actor.approver || record.principal_id == actor.id)
             .ok_or(EntitlementError::NotFound)?;
+        if record.principal_id != actor.id {
+            let delegations = service
+                .repository
+                .approvers(Some(&actor.id))
+                .await
+                .map_err(Entitlement::storage)?;
+            if !delegations.iter().any(|delegation| delegation.covers(&record)) {
+                return Err(EntitlementError::NotFound);
+            }
+        }
         Ok(Json(record))
     }
 
@@ -304,9 +400,30 @@ impl EntitlementRoutes {
         Extension(actor): Extension<Actor>,
         Json(body): Json<ApplicationRequest>,
     ) -> Result<impl IntoResponse, EntitlementError> {
+        if let Some(id) = &body.role_id {
+            valid_id(id)?;
+        }
         Ok((
             StatusCode::CREATED,
-            Json(service.request(&actor.id, &body.scope, &body.reason).await?),
+            Json(
+                service
+                    .request(
+                        &actor.id,
+                        PolicySelector {
+                            project: body.project.as_deref(),
+                            service: body.service.as_deref(),
+                            scope: body.scope.as_deref().unwrap_or_default(),
+                            role_id: body.role_id.as_deref(),
+                        },
+                        &body.reason,
+                        body.duration_seconds,
+                        BindingRestriction {
+                            resource_urn: body.resource_urn,
+                            conditions: body.conditions,
+                        },
+                    )
+                    .await?,
+            ),
         ))
     }
 
@@ -335,23 +452,38 @@ impl EntitlementRoutes {
 
     async fn grant(
         State(service): State<Arc<Entitlement>>,
-        Extension(actor): Extension<Actor>,
         Json(body): Json<GrantRequest>,
     ) -> Result<impl IntoResponse, EntitlementError> {
         valid_id(&body.principal_id)?;
         Ok((
             StatusCode::CREATED,
-            Json(service.grant(&actor.id, &body.principal_id, &body.scope).await?),
+            Json(
+                service
+                    .grant(
+                        &body.principal_id,
+                        PolicySelector {
+                            project: body.project.as_deref(),
+                            service: body.service.as_deref(),
+                            scope: &body.scope,
+                            role_id: None,
+                        },
+                        BindingRestriction {
+                            resource_urn: body.resource_urn,
+                            conditions: body.conditions,
+                        },
+                        body.expires_at,
+                    )
+                    .await?,
+            ),
         ))
     }
 
     async fn revoke(
         State(service): State<Arc<Entitlement>>,
-        Extension(actor): Extension<Actor>,
         Path(id): Path<String>,
     ) -> Result<StatusCode, EntitlementError> {
-        require_approver(&actor)?;
         valid_id(&id)?;
+        let actor = service.management_principal().await?;
         if !service.repository.revoke(&id, &actor.id, now()).await.map_err(Entitlement::storage)? {
             return Err(EntitlementError::NotFound);
         }
@@ -449,7 +581,7 @@ fn require_approver(actor: &Actor) -> Result<(), EntitlementError> {
     }
 }
 fn now() -> i64 {
-    i64::try_from(authguard_common::epoch_seconds()).expect("current Unix time fits an i64")
+    chrono::Utc::now().timestamp_millis()
 }
 fn unauthorized() -> Response {
     (StatusCode::UNAUTHORIZED,[(header::WWW_AUTHENTICATE,"Bearer realm=\"authguard-entitlement\"")],Json(serde_json::json!({"code":"invalid_identity","message":"employee authentication is required"}))).into_response()

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.authorization import ACTION_CREATE, ACTION_DELETE, ACTION_READ, ACTION_UPDATE, customer_growth_job_mapping
+from app.authorization import ACTION_CREATE, ACTION_DELETE, ACTION_LIST, ACTION_READ, ACTION_UPDATE, customer_growth_job_mapping
 from app.dto.customer_growth_job_dto import (
     CustomerGrowthJobDTO,
     CustomerGrowthJobSearchRequest,
@@ -49,11 +49,19 @@ class CustomerGrowthJobService:
     def delete_job(self, job_id: int) -> None:
         self._repository.delete_by_id_visible(_scope_for_action(ACTION_DELETE), job_id)
 
+    def scoped_job(self, method: str, workspace: str, project: str, job: str):
+        action = {"GET": ACTION_LIST, "PUT": ACTION_UPDATE, "DELETE": ACTION_DELETE}[method]
+        criteria = CustomerGrowthJobQueryCriteria(workspace_id=workspace, project_id=project, job_id=job)
+        rows = self._repository.find_visible_jobs(_scope_for_action(action), criteria)
+        if len(rows) != 1:
+            raise LookupError("customer growth job not found or not authorized")
+        return _to_dto(rows[0])
+
     def list_visible_jobs(
         self,
         request: CustomerGrowthJobSearchRequest,
     ) -> list[CustomerGrowthJobDTO]:
-        scope = _scope_for_action(ACTION_READ)
+        scope = _scope_for_action(ACTION_LIST)
         criteria = CustomerGrowthJobQueryCriteria(
             workspace_id=request.workspace_id,
             project_id=request.project_id,

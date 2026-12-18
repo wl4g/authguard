@@ -2,6 +2,7 @@ from sdk.authz.model import PathMap, ResourceSqlMapping, SegmentMap
 
 ACTION_CREATE = "customer-growth.job.create"
 ACTION_READ = "customer-growth.job.read"
+ACTION_LIST = "customer-growth.job.list"
 ACTION_UPDATE = "customer-growth.job.update"
 ACTION_DELETE = "customer-growth.job.delete"
 

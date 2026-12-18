@@ -18,6 +18,7 @@ class CustomerGrowthJobEntity:
 
 @dataclass(frozen=True)
 class CustomerGrowthJobQueryCriteria:
+    job_id: str | None = None
     workspace_id: str | None = None
     project_id: str | None = None
     status: str | None = None

@@ -157,6 +157,7 @@ class BaseVerifier:
                 duration,
                 self.details[detail_offset:],
                 self._active_exchanges,
+                passed=True,
             )
         except Exception:
             duration = time.monotonic() - started
@@ -164,6 +165,7 @@ class BaseVerifier:
                 step, label, duration,
                 self.details[detail_offset:] + [traceback.format_exc()],
                 self._active_exchanges,
+                passed=False,
             )
             print(f"    [{step}] FAIL ({duration:.2f}s)", flush=True)
             raise
@@ -213,6 +215,8 @@ class BaseVerifier:
         duration_seconds: float,
         assertions: list[str],
         exchanges: list[dict[str, object]],
+        *,
+        passed: bool,
     ) -> None:
         path = self.evidence_path(case_id, title, "json")
         logical_case_ids = self._logical_case_ids(title)
@@ -224,7 +228,7 @@ class BaseVerifier:
             "caseId": case_id,
             "logicalCaseIds": logical_case_ids,
             "title": title,
-            "status": "PASS",
+            "status": "PASS" if passed else "FAIL",
             "durationSeconds": round(duration_seconds, 6),
             "assertions": recorded_assertions,
             "httpExchanges": exchanges,

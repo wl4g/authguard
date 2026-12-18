@@ -302,7 +302,9 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                     "--build-arg",
                     "DEBIAN_MIRROR=http://mirrors.aliyun.com",
                     "--build-arg",
-                    "CARGO_MIRROR=sparse+https://mirrors.aliyun.com/crates.io-index/",
+                    "CARGO_MIRROR=" + os.getenv(
+                        "CARGO_MIRROR", "sparse+https://mirrors.aliyun.com/crates.io-index/"
+                    ),
                     "--build-arg",
                     "GOPROXY=https://goproxy.cn,direct",
                     "--build-arg",
@@ -459,6 +461,18 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
     class KubernetesDeployment(Deployment, E2EKubernetesDeployer):
         IMAGE_LOADER_ENV = "AUTHGUARD_E2E_KUBERNETES_IMAGE_LOADER"
         CLUSTER_ENV = "AUTHGUARD_E2E_KUBERNETES_CLUSTER"
+
+        @property
+        def tls_ca_file(self):
+            if not self.context.clean and "tls_ca_file" not in self.context.state:
+                E2ECertificates.load_ca(self)
+            return super().tls_ca_file
+
+        @property
+        def tls_spki(self):
+            if not self.context.clean and "tls_spki" not in self.context.state:
+                E2ECertificates.load_trust(self)
+            return super().tls_spki
 
         def __init__(self, context: VerificationContext) -> None:
             super().__init__(context)
@@ -1218,7 +1232,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                     "AUTHGUARD_AUTHN_ENV_FILE": str(self.runtime_dir / "authn.env"),
                     "AUTHGUARD_AUTHZ_ENV_FILE": str(self.runtime_dir / "authz.env"),
                     "AUTHGUARD_CONFIG_FILE": str(self.runtime_dir / "authguard.yaml"),
-                    "AUTHGUARD_ENTITLEMENT_FILE": str(self.runtime_dir / "entitlement.yaml"),
+                    "AUTHGUARD_SYSTEM_MANIFEST_FILE": str(self.runtime_dir / "entitlement.yaml"),
                     "AUTHGUARD_TLS_DIR": str(self.runtime_dir / "tls"),
                     "AUTHGUARD_ENVOY_CONFIG_FILE": str(self.runtime_dir / "envoy.yaml"),
                     "AUTHGUARD_GATEWAY_BIND": "127.0.0.1:",
@@ -2474,14 +2488,26 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
         raise ValueError(f"unsupported E2E deployer: {context.deployer}")
 
     def _verify_iam_schema(self) -> None:
-        values = E2EPostgresChecker.check_counts(
-            self.infrastructure.postgresql_query,
-            {
-                "iam_table_count": (
-                    "(SELECT count(*) FROM information_schema.tables WHERE table_schema='authguard' AND table_name LIKE 'iam_%')",
-                    12,
-                    12,
-                )
-            },
+        expected = {
+            "iam_principal",
+            "iam_project",
+            "iam_authn_principal_link",
+            "iam_authn_credential",
+            "iam_authn_federation_provider",
+            "iam_authz_policy",
+            "iam_authz_role",
+            "iam_authz_role_policy",
+            "iam_authz_approver",
+            "iam_authz_binding_request",
+            "iam_authz_binding",
+        }
+        actual = set(json.loads(self.infrastructure.postgresql_query(
+            "SELECT COALESCE(json_agg(table_name), '[]')::text FROM information_schema.tables "
+            "WHERE table_schema = 'authguard' AND table_type = 'BASE TABLE' "
+            "AND starts_with(table_name, 'iam_')"
+        )))
+        assert actual == expected, (
+            f"Unexpected IAM tables {sorted(actual - expected)}. "
+            f"Missing IAM tables {sorted(expected - actual)}."
         )
-        self.details.append(f"Persisted scenario state: {values}")
+        self.details.append("Both IAM services share the exact eleven-table model.")

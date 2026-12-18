@@ -62,7 +62,7 @@ fn run_authn(config_file: &std::path::Path) -> anyhow::Result<()> {
 fn run_authz(config_file: &std::path::Path) -> anyhow::Result<()> {
     let config = AppConfig::load(config_file)?;
     runtime(config.server.performance.worker_threads)?
-        .block_on(authguard_authz::server::AuthguardServer::new().run())
+        .block_on(authguard_authz::server::AuthzServer::run())
 }
 
 fn runtime(worker_threads: usize) -> anyhow::Result<tokio::runtime::Runtime> {

@@ -44,8 +44,15 @@ pub fn routes(
     Router::new()
         .route("/healthz", get(health))
         .route("/customer-growth/jobs/analysis/execute", axum::routing::post(execute_analysis))
-        .route("/customer-growth/jobs", get(list_jobs).post(create_job))
-        .route("/customer-growth/jobs/{id}", get(get_job).put(update_job).delete(delete_job))
+        .route(
+            "/customer-growth/workspace/{workspace}/project/{project}/jobs",
+            get(list_jobs).post(create_job),
+        )
+        .route("/customer-growth/jobs/{id}", get(get_job))
+        .route(
+            "/customer-growth/workspace/{workspace}/project/{project}/jobs/{job}",
+            get(get_scoped_job).put(update_job).delete(delete_job),
+        )
         .layer(middleware::from_fn(propagate_http_trace_context))
         .with_state(state)
 }
@@ -77,9 +84,17 @@ async fn execute_analysis(
 async fn list_jobs(
     State(state): State<HttpState>,
     headers: HeaderMap,
-    Query(query): Query<CustomerGrowthJobSearchRequest>,
+    Path((workspace, project)): Path<(String, String)>,
+    Query(mut query): Query<CustomerGrowthJobSearchRequest>,
 ) -> Result<Json<Vec<CustomerGrowthJobDto>>, ApiError> {
     let access = resolve_access(&state.access_filter, &headers).await?;
+    if query.workspace_id.as_ref().is_some_and(|value| *value != workspace)
+        || query.project_id.as_ref().is_some_and(|value| *value != project)
+    {
+        return Ok(Json(Vec::new()));
+    }
+    query.workspace_id = Some(workspace);
+    query.project_id = Some(project);
     state
         .controller
         .list_visible_jobs(&access, &query)
@@ -106,9 +121,21 @@ async fn get_job(
 async fn create_job(
     State(state): State<HttpState>,
     headers: HeaderMap,
+    Path((workspace, project)): Path<(String, String)>,
     Json(request): Json<CreateCustomerGrowthJobRequest>,
 ) -> Result<Json<CustomerGrowthJobDto>, ApiError> {
     let access = resolve_access(&state.access_filter, &headers).await?;
+    if request.workspace_id != workspace || request.project_id != project {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "job scope must match the request path"));
+    }
+    let key = request.job_id.as_bytes();
+    let key_start = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-');
+    if key.len() > 128
+        || !key.first().is_some_and(key_start)
+        || !key.iter().all(|byte| key_start(byte) || *byte == b'.')
+    {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "job_id must be a valid path key"));
+    }
     state
         .controller
         .create_job(&access, request)
@@ -117,13 +144,37 @@ async fn create_job(
         .map_err(|error| ApiError::service(&error))
 }
 
+async fn find_scoped_job(
+    state: &HttpState,
+    access: &RequestAccess,
+    action: &str,
+    key: (String, String, String),
+) -> Result<CustomerGrowthJobDto, ApiError> {
+    state
+        .controller
+        .scoped_job(access, action, key)
+        .await
+        .map_err(|error| ApiError::service(&error))?
+        .ok_or_else(|| ApiError::not_found("customer growth job not found or not authorized"))
+}
+
+async fn get_scoped_job(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Path(key): Path<(String, String, String)>,
+) -> Result<Json<CustomerGrowthJobDto>, ApiError> {
+    let access = resolve_access(&state.access_filter, &headers).await?;
+    find_scoped_job(&state, &access, crate::authorization::ACTION_LIST, key).await.map(Json)
+}
+
 async fn update_job(
     State(state): State<HttpState>,
     headers: HeaderMap,
-    Path(id): Path<i64>,
+    Path(key): Path<(String, String, String)>,
     Json(request): Json<UpdateCustomerGrowthJobRequest>,
 ) -> Result<Json<CustomerGrowthJobDto>, ApiError> {
     let access = resolve_access(&state.access_filter, &headers).await?;
+    let id = find_scoped_job(&state, &access, crate::authorization::ACTION_UPDATE, key).await?.id;
     state
         .controller
         .update_job(&access, id, request)
@@ -135,9 +186,10 @@ async fn update_job(
 async fn delete_job(
     State(state): State<HttpState>,
     headers: HeaderMap,
-    Path(id): Path<i64>,
+    Path(key): Path<(String, String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let access = resolve_access(&state.access_filter, &headers).await?;
+    let id = find_scoped_job(&state, &access, crate::authorization::ACTION_DELETE, key).await?.id;
     state.controller.delete_job(&access, id).await.map_err(|error| ApiError::service(&error))?;
     Ok(StatusCode::NO_CONTENT)
 }

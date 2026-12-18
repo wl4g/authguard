@@ -19,6 +19,10 @@ func (c *CustomerGrowthJobController) CreateJob(ctx context.Context, request dto
 	return c.service.CreateJob(ctx, request)
 }
 
+func (c *CustomerGrowthJobController) ScopedJob(ctx context.Context, method, workspace, project, job string) (dto.CustomerGrowthJobDTO, error) {
+	return c.service.ScopedJob(ctx, method, workspace, project, job)
+}
+
 func (c *CustomerGrowthJobController) GetJob(ctx context.Context, id int64) (dto.CustomerGrowthJobDTO, bool, error) {
 	return c.service.GetJob(ctx, id)
 }

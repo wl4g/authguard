@@ -71,14 +71,14 @@ app.kubernetes.io/component: web
 {{- range $name := $wireVariables -}}
 {{- $renderedConfig = replace (printf "__AUTHGUARD_WIRE_%s__" (upper $name)) (printf "{{%s}}" $name) $renderedConfig -}}
 {{- end -}}
-{{- $applications := .Values.authguard.applications | default dict -}}
+{{- $applications := (index .Values.authguard "backend-apps") | default dict -}}
 {{- $managedGateway := and .Values.authguard.authn.enabled .Values.envoy_gateway.ext_authz.gateway.create -}}
 {{- if or $applications $managedGateway -}}
 {{- $parsedConfig := fromYaml $renderedConfig -}}
 {{- if not (kindIs "map" $parsedConfig) -}}
 {{- fail "authguard.authguard-config must render valid YAML" -}}
 {{- end -}}
-{{- if $applications -}}{{- $_ := set $parsedConfig "applications" $applications -}}{{- end -}}
+{{- if $applications -}}{{- $_ := set $parsedConfig "backend-apps" $applications -}}{{- end -}}
 {{- if $managedGateway -}}
 {{- $server := get $parsedConfig "server" | default dict -}}
 {{- $request := get $server "request" | default dict -}}
@@ -175,14 +175,8 @@ app.kubernetes.io/component: web
 {{- printf "%s.%s.svc" (include "authguard.gatewayPeersName" .) .Release.Namespace -}}
 {{- end -}}
 
-{{/* A complete environment catalog can replace the built-in AuthGuard catalog. */}}
 {{- define "authguard.entitlementFile" -}}
-{{- $path := printf "files/entitlement/entitlement-%s.yaml" .Values.authguard.environment -}}
-{{- if .Files.Glob $path -}}
-{{- required (printf "entitlement catalog %s is empty" $path) (.Files.Get $path | trim) -}}
-{{- else -}}
-{{- required "the built-in AuthGuard entitlement catalog is missing" (.Files.Get "files/entitlement/entitlement.base.yaml") -}}
-{{- end -}}
+{{- required "the AuthGuard system policy manifest is missing" (.Files.Get "files/entitlement/entitlement.base.yaml") -}}
 {{- end -}}
 
 {{- define "authguard.entitlementChecksum" -}}

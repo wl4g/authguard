@@ -15,6 +15,12 @@ class E2EOtherDefinitions:
         "spring-jdbc": "mock-biz-growth-job-service-java",
         "spring-jpa": "mock-biz-growth-job-service-java",
     }
+    JOB_LIST_SCOPE = "customer-growth.job.list"
+    JOB_LIST_ROLE = "Customer Growth Collection Reader"
+    CUSTOMER_GROWTH_URN = "urn:iam:global:customer-growth:global:example-corp:"
+    JOB_PROJECT_PATH = "/customer-growth/workspace/customer-insights/project/{project}/jobs"
+    RETENTION_JOBS = JOB_PROJECT_PATH.format(project="retention-analytics")
+    FORECAST_JOBS = JOB_PROJECT_PATH.format(project="lifetime-value-forecasting")
     WORKLOAD_HOSTS = {
         component: f"e2e-authguard-{component}.customer-growth.local"
         for component in E2EImagesDefinitions.WORKLOADS

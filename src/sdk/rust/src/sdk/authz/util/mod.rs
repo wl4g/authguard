@@ -107,7 +107,7 @@ impl From<SqlCompileError> for CurrentScopeError {
 /// # Errors
 ///
 /// Returns [`UrnError`] when the URN does not follow Authguard's supported
-/// `urn:iam:<partition>:<region>:<service>:<tenant>:<path>` form.
+/// `urn:iam:<partition>:<service>:<region>:<project>:<path>` form.
 pub fn parse_urn_pattern(raw: &str) -> Result<UrnPattern, UrnError> {
     UrnPattern::from_str(raw)
 }
@@ -129,28 +129,38 @@ where
     D: IntoIterator,
     D::Item: AsRef<str>,
 {
-    let started = Instant::now();
     let allow = allow.into_iter().map(|item| item.as_ref().to_string()).collect::<Vec<_>>();
     let deny = deny.into_iter().map(|item| item.as_ref().to_string()).collect::<Vec<_>>();
+    observe_scope_compilation(allow.len(), deny.len(), || {
+        compile_scope_internal(mapping, &allow, &deny)
+    })
+}
+
+fn observe_scope_compilation(
+    allow_count: usize,
+    deny_count: usize,
+    compile: impl FnOnce() -> Result<SqlScope, SqlCompileError>,
+) -> Result<SqlScope, SqlCompileError> {
+    let started = Instant::now();
     tracing::debug!(
         event = "authguard.sql_scope.compile.started",
-        allow_count = allow.len(),
-        deny_count = deny.len(),
+        allow_count = allow_count,
+        deny_count = deny_count,
     );
-    let result = compile_scope_internal(mapping, &allow, &deny);
+    let result = compile();
     match &result {
         Ok(scope) => tracing::debug!(
             event = "authguard.sql_scope.compile.succeeded",
-            allow_count = allow.len(),
-            deny_count = deny.len(),
+            allow_count = allow_count,
+            deny_count = deny_count,
             scope_kind = scope_kind(scope),
             parameter_count = scope.params.len(),
             duration_ms = elapsed_millis(started),
         ),
         Err(error) => tracing::debug!(
             event = "authguard.sql_scope.compile.failed",
-            allow_count = allow.len(),
-            deny_count = deny.len(),
+            allow_count = allow_count,
+            deny_count = deny_count,
             error_category = sql_compile_error_category(error),
             duration_ms = elapsed_millis(started),
         ),
@@ -361,6 +371,16 @@ pub fn compile_entitlement_scope(
     table: &str,
     mapping: &ResourceSqlMapping,
 ) -> Result<SqlScope, SqlCompileError> {
+    observe_scope_compilation(records.len(), 0, || {
+        compile_entitlement_scope_internal(records, table, mapping)
+    })
+}
+
+fn compile_entitlement_scope_internal(
+    records: &[EntitlementAccessRecord],
+    table: &str,
+    mapping: &ResourceSqlMapping,
+) -> Result<SqlScope, SqlCompileError> {
     if !valid_sql_identifier(table) {
         return Err(SqlCompileError::UnsafeIdentifier(table.to_string()));
     }
@@ -378,22 +398,31 @@ pub fn compile_entitlement_scope(
         let Some((mut clauses, mut params)) = mapping.compile_urn_segments(&pattern) else {
             continue;
         };
-        for pair in pattern.path.chunks(2) {
-            if pair.len() < 2 {
-                break;
-            }
-            let (PathPattern::Exact(field), PathPattern::Exact(value)) = (&pair[0], &pair[1])
-            else {
+        let step = if filter.is_some() { 1 } else { 2 };
+        let mut mapped_fields = std::collections::BTreeSet::new();
+        for pair in pattern.path.windows(2).step_by(step) {
+            let PathPattern::Exact(field) = &pair[0] else {
                 continue;
             };
-            let column = filter
-                .and_then(|filter| filter.field_map.get(field))
-                .map_or(field.as_str(), String::as_str);
+            let column = if let Some(filter) = filter {
+                let Some(column) = filter.field_map.get(field) else { continue };
+                if !mapped_fields.insert(field) {
+                    return Err(SqlCompileError::InvalidPattern(record.urn.clone()));
+                }
+                column.as_str()
+            } else {
+                field.as_str()
+            };
             if !valid_sql_identifier(column) {
                 return Err(SqlCompileError::UnsafeIdentifier(column.to_string()));
             }
-            clauses.push(format!("{column} = ?"));
-            params.push(value.clone());
+            if let PathPattern::Exact(value) = &pair[1] {
+                clauses.push(format!("{column} = ?"));
+                params.push(value.clone());
+            }
+        }
+        if filter.is_some_and(|filter| mapped_fields.len() != filter.field_map.len()) {
+            continue;
         }
         scopes.push(if clauses.is_empty() {
             SqlScope::allow_all()

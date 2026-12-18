@@ -82,8 +82,27 @@ func (s *CustomerGrowthJobService) DeleteJob(ctx context.Context, id int64) erro
 	return s.repository.DeleteByIDVisible(scope, id)
 }
 
+func (s *CustomerGrowthJobService) ScopedJob(ctx context.Context, method, workspace, project, job string) (dto.CustomerGrowthJobDTO, error) {
+	action := map[string]string{"GET": authorization.ActionList, "HEAD": authorization.ActionList,
+		"PUT": authorization.ActionUpdate, "DELETE": authorization.ActionDelete}[method]
+	scope, err := s.scopeForAction(ctx, action)
+	if err != nil {
+		return dto.CustomerGrowthJobDTO{}, err
+	}
+	rows, err := s.repository.FindVisibleJobs(scope, entity.CustomerGrowthJobQueryCriteria{
+		WorkspaceID: workspace, ProjectID: project, JobID: job,
+	})
+	if err != nil {
+		return dto.CustomerGrowthJobDTO{}, err
+	}
+	if len(rows) != 1 {
+		return dto.CustomerGrowthJobDTO{}, repository.ErrCustomerGrowthJobNotFound
+	}
+	return toDTO(rows[0]), nil
+}
+
 func (s *CustomerGrowthJobService) ListVisibleJobs(ctx context.Context, request dto.CustomerGrowthJobSearchRequest) ([]dto.CustomerGrowthJobDTO, error) {
-	scope, err := s.scopeForAction(ctx, authorization.ActionRead)
+	scope, err := s.scopeForAction(ctx, authorization.ActionList)
 	if err != nil {
 		return nil, err
 	}

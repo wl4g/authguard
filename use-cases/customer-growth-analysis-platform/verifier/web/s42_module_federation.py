@@ -54,7 +54,13 @@ class authguard_fixture_handler(BaseHTTPRequestHandler):
         elif authguard_path.startswith('/auth/management/api/'):
             authguard_kind = authguard_path.rsplit('/', 1)[-1]
             authguard_items = {
-                'actions': [{'identifier': 'fixture.read'}, {'identifier': 'fixture.write'}],
+                'actions': [
+                    {'identifier': scope, 'definition': {
+                        'scope': scope, 'method': method, 'version': 1,
+                        'urn': 'urn:iam:default:customer-growth:global:demo:jobs/*',
+                    }}
+                    for scope, method in (('fixture.read', 'GET'), ('fixture.write', 'PUT'))
+                ],
                 'roles': [{'id': 'fixture-reader'}, {'id': 'fixture-writer'}],
                 'role-bindings': [{'id': 'fixture-binding-a'}, {'id': 'fixture-binding-b'}],
             }.get(authguard_kind, [])
@@ -972,8 +978,14 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
         self.details.append('Metadata v3 renders static federation providers and one email-based SSO button. LDAP-only TOTP and passkey-only identifiers render correctly.')
 
     def authguard_check_24_profile_remote_and_self_service(self):
-        catalog = json.loads(E2EOtherDefinitions.ENTITLEMENT_CATALOG_PATH.read_text())
+        manifest = json.loads(E2EOtherDefinitions.ENTITLEMENT_CATALOG_PATH.read_text())
+        catalog = {
+            "service": "customer-growth",
+            "entitlement": manifest["policies"],
+            "project_requests": {"example-corp": {"allow_permanent": True}},
+        }
         history = []
+        pending = []
         grants = []
         approver = {'enabled': False}
         def employee_api(route):
@@ -982,12 +994,17 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
             assert 'authorization' not in route.request.headers, 'Profile must not send a management token'
             if route.request.method == 'POST' and path == '/requests':
                 body = route.request.post_data_json
-                history.insert(0, {'id': '019c3a51-0000-7000-8000-000000000010', 'principal_id': 'authguard-browser-reviewer', **body, 'status': 'PENDING', 'reviewer_id': None, 'review_note': '', 'created_at': int(time.time()), 'decided_at': None})
+                history.insert(0, {'id': '019c3a51-0000-7000-8000-000000000010', 'principal_id': 'authguard-browser-reviewer', **body, 'status': 'PENDING', 'reviewer_id': None, 'review_note': '', 'created_at': int(time.time() * 1000), 'decided_at': None})
                 route.fulfill(status=201, json=history[0]); return
+            if route.request.method == 'POST' and path.endswith('/decision'):
+                assert route.request.post_data_json['approved']
+                record = pending.pop(0)
+                route.fulfill(status=200, json={**record, 'status': 'APPROVED'})
+                return
             if route.request.method == 'DELETE' and path.startswith('/requests/'):
                 history[0]['status'] = 'CANCELLED'
                 route.fulfill(status=204); return
-            result = {'/me': {'principal_id': 'authguard-browser-reviewer', 'display_name': 'Directory employee', 'is_approver': approver['enabled']}, '/catalog': catalog, '/grants': grants, '/managed-grants': [], '/approvals': {'items': [], 'next_cursor': None}, '/requests': {'items': history, 'next_cursor': None}}
+            result = {'/me': {'principal_id': 'authguard-browser-reviewer', 'display_name': 'Directory employee', 'is_approver': approver['enabled']}, '/catalog': catalog, '/grants': grants, '/approvals': {'items': pending, 'next_cursor': None}, '/requests': {'items': history, 'next_cursor': None}}
             route.fulfill(status=200, json=result[path])
         self.authguard_page.route('**/auth/management/api/v1/entitlement/**', employee_api)
         page = self.authguard_page
@@ -1023,12 +1040,18 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
         assert page.get_by_test_id('authguard-host-header').bounding_box() == before
         assert any('authguard-remoteEntry' in request for request in self.authguard_requests)
         approver['enabled'] = True
+        pending.append({
+            **history[0],
+            'principal_id': '019c3a51-0000-7000-8000-000000000020',
+            'principal_name': 'Operations employee',
+            'status': 'PENDING',
+        })
         self.authguard_preferences()
         page.get_by_test_id('authguard-menu-profile').click()
         page.get_by_test_id('profile-approvals').click()
-        page.get_by_test_id('entitlement-grant-principal').fill('019c3a51-0000-7000-8000-000000000020')
-        page.get_by_test_id('entitlement-grant-resource').select_option(catalog['entitlement'][-1]['scope'])
-        expect(page.get_by_role('button', name='Grant access', exact=True)).to_be_enabled()
+        card = page.get_by_test_id('entitlement-approval')
+        expect(card).to_be_visible()
+        expect(page.get_by_role('button', name='Grant access', exact=True)).to_have_count(0)
         for width in (390, 1440, 1920):
             page.set_viewport_size({'width': width, 'height': 1000})
             self.authguard_no_overflow('.authguard-profile-page')
@@ -1038,6 +1061,8 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
         page.keyboard.press('Escape')
         page.set_viewport_size({'width': 1440, 'height': 1000})
         self.authguard_screenshot('profile-approver-1440-light')
+        card.get_by_role('button', name='Approve', exact=True).click()
+        expect(card).to_have_count(0)
         assert not self.authguard_errors, self.authguard_errors
         self.details.append('Profile remote and menu item use actual production Module Federation, keep the host header/draft, avoid management credentials, and synchronize seven languages and themes at 390–1920px; API responses in this case are fixtures.')
 

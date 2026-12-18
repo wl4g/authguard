@@ -424,7 +424,7 @@ standalone:
 #[test]
 fn hosted_login_applications_require_exact_https_origins() {
     let mut authn = AppConfigProperties::default();
-    authn.applications.insert(
+    authn.backend_apps.insert(
         "example-app".to_string(),
         ApplicationProperties {
             hosts: BTreeSet::from(["app.example.com".to_string()]),
@@ -437,35 +437,35 @@ fn hosted_login_applications_require_exact_https_origins() {
             return_uris: vec!["https://app.example.com/**".to_string()],
         },
     );
-    validate_applications(&authn.applications).expect("valid hosted application");
+    validate_applications(&authn.backend_apps).expect("valid hosted application");
 
     let mut fallback = authn.clone();
-    let fallback_application = fallback.applications.get_mut("example-app").expect("application");
+    let fallback_application = fallback.backend_apps.get_mut("example-app").expect("application");
     fallback_application.logo.clear();
     fallback_application.theme = None;
-    validate_applications(&fallback.applications)
+    validate_applications(&fallback.backend_apps)
         .expect("text branding with the built-in visual fallback");
 
     authn
-        .applications
+        .backend_apps
         .get_mut("example-app")
         .expect("application")
         .theme
         .as_mut()
         .expect("theme")
         .stylesheet = "https://cdn.example.com/theme.css".to_string();
-    assert!(validate_applications(&authn.applications).is_err());
+    assert!(validate_applications(&authn.backend_apps).is_err());
     authn
-        .applications
+        .backend_apps
         .get_mut("example-app")
         .expect("application")
         .theme
         .as_mut()
         .expect("theme")
         .stylesheet = "/auth/assets/themes/custom/example-app.css".to_string();
-    authn.applications.get_mut("example-app").expect("application").return_uris =
+    authn.backend_apps.get_mut("example-app").expect("application").return_uris =
         vec!["http://app.example.com/**".to_string()];
-    assert!(validate_applications(&authn.applications).is_err());
+    assert!(validate_applications(&authn.backend_apps).is_err());
 }
 
 #[test]
@@ -478,10 +478,10 @@ fn hosted_login_host_must_belong_to_one_application() {
         return_uris: vec!["https://app.example.com/**".to_string()],
     };
     let mut authn = AppConfigProperties::default();
-    authn.applications.insert("first-app".to_string(), application.clone());
-    authn.applications.insert("second-app".to_string(), application);
+    authn.backend_apps.insert("first-app".to_string(), application.clone());
+    authn.backend_apps.insert("second-app".to_string(), application);
 
-    assert!(validate_applications(&authn.applications).is_err());
+    assert!(validate_applications(&authn.backend_apps).is_err());
 }
 
 #[test]
@@ -492,7 +492,7 @@ fn shared_application_registry_reuses_yaml_branding_and_normalizes_authorities()
     std::fs::write(
         &path,
         r"
-applications:
+backend-apps:
   business-a:
     hosts: [a.example.com]
     display_name: &name Example Business
@@ -510,7 +510,7 @@ applications:
     .unwrap();
     let config = AppConfigProperties::from_file(&path).unwrap();
     std::fs::remove_dir_all(directory).unwrap();
-    assert_eq!(config.applications["business-a"].theme, config.applications["business-b"].theme);
+    assert_eq!(config.backend_apps["business-a"].theme, config.backend_apps["business-b"].theme);
     assert_eq!(
         ApplicationProperties::request_host("A.example.com:8443").as_deref(),
         Some("a.example.com")
@@ -724,7 +724,7 @@ fn commented_reference_preserves_opt_in_provider_defaults() {
     let config = AppConfigProperties::from_default_yaml().unwrap();
     config.validate().unwrap();
     validate_authn(&config.authn, &config.cache).unwrap();
-    assert!(config.applications.is_empty());
+    assert!(config.backend_apps.is_empty());
     assert!(config.authn.provider_configs().is_empty());
     assert_eq!(config.authn.federation.oauth2.static_providers.len(), 0);
     assert!(!config.authn.federation.ldap.enabled);
@@ -747,7 +747,7 @@ fn reference_examples_do_not_register_clients_or_providers_in_deployed_configs()
     .unwrap();
     let config = AppConfigProperties::load_for_authn(&path).unwrap();
     std::fs::remove_dir_all(directory).unwrap();
-    assert!(config.applications.is_empty());
+    assert!(config.backend_apps.is_empty());
     assert!(config.authn.standalone.oidc_server.clients.is_empty());
     assert_eq!(config.authn.federation.oauth2.static_providers.len(), 0);
     assert!(config.authn.standalone.wallet.chains.eip155.is_empty());

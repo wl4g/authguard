@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-import copy
 import json
 from pathlib import Path
 import shutil
 import tempfile
 import time
 
+import httpx
 import yaml
 
 from playwright.sync_api import expect, sync_playwright
@@ -20,7 +20,6 @@ from verifier.authn.standalone.workload_identity import WorkloadIdentityProof
 from util.authguard_config import E2EAuthguardConfig
 from util.certificates import E2ECertificates
 from util.constant import E2EOtherDefinitions
-from util.ldap import E2ELdap
 from verifier.authn.authn_protocol import AuthnProtocolVerifier
 
 
@@ -29,18 +28,36 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
     title = (
         "Enterprise LDAP groups, self-service resource requests and one-step approvals"
     )
-    ROOT = "urn:iam:global:*:customer-growth:*:**"
-    PROJECT = "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/**"
-    LEAF = "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
-    SCOPE = "job.one"
+    ROOT = "urn:iam:global:customer-growth:*:*:**"
+    JOB_ID = 99123
+    ITEM = f"/customer-growth/jobs/{JOB_ID}"
+    LEAF = f"urn:iam:global:customer-growth:global:example-corp:customer-growth/jobs/{JOB_ID}"
+    SCOPE = "customer-growth.job.read"
+    PROJECT_KEY = "example-corp"
+    SERVICE = "customer-growth"
 
     def verifier(self, context):
         return self.execute(self.run)
 
+    def gateway_response(self, host, path, **options):
+        # A reset on one forwarded connection must not affect later operations.
+        options.setdefault("timeout", 45)
+        attempts = 2 if options.get("method", "GET") in ("GET", "HEAD") else 1
+        for attempt in range(attempts):
+            try:
+                with self._forward_service(self.gateway, 8082) as port:
+                    return self._http_response(port, host, path, **options)
+            except (OSError, RuntimeError) as failure:
+                cause = failure.__cause__
+                while cause is not None and not isinstance(cause, httpx.TransportError):
+                    cause = cause.__cause__
+                if cause is None or attempt + 1 == attempts:
+                    raise
+                self.details.append(f"Reopened the gateway tunnel after a read transport error for {path}")
+
     def request(self, path, token=None, method="GET", body=None, headers=None):
         credentials = {"Authorization": "Bearer " + token} if token else {}
-        status, text, response = self._http_response(
-            self.port,
+        status, text, response = self.gateway_response(
             E2EOtherDefinitions.AUTHN_HOST,
             "/auth/management/api/v1/entitlement" + path,
             method=method,
@@ -54,8 +71,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         return status, body, response
 
     def admin(self, path, method="GET", body=None, headers=None):
-        status, text = self._http(
-            self.port,
+        status, text, _ = self.gateway_response(
             E2EOtherDefinitions.AUTHN_HOST,
             "/auth/management" + path,
             method=method,
@@ -67,38 +83,33 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         )
         return status, json.loads(text) if text else None
 
-    def policy(self, document):
-        status, current = self.admin("/api/v1/policy")
-        assert status == 200
-        replacement = {**document, "revision": current["revision"]}
-        status, result = self.admin(
-            "/api/v1/policy", "PUT", replacement, {"If-Match": str(current["revision"])}
-        )
-        assert status == 200, (status, result)
-
     def login_ldap(self):
-        status, response = self.post(
-            self.port,
-            "/auth/federation/ldap/verify",
-            {"login": "ldap-retention-analyst", "password": "ldap-retention-password"},
-        )
+        with self._forward_service(self.gateway, 8082) as port:
+            status, response = self.post(
+                port,
+                "/auth/federation/ldap/verify",
+                {"login": "ldap-retention-analyst", "password": "ldap-retention-password"},
+            )
         return self.canonical_login(status, response, expected_amr=["pwd"])
 
     def login_oidc(self, username):
         with self._forward_service(self.keycloak_service, 8080) as port:
             external = self._password_token(port, username, username + "-password")
-        status, response = self.post(
-            self.port,
-            "/auth/federation/oidc/oidc/token-exchange",
-            {"subjectToken": external, "kind": "USER"},
-        )
+        with self._forward_service(self.gateway, 8082) as port:
+            status, response = self.post(
+                port,
+                "/auth/federation/oidc/oidc/token-exchange",
+                {"subjectToken": external, "kind": "USER"},
+            )
         return self.canonical_login(status, response, expected_amr=["oidc"])
 
     def await_api(self):
-        if self.employee.claims["exp"] < time.time() + 90:
+        if self.employee.claims["exp"] < time.time() + 150:
             self.employee = self.login_ldap()
-        if self.approver.claims["exp"] < time.time() + 90:
+        if self.approver.claims["exp"] < time.time() + 150:
             self.approver = self.login_oidc("direct-reader")
+        if self.other and self.other.claims["exp"] < time.time() + 150:
+            self.other = self.login_oidc("no-data-reader")
         deadline = time.monotonic() + 75
         last = None
         while time.monotonic() < deadline:
@@ -107,7 +118,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                 last = (status, body)
                 if status == 200:
                     return
-            except OSError as error:
+            except (OSError, RuntimeError) as error:
                 last = error
             time.sleep(0.3)
         raise RuntimeError(f"Gateway employee API did not recover after the AuthZ roll: {last}")
@@ -116,7 +127,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         root = E2EOtherDefinitions.PROJECT_ROOT
         chart = root / "deploy/helm/authguard"
         base = (root / "etc/authz/entitlement.base.yaml").read_text()
-        override = E2EOtherDefinitions.ENTITLEMENT_CATALOG_PATH.read_text()
+        override = base.replace("authn.metadata.get", "authn.metadata.contract")
 
         def render(source):
             output = self._run(
@@ -132,7 +143,8 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         with tempfile.TemporaryDirectory() as directory:
             changed_chart = Path(directory) / "authguard"
             shutil.copytree(chart, changed_chart)
-            override_path = changed_chart / "files/entitlement/entitlement-dev.yaml"
+            override_path = changed_chart / "files/entitlement/entitlement.base.yaml"
+            override_path.unlink()
             override_path.write_text(override)
             second = render(changed_chart)
         for role in ("authn", "authz"):
@@ -180,7 +192,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
             for mount in pod["containers"][0]["volumeMounts"]
         )
         assert any(
-            env["name"] == "AUTHGUARD__AUTHZ__ENTITLEMENT__DEFINITIONS_FILE"
+            env["name"] == "AUTHGUARD__AUTHZ__SYSTEM_MANIFEST"
             and env["value"] == "/etc/authz/entitlement.yaml"
             for env in pod["containers"][0]["env"]
         )
@@ -190,19 +202,32 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
             (E2EOtherDefinitions.PROJECT_ROOT / "etc/authz/entitlement.base.yaml").read_text()
         )
         with E2EAuthguardConfig.temporary(self, config):
-            status, catalog, _ = self.request("/catalog", self.employee.access_token)
-            assert status == 200 and catalog["service"] == "authguard", (status, catalog)
-            assert [
-                (record["urn"], record["scope"], record["method"])
-                for record in catalog["entitlement"]
-            ] == [
-                (record["urn"], record["scope"], record["method"])
-                for record in base["entitlement"]
+            status, published = self.admin("/api/v1/policy?published=true")
+            assert status == 200, (status, published)
+            system = [
+                row
+                for row in published["policies"]
+                if row["urn"].split(":", 6)[3:6] == [
+                    "authguard", "global", "system",
+                ]
             ]
+            assert sorted(
+                (record["urn"], record["scope"], record["method"])
+                for record in system
+            ) == sorted(
+                (record["urn"], record["scope"], record["method"])
+                for record in base["policies"]
+            )
+            status, catalog, _ = self.request("/catalog", self.employee.access_token)
+            assert status == 200 and catalog["service"] == self.SERVICE, (status, catalog)
+            assert all(
+                record["urn"].split(":", 6)[3] != "authguard"
+                for record in catalog["entitlement"]
+            )
 
     def run(self):
         self.step(
-            "ENT-00A: mount the AuthGuard catalog by default and roll only AuthZ for an environment override",
+            "ENT-00A: mount the trusted System Manifest and roll only AuthZ when it changes",
             self.chart_catalog,
         )
         self.approver_id = next(
@@ -214,106 +239,140 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
             "authz": {
                 "entitlement": {
                     "enabled": True,
-                    "bootstrap_approvers": [self.approver_id],
-                    "schema_file": "/etc/authz/schema/entitlement.v1.schema.json",
-                    "definitions_file": "/etc/authz/entitlement.yaml",
                 }
             }
         }
         self.created_group = False
-        gateway = self._envoy_proxy_service()
+        self.created_rows = False
+        self.created_delegations = []
+        self.gateway = self._envoy_proxy_service()
         if self.context.deployer == "kubernetes" and "tls_spki" not in self.context.state:
             E2ECertificates.load_trust(self.infrastructure)
             self.context.state["gateway_cluster_ip"] = self.infrastructure.kubectl(
-                "get", "service", gateway, "-n", self.namespace,
+                "get", "service", self.gateway, "-n", self.namespace,
                 "-o", "jsonpath={.spec.clusterIP}",
             ).output.strip()
-        with self._forward_service(gateway, 8082) as self.port:
-            self.original_policy = self.admin("/api/v1/policy")[1]
-            self.employee = self.login_ldap()
+        self.employee = self.login_ldap()
+        self.allow_business_access(self.employee.principal_id)
+        self.step(
+            "ENT-00B: register and serve the built-in AuthGuard API catalog",
+            lambda: self.base_catalog(config),
+        )
+        self.approver = self.login_oidc("direct-reader")
+        self.other = self.login_oidc("no-data-reader")
+        try:
             self.step(
-                "ENT-00B: register and serve the built-in AuthGuard API catalog",
-                lambda: self.base_catalog(config),
+                "ENT-01: materialize and verify the immutable LDAP group",
+                self.group,
             )
-            self.approver = self.login_oidc("direct-reader")
-            self.other = self.login_oidc("no-data-reader")
-            try:
+            self.seed_policy_rows()
+            self.definition = {
+                "urn": self.LEAF,
+                "scope": self.SCOPE,
+                "method": "GET",
+                "resource_mapping": {"table": "jobs", "field_map": {"jobs": "job_id"}},
+            }
+            self.fallback = {
+                "urn": self.LEAF.rsplit("/", 1)[0] + "/*",
+                "scope": "customer-growth.job.item",
+                "method": "GET",
+                "active": False,
+            }
+            with E2EAuthguardConfig.temporary(self, config):
+                self.publish([self.definition, self.fallback])
+                status, approver = self.admin(
+                    "/api/v1/entitlement/approvers",
+                    "POST",
+                    {"principal_id": self.approver_id, "project": self.PROJECT_KEY},
+                )
+                assert status == 201, (status, approver)
+                self.created_delegations.append(approver["id"])
+                self.await_api()
                 self.step(
-                    "ENT-01: materialize immutable LDAP group and assign coarse functional access",
-                    self.group,
+                    "ENT-02..07: reject impersonation, missing credentials, CSRF and invalid resource requests",
+                    self.security,
                 )
-                definitions = json.loads(
-                    E2EOtherDefinitions.ENTITLEMENT_CATALOG_PATH.read_text()
+                self.step(
+                    "ENT-08..13: concurrent submissions, private history, cancellation and one-time review",
+                    self.lifecycle,
                 )
-                definitions["entitlement"].append(
-                    {
-                        "urn": self.LEAF,
-                        "scope": self.SCOPE,
-                        "method": "GET",
-                        "conditions": {"environment": ["dev"]},
-                        "resource_filter": {
-                            "table": "jobs",
-                            "field_map": {
-                                "workspace": "workspace_id",
-                                "project": "project_id",
-                                "job": "job_id",
-                            },
-                        },
-                    }
+                self.step(
+                    "ENT-30..34: administrative approval delegation and revocation",
+                    self.manage_approvers,
                 )
-                with E2EAuthguardConfig.temporary(
-                    self,
-                    config,
-                    entitlement=yaml.safe_dump(definitions, sort_keys=False),
-                ):
-                    self.await_api()
-                    self.step(
-                        "ENT-02..07: reject impersonation, missing credentials, CSRF and invalid resource requests",
-                        self.security,
-                    )
-                    self.step(
-                        "ENT-08..13: concurrent submissions, private history, cancellation and one-time review",
-                        self.lifecycle,
-                    )
-                    self.step(
-                        "ENT-30..34: bootstrap/runtime approver administration and privilege revocation",
-                        self.manage_approvers,
-                    )
-                    self.step(
-                        "ENT-14..17: real Profile resource tree, administrator approval and five-stack row access",
-                        self.browser,
-                    )
-                    self.step(
-                        "ENT-18..22: entitlement grants never add actions and preserve explicit data denies",
-                        self.bounds,
-                    )
-                    self.step(
-                        "ENT-23..25: L0-validated definitions and approval persistence across AuthZ restart",
-                        lambda: self.persistence(config, definitions),
-                    )
-                    self.step(
-                        "ENT-26..28: retire definitions and revoke grants without expanding stale tokens",
-                        lambda: self.retirement(config, definitions),
-                    )
-                    self.step(
-                        "ENT-29: reject disabled users and retain audit history",
-                        self.disabled,
-                    )
-            finally:
-                self.policy(self.original_policy)
-                for principal in (
-                    self.employee.principal_id,
-                    self.approver.principal_id,
-                    self.other.principal_id,
-                ):
-                    self.postgresql_query(
-                        f"DELETE FROM iam_entitlement_request WHERE principal_id='{principal}'; DELETE FROM iam_entitlement_grant WHERE principal_id='{principal}'; DELETE FROM iam_entitlement_approver WHERE principal_id='{principal}';"
-                    )
-                if self.created_group:
-                    assert (
-                        self.admin("/api/v1/principals/" + self.group_id, "DELETE")[0]
-                        == 204
-                    )
+                self.step(
+                    "ENT-14..17: real Profile resource tree, administrator approval and five-stack row access",
+                    self.browser,
+                )
+                self.step(
+                    "ENT-18..22: an approved binding permits the selected operation with no fallback to a broader scope",
+                    self.bounds,
+                )
+                self.step(
+                    "ENT-23..25: registered policies and approval persistence across AuthZ restart",
+                    lambda: self.persistence(config),
+                )
+                self.step(
+                    "ENT-26..28: retire definitions and revoke grants without expanding stale tokens",
+                    self.retirement,
+                )
+                self.step(
+                    "ENT-29: reject disabled users and retain audit history",
+                    self.disabled,
+                )
+        finally:
+            self.cleanup_policy_fixtures()
+
+    @staticmethod
+    def job_tables():
+        return [
+            f"e2e_authguard_customer_growth_{stack}.e2e_authguard_customer_growth_jobs"
+            for stack in ("go_sqlx", "rust_sqlx", "python_sqlalchemy", "spring_jdbc", "spring_jpa")
+        ]
+
+    def seed_policy_rows(self):
+        statements = [
+            f"INSERT INTO {table} "
+            "(id, region, tenant_id, workspace_id, project_id, job_id, display_name, status, owner_user_id) "
+            f"VALUES ({self.JOB_ID}, 'global', 'example-corp', 'policy-verifier', "
+            f"'approval-fixture', '{self.JOB_ID}', 'Policy approval example', 'READY', 'growth-analyst');"
+            for table in self.job_tables()
+        ]
+        self.postgresql_query("BEGIN; " + " ".join(statements) + " COMMIT;")
+        self.created_rows = True
+
+    def cleanup_policy_fixtures(self):
+        project = "(SELECT id FROM iam_project WHERE name = 'example-corp')"
+        selectors = (
+            "(SELECT id FROM iam_authz_policy "
+            f"WHERE project_id = {project} "
+            f"AND (urn = '{self.LEAF}' OR urn = '{self.LEAF.rsplit('/', 1)[0]}/*') "
+            "AND service = 'customer-growth' AND scope IN ('customer-growth.job.read', 'customer-growth.job.item'))"
+        )
+        statements = [
+            f"DELETE FROM iam_authz_binding WHERE policy_id IN {selectors};",
+            f"DELETE FROM iam_authz_binding_request WHERE policy_id IN {selectors};",
+            f"DELETE FROM iam_authz_policy WHERE id IN {selectors};",
+        ]
+        if self.created_delegations:
+            ids = ", ".join(f"'{id}'" for id in self.created_delegations)
+            statements.insert(2, f"DELETE FROM iam_authz_approver WHERE id IN ({ids});")
+        if self.created_group:
+            statements.extend((
+                "DELETE FROM iam_authn_principal_link "
+                f"WHERE principal_id = '{self.group_id}' AND provider = 'ldap';",
+                f"DELETE FROM iam_principal WHERE id = '{self.group_id}' AND kind = 'GROUP';",
+            ))
+        if self.created_rows:
+            statements.extend(
+                f"DELETE FROM {table} WHERE id = {self.JOB_ID} AND workspace_id = 'policy-verifier';"
+                for table in self.job_tables()
+            )
+        self.postgresql_query("BEGIN; " + " ".join(statements) + " COMMIT;")
+
+    def publish(self, policies):
+        status, response = self.admin("/api/v1/policy", "PUT", {"policies": policies})
+        assert status == 200, (status, response)
 
     def group(self):
         status, page = self.admin(
@@ -329,6 +388,9 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         )
         assert status == 200 and len(page["principals"]) == 1, (status, page)
         candidate = page["principals"][0]["reference"]
+        status, principals = self.admin("/api/v1/principals?limit=1000")
+        assert status == 200, (status, principals)
+        existing = {principal["id"] for principal in principals["items"]}
         status, group = self.admin(
             "/api/v1/principal-discovery/materialize",
             "POST",
@@ -336,51 +398,9 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         )
         assert status == 201 and group["kind"] == "GROUP", (status, group)
         self.group_id = group["id"]
-        self.created_group = not any(
-            binding["principal_id"] == self.group_id
-            for binding in self.original_policy["role_bindings"]
-        )
+        self.created_group = self.group_id not in existing
         self.employee = self.login_ldap()
         assert self.group_id in self.employee.claims["authguard_group_ids"]
-        policy = copy.deepcopy(self.original_policy)
-        self.role_id = "01a23497-772c-7d61-8df4-1e52bc0b22e0"
-        self.binding_id = "01a23497-772c-7d61-8df4-1e52bc0b22e1"
-        policy["roles"].append(
-            {
-                "id": self.role_id,
-                "name": "Enterprise LDAP job readers",
-                "description": "Coarse group membership, never a data approval",
-                "action_ids": ["customer-growth.job.read"],
-            }
-        )
-        policy["role_bindings"] = [
-            binding
-            for binding in policy["role_bindings"]
-            if binding["principal_id"] != self.employee.principal_id
-        ]
-        policy["role_bindings"].append(
-            {
-                "id": self.binding_id,
-                "principal_id": self.group_id,
-                "role_id": self.role_id,
-                "effect": "ALLOW",
-                "resource_urn": self.ROOT,
-                "conditions": {},
-            }
-        )
-        workload = next(iter(self.workload_credentials().values()))
-        policy["role_bindings"].append(
-            {
-                "id": "01a23497-772c-7d61-8df4-1e52bc0b22e3",
-                "principal_id": workload["principalId"],
-                "role_id": self.role_id,
-                "effect": "ALLOW",
-                "resource_urn": self.PROJECT,
-                "conditions": {},
-            }
-        )
-        self.coarse_policy = policy
-        self.policy(policy)
         self.details.append(
             "Real LDAPS user bind reads member DNs and immutable group entryUUIDs; only pre-materialized active GROUP Principals become canonical group IDs."
         )
@@ -388,42 +408,37 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
     def security(self):
         for credential in (None, "tampered", E2EOtherDefinitions.AUTHGUARD_API_TOKEN):
             assert self.request("/me", credential)[0] == 401
-        identity = next(iter(self.workload_credentials().values()))
+        # Use the workload pre-authorized by scenario 30.
         key = serialization.load_pem_private_key(
-            identity["keyFile"].read_bytes(), password=None
+            (E2EOtherDefinitions.PROJECT_ROOT / "src/sdk/testdata/workload-key.pem").read_bytes(),
+            password=None,
         )
         assertion = WorkloadIdentityProof.assertion(
-            key,
-            identity["clientId"],
-            identity["keyId"],
-            self.authn_issuer + "/auth/oidc/token",
+            key, "browser", "primary", self.authn_issuer + "/auth/oidc/token",
         )
-        status, body, _ = self._http_response(
-            self.port,
+        status, body, _ = self.gateway_response(
             E2EOtherDefinitions.AUTHN_HOST,
             "/auth/oidc/token",
             method="POST",
             form_body={
                 "grant_type": "client_credentials",
-                "client_id": identity["clientId"],
+                "client_id": "browser",
                 "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
                 "client_assertion": assertion,
-                "scope": "api",
             },
         )
         assert status == 200, (status, body)
         assert self.request("/me", json.loads(body)["access_token"])[0] == 401
         workload_token = json.loads(body)["access_token"]
         for host in E2EOtherDefinitions.WORKLOAD_HOSTS.values():
-            status, rows = self._http(
-                self.port,
+            status, rows, _ = self.gateway_response(
                 host,
-                "/customer-growth/jobs",
+                E2EOtherDefinitions.RETENTION_JOBS,
                 headers={"Authorization": "Bearer " + workload_token},
             )
             assert status == 200, (host, status, rows)
             self._expect_job_ids("Workload grants remain independent", rows, [1, 2, 6])
-        for principal_id in (identity["principalId"], self.group_id):
+        for principal_id in (self._jwt_claims(workload_token)["principal_id"], self.group_id):
             assert (
                 self.request(
                     "/grants",
@@ -431,14 +446,14 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                     "POST",
                     {"principal_id": principal_id, "scope": self.SCOPE},
                 )[0]
-                == 403
+                == 401
             )
         assert (
             self.request("/requests/not-a-uuid", self.employee.access_token)[0] == 400
         )
 
         assert self.request("/approvals", self.employee.access_token)[0] == 403
-        assert self.request("/managed-grants", self.employee.access_token)[0] == 403
+        assert self.request("/managed-grants", self.employee.access_token)[0] == 401
         assert (
             self.request(
                 "/grants",
@@ -446,7 +461,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                 "POST",
                 {"principal_id": self.employee.principal_id, "scope": self.SCOPE},
             )[0]
-            == 403
+            == 401
         )
         assert (
             self.request(
@@ -455,7 +470,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                 "POST",
                 {"principal_id": self.approver_id.upper(), "scope": self.SCOPE},
             )[0]
-            == 403
+            == 401
         )
         for urn, reason in (
             (self.ROOT, "root"),
@@ -586,77 +601,27 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         )
 
     def manage_approvers(self):
-        assert self.request("/approvers", self.employee.access_token)[0] == 403
-        assert (
-            self.request(
-                "/approvers",
-                self.employee.access_token,
-                "POST",
-                {"principal_id": self.other.principal_id},
-            )[0]
-            == 403
-        )
-        status, listed, _ = self.request("/approvers", self.approver.access_token)
+        path = "/api/v1/entitlement/approvers"
+        body = {"principal_id": self.other.principal_id, "project": self.PROJECT_KEY}
+        assert self.request("/approvers", self.employee.access_token)[0] == 401
+        assert self.request("/approvers", self.approver.access_token, "POST", body)[0] == 401
+        status, listed = self.admin(path)
         assert status == 200
         assert any(
-            approver["principal_id"] == self.approver_id and approver["bootstrap"]
+            approver["principal_id"] == self.approver_id and approver["project"] == self.PROJECT_KEY
             for approver in listed
         )
-        status, added, _ = self.request(
-            "/approvers",
-            self.approver.access_token,
-            "POST",
-            {"principal_id": self.other.principal_id},
-        )
+        status, added = self.admin(path, "POST", body)
         assert status == 201 and added["principal_id"] == self.other.principal_id, (status, added)
-        assert (
-            self.request(
-                "/approvers",
-                self.approver.access_token,
-                "POST",
-                {"principal_id": self.other.principal_id},
-            )[0]
-            == 409
-        )
+        self.created_delegations.append(added["id"])
+        assert self.admin(path, "POST", body)[0] == 409
         assert self.request("/approvals", self.other.access_token)[0] == 200
-        assert (
-            self.request(
-                "/approvers/" + self.approver_id,
-                self.approver.access_token,
-                "DELETE",
-            )[0]
-            == 400
-        )
-        assert (
-            self.request(
-                "/approvers/" + "019c3a51-0000-7000-8000-0000000000ff",
-                self.approver.access_token,
-                "DELETE",
-            )[0]
-            == 404
-        )
-        assert (
-            self.request(
-                "/approvers/" + self.other.principal_id,
-                self.approver.access_token,
-                "DELETE",
-            )[0]
-            == 204
-        )
+        revoke = path + "/" + self.other.principal_id + "?project=" + self.PROJECT_KEY
+        assert self.admin(revoke, "DELETE")[0] == 204
         assert self.request("/approvals", self.other.access_token)[0] == 403
-        assert (
-            self.request(
-                "/approvers/" + self.other.principal_id,
-                self.approver.access_token,
-                "DELETE",
-            )[0]
-            == 404
-        )
-        listed = self.request("/approvers", self.approver.access_token)[1]
+        assert self.admin(revoke, "DELETE")[0] == 404
+        listed = self.admin(path)[1]
         assert all(approver["principal_id"] != self.other.principal_id for approver in listed)
-        self.details.append(
-            "Deployment-level bootstrap_approvers seed the system authority; runtime approver add/remove APIs require an existing approver, persist beyond restarts, and cannot remove bootstrap entries."
-        )
 
     def screenshot(self, page, title):
         path = self.evidence_path(self._active_case_id, title, "png")
@@ -664,6 +629,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         self.record_evidence(self._active_case_id, title, "image/png", path)
 
     def browser(self):
+        self.await_api()
         with (
             self._forward_service(self._envoy_proxy_service(), 8082) as browser_port,
             sync_playwright() as playwright,
@@ -723,6 +689,8 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                     has_text="Quarterly retention analysis"
                 )
                 expect(card).to_be_visible()
+                expect(card.get_by_text(f"{self.SCOPE} · GET · {self.LEAF}", exact=True)).to_be_visible()
+                self.screenshot(approver, "enterprise-approvals-pending-1440-light")
                 card.get_by_test_id("entitlement-review-note").fill(
                     "Approved for the daily churn project"
                 )
@@ -733,7 +701,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                 self.employee = self.login_ldap()
                 assert self.employee.claims.get("partition") == "global"
                 assert self.SCOPE in self.employee.claims.get("authguard_scope", [])
-                self.rows([1])
+                self.rows([self.JOB_ID])
                 employee.get_by_role("button", name="Refresh", exact=True).click()
                 expect(
                     employee.get_by_test_id("entitlement-history").filter(
@@ -759,172 +727,75 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
 
     def rows(self, expected, status=200):
         for host in E2EOtherDefinitions.WORKLOAD_HOSTS.values():
-            actual, body = self._http(
-                self.port,
+            actual, body, _ = self.gateway_response(
                 host,
-                "/customer-growth/jobs",
+                self.ITEM,
                 headers={"Authorization": "Bearer " + self.employee.access_token},
             )
             assert actual == status, (host, actual, body)
             if status == 200:
-                self._expect_job_ids(host, body, expected)
+                assert [int(json.loads(body)["id"])] == expected, (host, body)
 
     def bounds(self):
         for host in E2EOtherDefinitions.WORKLOAD_HOSTS.values():
-            status, _ = self._http(
-                self.port,
-                host,
-                "/customer-growth/jobs",
-                method="POST",
-                headers={"Authorization": "Bearer " + self.employee.access_token},
-                json_body={},
-            )
-            assert status == 403
-        policy = copy.deepcopy(self.coarse_policy)
-        policy["role_bindings"].append(
-            {
-                "id": "01a23497-772c-7d61-8df4-1e52bc0b22e2",
-                "principal_id": self.group_id,
-                "role_id": self.role_id,
-                "effect": "DENY",
-                "resource_urn": self.LEAF,
-                "conditions": {},
-            }
-        )
-        self.policy(policy)
+            for method, path in (
+                ("POST", self.ITEM),
+                ("GET", self.ITEM.rsplit("/", 1)[0] + "/2"),
+            ):
+                status, _, _ = self.gateway_response(
+                    host,
+                    path,
+                    method=method,
+                    headers={"Authorization": "Bearer " + self.employee.access_token},
+                )
+                assert status == 403, (host, method, path, status)
+        group_path = "/api/v1/principals/" + self.group_id
+        assert self.admin(group_path, "PATCH", {"status": "DISABLED"})[0] == 200
         try:
-            self.rows([])
+            self.rows([self.JOB_ID])
         finally:
-            self.policy(self.coarse_policy)
-        self.rows([1])
-        group_dn = (
-            "CN=CustomerGrowthAnalysts,OU=Groups,"
-            + E2EOtherDefinitions.values(self.infrastructure.environment)["ldap"][
-                "baseDn"
-            ]
-        )
-        employee_dn = (
-            "CN=LdapRetentionAnalyst,OU=People,"
-            + E2EOtherDefinitions.values(self.infrastructure.environment)["ldap"][
-                "baseDn"
-            ]
-        )
-        service_dn = E2EOtherDefinitions.values(self.infrastructure.environment)[
-            "ldap"
-        ]["bindDn"]
-        E2ELdap.modify(
-            self.infrastructure,
-            f"dn: {group_dn}\nchangetype: modify\nreplace: member\nmember: {service_dn}\n",
-        )
-        try:
-            removed = self.login_ldap()
-            assert self.group_id not in removed.claims.get("authguard_group_ids", [])
-            status, _ = self._http(
-                self.port,
-                next(iter(E2EOtherDefinitions.WORKLOAD_HOSTS.values())),
-                "/customer-growth/jobs",
-                headers={"Authorization": "Bearer " + removed.access_token},
-            )
-            assert status == 403
-        finally:
-            E2ELdap.modify(
-                self.infrastructure,
-                f"dn: {group_dn}\nchangetype: modify\nreplace: member\nmember: {employee_dn}\n",
-            )
-        self.details.append(
-            "Data approval adds no IAM role/action. LDAP group removal takes effect on re-login; retained canonical tokens remain bounded by their existing lifetime."
-        )
+            assert self.admin(group_path, "PATCH", {"status": "ACTIVE"})[0] == 200
 
-    def persistence(self, config, definitions):
-        before = self.request("/grants", self.employee.access_token)[1]
-        assert len(before) == 1
-        with E2EAuthguardConfig.temporary(
-            self,
-            config,
-            entitlement=yaml.safe_dump(definitions, sort_keys=False),
-        ):
+    def persistence(self, config):
+        status, before, _ = self.request("/grants", self.employee.access_token)
+        assert status == 200
+        assert len([grant for grant in before if grant["scope"] == self.SCOPE]) == 1
+        assert any(grant["scope"] == E2EOtherDefinitions.JOB_LIST_ROLE for grant in before)
+        with E2EAuthguardConfig.temporary(self, config):
             self.await_api()
             assert self.request("/grants", self.employee.access_token)[1] == before
-            assert len(
-                self.request("/catalog", self.employee.access_token)[1]["entitlement"]
-            ) == len(definitions["entitlement"])
-            self.rows([1])
+            self.rows([self.JOB_ID])
         self.await_api()
 
-    def retirement(self, config, definitions):
-        changed = copy.deepcopy(definitions)
-        changed["entitlement"] = [
-            definition
-            for definition in changed["entitlement"]
-            if definition.get("scope") != self.SCOPE
-        ]
-        with E2EAuthguardConfig.temporary(
-            self,
-            config,
-            entitlement=yaml.safe_dump(changed, sort_keys=False),
-        ):
-            self.await_api()
-            assert self.request("/grants", self.employee.access_token)[1] == []
-            assert (
-                self.request(
-                    "/requests",
-                    self.employee.access_token,
-                    "POST",
-                    {"scope": self.SCOPE, "reason": "disabled"},
-                )[0]
-                == 400
-            )
-            self.rows([], status=403)
-            # Disabled grants stay visible to administrators for explicit revocation.
-            grant = next(
-                grant
-                for grant in self.request(
-                    "/managed-grants", self.approver.access_token
-                )[1]
-                if grant["principal_id"] == self.employee.principal_id
-            )
-            assert (
-                self.request(
-                    "/grants/" + grant["id"], self.employee.access_token, "DELETE"
-                )[0]
-                == 403
-            )
-            assert (
-                self.request(
-                    "/grants/" + grant["id"], self.approver.access_token, "DELETE"
-                )[0]
-                == 204
-            )
-        self.await_api()
-        self.employee = self.login_ldap()
+    def retirement(self):
+        status, active, _ = self.request("/grants", self.employee.access_token)
+        assert status == 200
+        own = [grant for grant in active if grant["scope"] == self.SCOPE]
+        assert len(own) == 1
+        original_id = own[0]["id"]
+        unrelated_ids = {grant["id"] for grant in active} - {original_id}
+        self.publish([self.definition | {"version": 2}])
+        self.rows([self.JOB_ID])
+        self.publish([self.definition | {"active": False}])
         self.rows([], status=403)
-        grant = self.request(
-            "/grants",
-            self.approver.access_token,
-            "POST",
-            {"principal_id": self.employee.principal_id, "scope": self.SCOPE},
-        )
-        assert grant[0] == 201, grant
-        assert (
-            self.request(
-                "/grants",
-                self.approver.access_token,
-                "POST",
-                {"principal_id": self.employee.principal_id, "scope": self.SCOPE},
-            )[0]
-            == 409
-        )
-        self.employee = self.login_ldap()
-        assert self.employee.claims.get("partition") == "global"
-        assert self.SCOPE in self.employee.claims.get("authguard_scope", [])
-        self.rows([1])
-        assert (
-            self.request(
-                "/grants/" + grant[1]["id"], self.approver.access_token, "DELETE"
-            )[0]
-            == 204
-        )
-        self.employee = self.login_ldap()
+        status, retained, _ = self.request("/grants", self.employee.access_token)
+        assert status == 200
+        assert {grant["id"] for grant in retained} == unrelated_ids
+        base = "/api/v1/entitlement"
+        assert any(grant["id"] == original_id for grant in self.admin(base + "/managed-grants")[1])
+        assert self.request("/grants/" + original_id, self.approver.access_token, "DELETE")[0] == 401
+        assert self.admin(base + "/grants/" + original_id, "DELETE")[0] == 204
+        body = {
+            "principal_id": self.employee.principal_id,
+            "project": self.PROJECT_KEY,
+            "service": self.SERVICE,
+            "scope": self.SCOPE,
+        }
+        status, granted = self.admin(base + "/grants", "POST", body)
+        assert status == 201, (status, granted)
+        assert self.admin(base + "/grants", "POST", body)[0] == 409
+        self.rows([self.JOB_ID])
+        assert self.admin(base + "/grants/" + granted["id"], "DELETE")[0] == 204
         self.rows([], status=403)
 
     def disabled(self):

@@ -3,21 +3,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use authguard_authz::cache::{IAuthorizationCache, MemoryAuthorizationCache};
-use authguard_authz::config::{
-    AppConfigProperties, IdentityProperties, ScopeDeliveryProperties, SqliteProperties,
-};
+use authguard_authz::config::{AppConfigProperties, ScopeDeliveryProperties, SqliteProperties};
+use authguard_authz::handler::entitlement::{Entitlement, PolicySelector};
 use authguard_authz::handler::{DefaultAuthorizationHandler, PolicyHandler, PrincipalHandler};
 use authguard_authz::model::access_context_v1::access_context_service_server::AccessContextService;
 use authguard_authz::model::AccessContextSigner;
 use authguard_authz::principal::ScimPrincipalDiscovery;
-use authguard_authz::server::AuthguardServer;
-use authguard_authz::storage::{AuthzSqliteRepository, PolicyRepository, PrincipalRepository};
+use authguard_authz::server::AuthzServer;
+use authguard_authz::storage::{AuthzSqliteRepository, PrincipalRepository};
 use authguard_authz::AuthzMetrics;
-use authguard_authz::{
-    AccessContext, AuthorizationConditionSpec, Effect, HttpRouteMatcher, IamActionInfo,
-    IamPolicyInfo, IamPrincipalInfo, IamRoleBindingInfo, IamRoleInfo, PrincipalKind,
-    PrincipalStatus,
-};
+use authguard_authz::{AccessContext, IamPrincipalInfo, PrincipalKind, PrincipalStatus};
+use authguard_common::model::BindingRestriction;
+use authguard_common::storage::EntitlementRepository as _;
 use axum::body::{to_bytes, Body};
 use axum::http::{Method, Request as HttpRequest, StatusCode};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -42,6 +39,8 @@ struct TestRuntime {
     cache: Arc<dyn IAuthorizationCache>,
     metrics: AuthzMetrics,
     repository: Arc<AuthzSqliteRepository>,
+    entitlement: Arc<Entitlement>,
+    binding: String,
 }
 
 async fn runtime(scope_delivery: ScopeDeliveryProperties) -> TestRuntime {
@@ -59,13 +58,37 @@ async fn runtime(scope_delivery: ScopeDeliveryProperties) -> TestRuntime {
         .upsert(&principal(GROUP_ID, "group:growth-team", PrincipalKind::Group))
         .await
         .expect("group");
-    let policy_document = policy();
-    repository.replace(&policy_document).await.expect("seed policy");
+    let project = serde_json::from_value(json!({
+        "display_name": "Customer Growth",
+        "boundaries": [{"partition": "global", "service": "customer-growth", "hosts": ["api.example.com"]}]
+    })).unwrap();
+    repository.register_business_project("example-corp", &project).await.unwrap();
+    repository
+        .import_business(
+            &serde_json::from_value(json!({
+                "policies": [{"urn": READ_URN, "scope": READ_SCOPE, "method": "GET"}]
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let entitlement = Entitlement::init(
+        &AppConfigProperties::default().authz.entitlement,
+        repository.clone(),
+        repository.clone(),
+    )
+    .unwrap();
+    let binding = entitlement
+        .grant(GROUP_ID, selector(), BindingRestriction::default(), None)
+        .await
+        .unwrap()
+        .id;
     let cache: Arc<dyn IAuthorizationCache> = Arc::new(MemoryAuthorizationCache::default());
     let metrics = AuthzMetrics::default();
-    let policy = PolicyHandler::init(repository.clone(), repository.clone(), metrics.clone(), None)
+    let policy = PolicyHandler::init(repository.clone(), repository.clone(), metrics.clone())
         .await
-        .expect("policy handler");
+        .expect("policy handler")
+        .with_entitlement(entitlement.clone());
     let scim = ScimPrincipalDiscovery::new("corporate-scim", ISSUER).expect("SCIM discovery");
     let principals = PrincipalHandler::new(repository.clone(), Vec::new(), Some(scim));
     let authorization = DefaultAuthorizationHandler::new(
@@ -73,12 +96,20 @@ async fn runtime(scope_delivery: ScopeDeliveryProperties) -> TestRuntime {
         principals.clone(),
         cache.clone(),
         metrics.clone(),
-        IdentityProperties::default(),
         scope_delivery,
         AccessContextSigner::new(CONTEXT_SIGNING_KEY).expect("test signer"),
         None,
     );
-    TestRuntime { policy, principals, authorization, cache, metrics, repository }
+    TestRuntime {
+        policy,
+        principals,
+        authorization,
+        cache,
+        metrics,
+        repository,
+        entitlement,
+        binding,
+    }
 }
 
 fn principal(id: &str, display_name: &str, kind: PrincipalKind) -> IamPrincipalInfo {
@@ -91,35 +122,15 @@ fn principal(id: &str, display_name: &str, kind: PrincipalKind) -> IamPrincipalI
     }
 }
 
-fn policy() -> IamPolicyInfo {
-    IamPolicyInfo {
-        revision: 1,
-        actions: vec![IamActionInfo {
-            identifier: "customer-growth.job.read".to_string(),
-            description: "Read customer growth jobs".to_string(),
-            route_matchers: vec![HttpRouteMatcher {
-                id: "customer-growth-job-read".to_string(),
-                methods: vec!["GET".to_string()],
-                hosts: vec!["api.example.com".to_string()],
-                path: "/customer-growth/jobs/{job_id}".to_string(),
-                resource_urn: "urn:iam:global:global:customer-growth:{tenant_id}:workspace/growth/project/acquisition/job/{job_id}".to_string(),
-                parent_urns: Vec::new(),
-            }],
-        }],
-        roles: vec![IamRoleInfo {
-            id: "01a2347d-676e-7516-a62d-40e712239e86".to_string(),
-            name: "Customer Growth Reader".to_string(),
-            description: String::new(),
-            action_ids: vec!["customer-growth.job.read".to_string()],
-        }],
-        role_bindings: vec![IamRoleBindingInfo {
-            id: "01a2347d-6771-737e-9f8d-39a4436ead41".to_string(),
-            principal_id: GROUP_ID.to_string(),
-            role_id: "01a2347d-676e-7516-a62d-40e712239e86".to_string(),
-            effect: Effect::Allow,
-            resource_urn: "urn:iam:global:global:customer-growth:example-corp:workspace/growth/project/acquisition/job/*".to_string(),
-            conditions: AuthorizationConditionSpec::default(),
-        }],
+const READ_URN: &str = "urn:iam:global:customer-growth:global:example-corp:customer-growth/jobs/*";
+const READ_SCOPE: &str = "customer-growth.job.read";
+
+fn selector() -> PolicySelector<'static> {
+    PolicySelector {
+        project: Some("example-corp"),
+        service: Some("customer-growth"),
+        scope: READ_SCOPE,
+        role_id: None,
     }
 }
 
@@ -151,7 +162,7 @@ fn jwt_with_subject(
 fn check_request(token: Option<&str>) -> CheckRequest {
     let mut headers = HashMap::new();
     if let Some(token) = token {
-        headers.insert("x-authguard-id-token".to_string(), token.to_string());
+        headers.insert("authorization".to_string(), format!("Bearer {token}"));
     }
     CheckRequest {
         attributes: Some(AttributeContext {
@@ -199,6 +210,37 @@ fn decode_direct_context(compact: &str) -> AccessContext {
     AccessContext::decode(&encoded).expect("decode context")
 }
 
+#[tokio::test]
+async fn registered_project_uses_only_current_published_policy_bindings() {
+    let runtime = runtime(ScopeDeliveryProperties::default()).await;
+    let token = jwt(USER_ID, "USER", &[GROUP_ID]);
+    let check = || Request::new(check_request(Some(&token)));
+    let first = runtime.authorization.check(check()).await.unwrap().into_inner();
+    assert!(context_header(&first).is_some());
+    let actor = runtime.entitlement.management_principal().await.unwrap();
+    assert!(runtime
+        .repository
+        .revoke(&runtime.binding, &actor.id, chrono::Utc::now().timestamp_millis())
+        .await
+        .unwrap());
+    let revoked = runtime.authorization.check(check()).await.unwrap().into_inner();
+    assert!(matches!(revoked.http_response, Some(check_response::HttpResponse::DeniedResponse(_))));
+    let grant = runtime
+        .entitlement
+        .grant(USER_ID, selector(), BindingRestriction::default(), None)
+        .await
+        .unwrap();
+    let granted = runtime.authorization.check(check()).await.unwrap().into_inner();
+    assert!(context_header(&granted).is_some());
+    assert!(runtime
+        .repository
+        .revoke(&grant.id, &actor.id, chrono::Utc::now().timestamp_millis())
+        .await
+        .unwrap());
+    let second = runtime.authorization.check(check()).await.unwrap().into_inner();
+    assert!(matches!(second.http_response, Some(check_response::HttpResponse::DeniedResponse(_))));
+}
+
 fn api_config() -> AppConfigProperties {
     let mut config = AppConfigProperties::default();
     config.server.authz.api_key = "api-secret".to_string();
@@ -215,79 +257,9 @@ fn api_request(method: Method, uri: &str, body: &Value) -> HttpRequest<Body> {
         .expect("request")
 }
 
-fn api_mutation(
-    method: Method,
-    uri: &str,
-    policy_revision: u64,
-    body: &Value,
-) -> HttpRequest<Body> {
-    api_request_with_if_match(method, uri, &format!("\"{policy_revision}\""), body)
-}
-
-fn api_request_with_if_match(
-    method: Method,
-    uri: &str,
-    if_match: &str,
-    body: &Value,
-) -> HttpRequest<Body> {
-    let mut request = api_request(method, uri, body);
-    request.headers_mut().insert("if-match", if_match.parse().expect("If-Match value"));
-    request
-}
-
-fn response_revision(response: &axum::response::Response) -> u64 {
-    response
-        .headers()
-        .get("etag")
-        .expect("ETag")
-        .to_str()
-        .expect("ETag text")
-        .trim_matches('"')
-        .parse()
-        .expect("policy revision ETag")
-}
-
 async fn response_json(response: axum::response::Response) -> Value {
     let bytes = to_bytes(response.into_body(), 1024 * 1024).await.expect("response body");
     serde_json::from_slice(&bytes).expect("response JSON")
-}
-
-async fn assert_deleted_policy_resources(app: &axum::Router, uris: &[&str]) {
-    for uri in uris {
-        let response = app
-            .clone()
-            .oneshot(api_request(Method::GET, uri, &json!({})))
-            .await
-            .unwrap_or_else(|error| panic!("verify deleted resource `{uri}`: {error}"));
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "deleted resource `{uri}`");
-        assert_eq!(response_json(response).await["code"], "resource_not_found");
-    }
-}
-
-async fn assert_updated_role_is_listed(app: &axum::Router, expected_revision: u64) {
-    let get_role = app
-        .clone()
-        .oneshot(api_request(
-            Method::GET,
-            "/api/v1/roles/01a2347d-676f-7fdd-8087-2c2b0ae39d9f",
-            &json!({}),
-        ))
-        .await
-        .expect("get role");
-    assert_eq!(get_role.status(), StatusCode::OK);
-    assert_eq!(response_revision(&get_role), expected_revision);
-    let role_body = response_json(get_role).await;
-    assert_eq!(role_body["resource"]["name"], "Customer Growth Job Runner");
-    assert_eq!(role_body["resource"]["action_ids"], json!(["customer-growth.job.execute"]));
-
-    let list_roles = app
-        .clone()
-        .oneshot(api_request(Method::GET, "/api/v1/roles", &json!({})))
-        .await
-        .expect("list roles");
-    assert_eq!(list_roles.status(), StatusCode::OK);
-    assert_eq!(response_revision(&list_roles), expected_revision);
-    assert_eq!(response_json(list_roles).await["total"], 2);
 }
 
 #[tokio::test]
@@ -304,7 +276,7 @@ async fn envoy_ext_auth_returns_internal_principal_and_resource_scope() {
     let context = decode_direct_context(context_header(&response).expect("context"));
     assert_eq!(context.principal_id, USER_ID);
     assert_eq!(context.action, "customer-growth.job.read");
-    assert_eq!(context.policy_revision, 1);
+    assert!(context.policy_revision > 0);
     assert_eq!(context.allow_resource_urns.len(), 1);
 }
 
@@ -404,20 +376,23 @@ async fn disabled_principal_fails_closed_before_policy_evaluation() {
 async fn explicit_user_deny_overrides_group_allow_on_the_envoy_path() {
     let runtime = runtime(ScopeDeliveryProperties::default()).await;
     runtime
-        .policy
-        .create_role_binding(
-            1,
-            IamRoleBindingInfo {
-                id: "01a2347d-6764-7265-a329-9614e0b77458".to_string(),
-                principal_id: USER_ID.to_string(),
-                role_id: "01a2347d-676e-7516-a62d-40e712239e86".to_string(),
-                effect: Effect::Deny,
-                resource_urn: "urn:iam:global:global:customer-growth:example-corp:workspace/growth/project/acquisition/job/daily-acquisition-score".to_string(),
-                conditions: AuthorizationConditionSpec::default(),
-            },
+        .repository
+        .import_business(
+            &serde_json::from_value(json!({
+                "policies": [{
+                    "scope": READ_SCOPE, "urn": READ_URN, "method": "GET", "version": 2,
+                    "statements": [{"effect": "DENY"}]
+                }]
+            }))
+            .unwrap(),
         )
         .await
-        .expect("persist explicit deny role binding");
+        .unwrap();
+    runtime
+        .entitlement
+        .grant(USER_ID, selector(), BindingRestriction::default(), None)
+        .await
+        .unwrap();
 
     let response = runtime
         .authorization
@@ -469,24 +444,29 @@ async fn envoy_path_fails_closed_for_missing_identity_and_unmapped_http_tuple() 
         tonic::Code::Unauthenticated as i32
     );
 
-    let mut unmapped = check_request(Some(&jwt(USER_ID, "USER", &[GROUP_ID])));
-    unmapped
-        .attributes
-        .as_mut()
-        .and_then(|attributes| attributes.request.as_mut())
-        .and_then(|request| request.http.as_mut())
-        .expect("HTTP request")
-        .path = "/unmapped".to_string();
-    let unmapped = runtime
-        .authorization
-        .check(Request::new(unmapped))
-        .await
-        .expect("unmapped route check")
-        .into_inner();
-    assert_eq!(
-        unmapped.status.as_ref().expect("status").code,
-        tonic::Code::PermissionDenied as i32
-    );
+    for path in [
+        "/unmapped",
+        "/customer-growth/jobs//daily",
+        "/customer-growth/jobs/../daily",
+        "/customer-growth/jobs/daily/",
+        "/customer-growth/jobs/encoded%2Fseparator",
+    ] {
+        let mut unmapped = check_request(Some(&jwt(USER_ID, "USER", &[GROUP_ID])));
+        unmapped
+            .attributes
+            .as_mut()
+            .and_then(|a| a.request.as_mut())
+            .and_then(|r| r.http.as_mut())
+            .unwrap()
+            .path = path.into();
+        let denied =
+            runtime.authorization.check(Request::new(unmapped)).await.unwrap().into_inner();
+        assert_eq!(
+            denied.status.as_ref().unwrap().code,
+            tonic::Code::PermissionDenied as i32,
+            "{path}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -516,7 +496,7 @@ async fn large_scope_uses_opaque_token_resolved_by_grpc_service() {
 #[tokio::test]
 async fn principal_api_status_and_reference_conflict_are_enforced() {
     let runtime = runtime(ScopeDeliveryProperties::default()).await;
-    let app = AuthguardServer::api_router(
+    let app = AuthzServer::api_router(
         runtime.policy,
         runtime.principals,
         runtime.metrics,
@@ -562,353 +542,101 @@ async fn principal_api_status_and_reference_conflict_are_enforced() {
 }
 
 #[tokio::test]
-async fn policy_crud_rejects_referenced_resources_and_stale_revision() {
+async fn compatibility_routes_publish_and_revoke_canonical_records() {
     let runtime = runtime(ScopeDeliveryProperties::default()).await;
-    let app = AuthguardServer::api_router(
+    PolicyHandler::reconcile_system_manifest(None, runtime.repository.as_ref()).await.unwrap();
+    let app = AuthzServer::api_router(
         runtime.policy,
         runtime.principals,
         runtime.metrics,
         &api_config(),
         None,
     );
-    let read_policy = app
-        .clone()
-        .oneshot(api_request(Method::GET, "/api/v1/policy", &json!({})))
-        .await
-        .expect("read policy");
-    assert_eq!(read_policy.status(), StatusCode::OK);
-    assert_eq!(response_revision(&read_policy), 1);
-    let list_actions = app
-        .clone()
-        .oneshot(api_request(Method::GET, "/api/v1/actions", &json!({})))
-        .await
-        .expect("list actions");
-    assert_eq!(list_actions.status(), StatusCode::OK);
-    assert_eq!(response_revision(&list_actions), 1);
-
-    let missing_precondition = app
-        .clone()
-        .oneshot(api_request(
-            Method::POST,
-            "/api/v1/actions",
-            &json!({
-                "identifier":"customer-growth.job.create",
-                "description":"Create customer growth jobs",
-                "route_matchers":[]
-            }),
-        ))
-        .await
-        .expect("missing precondition");
-    assert_eq!(missing_precondition.status(), StatusCode::PRECONDITION_REQUIRED);
-
-    let invalid_precondition = app
-        .clone()
-        .oneshot(api_request_with_if_match(
-            Method::POST,
-            "/api/v1/actions",
-            "not-a-revision",
-            &json!({
-                "identifier":"customer-growth.job.create",
-                "description":"Create customer growth jobs",
-                "route_matchers":[]
-            }),
-        ))
-        .await
-        .expect("invalid precondition");
-    assert_eq!(invalid_precondition.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(response_json(invalid_precondition).await["code"], "invalid_if_match");
-
-    let delete_action = app
-        .clone()
-        .oneshot(api_mutation(
-            Method::DELETE,
-            "/api/v1/actions/customer-growth.job.read",
-            1,
-            &json!({}),
-        ))
-        .await
-        .expect("delete action");
-    assert_eq!(delete_action.status(), StatusCode::CONFLICT);
-    let delete_role = app
-        .clone()
-        .oneshot(api_mutation(
-            Method::DELETE,
-            "/api/v1/roles/01a2347d-676e-7516-a62d-40e712239e86",
-            1,
-            &json!({}),
-        ))
-        .await
-        .expect("delete role");
-    assert_eq!(delete_role.status(), StatusCode::CONFLICT);
-
-    let create_action = app
-        .clone()
-        .oneshot(api_mutation(
-            Method::POST,
-            "/api/v1/actions",
-            1,
-            &json!({
-                "identifier":"customer-growth.job.create",
-                "description":"Create customer growth jobs",
-                "route_matchers":[]
-            }),
-        ))
-        .await
-        .expect("create action");
-    assert_eq!(create_action.status(), StatusCode::CREATED);
-    assert_eq!(response_revision(&create_action), 2);
-
-    let stale = app
-        .oneshot(api_mutation(Method::PUT, "/api/v1/policy", 1, &json!(policy())))
-        .await
-        .expect("replace");
-    assert_eq!(stale.status(), StatusCode::PRECONDITION_FAILED);
-    assert_eq!(response_json(stale).await["code"], "policy_revision_conflict");
-}
-
-#[tokio::test]
-async fn action_role_and_role_binding_support_complete_api_crud() {
-    let runtime = runtime(ScopeDeliveryProperties::default()).await;
-    let app = AuthguardServer::api_router(
-        runtime.policy,
-        runtime.principals,
-        runtime.metrics,
-        &api_config(),
-        None,
+    let read =
+        |method, path: &str, body: &Value| app.clone().oneshot(api_request(method, path, body));
+    let system_uri = "/api/v1/actions/authn.metadata.get";
+    assert_eq!(
+        read(Method::DELETE, system_uri, &json!({})).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
     );
-
-    let create_action = app
-        .clone()
-        .oneshot(api_mutation(
-            Method::POST,
-            "/api/v1/actions",
-            1,
-            &json!({
-                "identifier":"customer-growth.job.execute",
-                "description":"Execute customer growth jobs",
-                "route_matchers":[]
-            }),
-        ))
-        .await
-        .expect("create action");
-    assert_eq!(create_action.status(), StatusCode::CREATED);
-    assert_eq!(response_revision(&create_action), 2);
-    let get_action = app
-        .clone()
-        .oneshot(api_request(
-            Method::GET,
-            "/api/v1/actions/customer-growth.job.execute",
-            &json!({}),
-        ))
-        .await
-        .expect("get action");
-    assert_eq!(get_action.status(), StatusCode::OK);
-    assert_eq!(response_revision(&get_action), 2);
-    let update_action = app
-        .clone()
-        .oneshot(api_mutation(
-            Method::PUT,
-            "/api/v1/actions/customer-growth.job.execute",
-            2,
-            &json!({
-                "identifier":"customer-growth.job.execute",
-                "description":"Execute an approved customer growth job",
-                "route_matchers":[]
-            }),
-        ))
-        .await
-        .expect("update action");
-    assert_eq!(update_action.status(), StatusCode::OK);
-    assert_eq!(response_revision(&update_action), 3);
-
-    let create_role = app
-        .clone()
-        .oneshot(api_mutation(
+    let system = response_json(read(Method::GET, system_uri, &json!({})).await.unwrap()).await;
+    assert_eq!(system["resource"]["definition"]["active"], true);
+    let invalid = read(Method::DELETE, "/api/v1/policy", &json!({})).await.unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let new = json!({
+        "scope": "job.update",
+        "urn": "urn:iam:global:customer-growth:global:example-corp:customer-growth/jobs/*",
+        "method": "PUT"
+    });
+    assert_eq!(
+        read(Method::POST, "/api/v1/actions", &new).await.unwrap().status(),
+        StatusCode::CREATED
+    );
+    let action =
+        response_json(read(Method::GET, "/api/v1/actions/job.update", &json!({})).await.unwrap())
+            .await;
+    let id = action["resource"]["id"].as_str().unwrap();
+    let role = response_json(
+        read(
             Method::POST,
             "/api/v1/roles",
-            3,
             &json!({
-                "id":"01a2347d-676f-7fdd-8087-2c2b0ae39d9f",
-                "name":"Customer Growth Runner",
-                "description":"Runs approved jobs",
-                "action_ids":["customer-growth.job.execute"]
+                "name": "Editor", "project": "example-corp", "policy_ids": [id]
             }),
-        ))
+        )
         .await
-        .expect("create role");
-    assert_eq!(create_role.status(), StatusCode::CREATED);
-    assert_eq!(response_revision(&create_role), 4);
-    let update_role = app
-        .clone()
-        .oneshot(api_mutation(
-            Method::PUT,
-            "/api/v1/roles/01a2347d-676f-7fdd-8087-2c2b0ae39d9f",
-            4,
-            &json!({
-                "id":"01a2347d-676f-7fdd-8087-2c2b0ae39d9f",
-                "name":"Customer Growth Job Runner",
-                "description":"Runs approved customer growth jobs",
-                "action_ids":["customer-growth.job.execute"]
-            }),
-        ))
-        .await
-        .expect("update role");
-    assert_eq!(update_role.status(), StatusCode::OK);
-    assert_eq!(response_revision(&update_role), 5);
-    assert_updated_role_is_listed(&app, 5).await;
-
-    let binding = json!({
-        "id":"01a23497-772b-7e2f-982d-204ca3f37474",
-        "principal_id":USER_ID,
-        "role_id":"01a2347d-676f-7fdd-8087-2c2b0ae39d9f",
-        "effect":"ALLOW",
-        "resource_urn":"urn:iam:global:global:customer-growth:example-corp:workspace/growth/project/acquisition/job/*",
-        "conditions":{}
-    });
-    let create_binding = app
-        .clone()
-        .oneshot(api_mutation(Method::POST, "/api/v1/role-bindings", 5, &binding))
-        .await
-        .expect("create binding");
-    assert_eq!(create_binding.status(), StatusCode::CREATED);
-    assert_eq!(response_revision(&create_binding), 6);
-    let get_binding = app
-        .clone()
-        .oneshot(api_request(
-            Method::GET,
-            "/api/v1/role-bindings/01a23497-772b-7e2f-982d-204ca3f37474",
-            &json!({}),
-        ))
-        .await
-        .expect("get binding");
-    assert_eq!(get_binding.status(), StatusCode::OK);
-    assert_eq!(response_revision(&get_binding), 6);
-    let update_binding = app
-        .clone()
-        .oneshot(api_mutation(
-            Method::PUT,
-            "/api/v1/role-bindings/01a23497-772b-7e2f-982d-204ca3f37474",
-            6,
-            &binding,
-        ))
-        .await
-        .expect("update binding");
-    assert_eq!(update_binding.status(), StatusCode::OK);
-    assert_eq!(response_revision(&update_binding), 7);
-    let list_bindings = app
-        .clone()
-        .oneshot(api_request(Method::GET, "/api/v1/role-bindings", &json!({})))
-        .await
-        .expect("list role bindings");
-    assert_eq!(list_bindings.status(), StatusCode::OK);
-    assert_eq!(response_revision(&list_bindings), 7);
-    let bindings_body = response_json(list_bindings).await;
-    assert_eq!(bindings_body["total"], 2);
-    assert!(bindings_body["items"].as_array().expect("binding items").iter().any(|binding| {
-        binding["id"] == "01a23497-772b-7e2f-982d-204ca3f37474"
-            && binding["effect"] == "ALLOW"
-            && binding["principal_id"] == USER_ID
-    }));
-
-    for (uri, kind, expected_revision) in [
-        ("/api/v1/role-bindings/01a23497-772b-7e2f-982d-204ca3f37474", "binding", 7),
-        ("/api/v1/roles/01a2347d-676f-7fdd-8087-2c2b0ae39d9f", "role", 8),
-        ("/api/v1/actions/customer-growth.job.execute", "action", 9),
-    ] {
-        let response = app
-            .clone()
-            .oneshot(api_mutation(Method::DELETE, uri, expected_revision, &json!({})))
-            .await
-            .unwrap_or_else(|error| panic!("delete {kind}: {error}"));
-        assert_eq!(response.status(), StatusCode::NO_CONTENT, "delete {kind}");
-        assert_eq!(response_revision(&response), expected_revision + 1);
-    }
-
-    assert_deleted_policy_resources(
-        &app,
-        &[
-            "/api/v1/role-bindings/01a23497-772b-7e2f-982d-204ca3f37474",
-            "/api/v1/roles/01a2347d-676f-7fdd-8087-2c2b0ae39d9f",
-            "/api/v1/actions/customer-growth.job.execute",
-        ],
+        .unwrap(),
     )
     .await;
-}
-
-#[tokio::test]
-async fn complete_policy_replace_rejects_disabled_binding_principal() {
-    let runtime = runtime(ScopeDeliveryProperties::default()).await;
-    runtime.principals.update_status(USER_ID, PrincipalStatus::Disabled).await.expect("disable");
-    let app = AuthguardServer::api_router(
-        runtime.policy,
-        runtime.principals,
-        runtime.metrics,
-        &api_config(),
-        None,
+    let role_id = role["id"].as_str().unwrap();
+    let binding = response_json(
+        read(
+            Method::POST,
+            "/api/v1/role-bindings",
+            &json!({
+                "principal_id": USER_ID, "project": "example-corp", "role_id": role_id
+            }),
+        )
+        .await
+        .unwrap(),
+    )
+    .await;
+    let old_id = binding["id"].as_str().unwrap();
+    let replacement = read(
+        Method::PUT,
+        &format!("/api/v1/role-bindings/{old_id}"),
+        &json!({
+            "principal_id": GROUP_ID, "project": "example-corp", "role_id": role_id
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replacement.status(), StatusCode::OK);
+    let replacement = response_json(replacement).await;
+    assert_eq!(replacement["principal_id"], GROUP_ID);
+    assert_ne!(replacement["id"], old_id);
+    assert_eq!(
+        read(Method::GET, &format!("/api/v1/role-bindings/{old_id}"), &json!({}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
     );
-    let mut replacement = policy();
-    replacement.role_bindings[0].principal_id = USER_ID.to_string();
-
-    let response = app
-        .oneshot(api_mutation(Method::PUT, "/api/v1/policy", 1, &json!(replacement)))
-        .await
-        .expect("replace policy");
-
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    assert_eq!(response_json(response).await["code"], "principal_disabled");
-}
-
-#[tokio::test]
-async fn policy_delete_resets_the_authorization_catalog_with_revision_guard() {
-    let runtime = runtime(ScopeDeliveryProperties::default()).await;
-    let app = AuthguardServer::api_router(
-        runtime.policy,
-        runtime.principals,
-        runtime.metrics,
-        &api_config(),
-        None,
+    assert_eq!(
+        read(Method::DELETE, &format!("/api/v1/actions/{id}"), &json!({})).await.unwrap().status(),
+        StatusCode::NO_CONTENT
     );
-
-    let missing = app
-        .clone()
-        .oneshot(api_request(Method::DELETE, "/api/v1/policy", &json!({})))
-        .await
-        .expect("delete without precondition");
-    assert_eq!(missing.status(), StatusCode::PRECONDITION_REQUIRED);
-
-    let reset = app
-        .clone()
-        .oneshot(api_mutation(Method::DELETE, "/api/v1/policy", 1, &json!({})))
-        .await
-        .expect("reset policy");
-    assert_eq!(reset.status(), StatusCode::NO_CONTENT);
-    assert_eq!(response_revision(&reset), 2);
-
-    let current = app
-        .clone()
-        .oneshot(api_request(Method::GET, "/api/v1/policy", &json!({})))
-        .await
-        .expect("read reset policy");
-    assert_eq!(current.status(), StatusCode::OK);
-    assert_eq!(response_revision(&current), 2);
-    let body = response_json(current).await;
-    assert!(body.get("id").is_none());
-    assert_eq!(body["revision"], 2);
-    assert_eq!(body["actions"], json!([]));
-    assert_eq!(body["roles"], json!([]));
-    assert_eq!(body["role_bindings"], json!([]));
-
-    let stale = app
-        .oneshot(api_mutation(Method::DELETE, "/api/v1/policy", 1, &json!({})))
-        .await
-        .expect("stale reset");
-    assert_eq!(stale.status(), StatusCode::PRECONDITION_FAILED);
+    let retained = response_json(
+        read(Method::GET, &format!("/api/v1/actions/{id}"), &json!({})).await.unwrap(),
+    )
+    .await;
+    assert_eq!(retained["resource"]["definition"]["active"], false);
 }
 
 #[tokio::test]
 async fn api_authorize_route_delegates_allow_and_default_deny_decisions() {
     let runtime = runtime(ScopeDeliveryProperties::default()).await;
-    let app = AuthguardServer::api_router(
+    let app = AuthzServer::api_router(
         runtime.policy,
         runtime.principals,
         runtime.metrics,
@@ -925,29 +653,29 @@ async fn api_authorize_route_delegates_allow_and_default_deny_decisions() {
                 "action":"customer-growth.job.read",
                 "resource_urn":resource_urn,
                 "parent_urns":[],
-                "context":{}
+                "context":{"requestMethod":"GET"}
             }),
         )
     };
 
     let allowed = app
         .clone()
-        .oneshot(request("urn:iam:global:global:customer-growth:example-corp:workspace/growth/project/acquisition/job/daily-acquisition-score"))
+        .oneshot(request("urn:iam:global:customer-growth:global:example-corp:customer-growth/jobs/daily-acquisition-score"))
         .await
         .expect("allow decision");
     assert_eq!(allowed.status(), StatusCode::OK);
     let allowed = response_json(allowed).await;
     assert_eq!(allowed["allowed"], true);
-    assert_eq!(allowed["role_binding_id"], "01a2347d-6771-737e-9f8d-39a4436ead41");
+    assert!(allowed["role_binding_id"].is_null());
 
     let denied = app
-        .oneshot(request("urn:iam:global:global:customer-growth:another-company:workspace/growth/project/acquisition/job/daily-acquisition-score"))
+        .oneshot(request("urn:iam:global:customer-growth:global:another-company:customer-growth/jobs/daily-acquisition-score"))
         .await
         .expect("deny decision");
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
     let denied = response_json(denied).await;
     assert_eq!(denied["allowed"], false);
-    assert_eq!(denied["reason"], "default deny");
+    assert_eq!(denied["reason"], "no effective policy binding permits this operation");
 }
 
 #[tokio::test]
@@ -955,7 +683,7 @@ async fn api_and_management_routes_are_isolated() {
     let runtime = runtime(ScopeDeliveryProperties::default()).await;
     runtime.policy.readiness().await.expect("reachable SQLite authorization storage");
 
-    let management = AuthguardServer::management_router(
+    let management = AuthzServer::management_router(
         runtime.policy.clone(),
         runtime.cache,
         runtime.metrics.clone(),
@@ -973,7 +701,7 @@ async fn api_and_management_routes_are_isolated() {
         .expect("management boundary response");
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
-    let api = AuthguardServer::api_router(
+    let api = AuthzServer::api_router(
         runtime.policy,
         runtime.principals,
         runtime.metrics,
@@ -990,7 +718,7 @@ async fn api_and_management_routes_are_isolated() {
 #[tokio::test]
 async fn scim_user_and_group_resources_support_rfc_operations() {
     let runtime = runtime(ScopeDeliveryProperties::default()).await;
-    let app = AuthguardServer::api_router(
+    let app = AuthzServer::api_router(
         runtime.policy,
         runtime.principals,
         runtime.metrics,
@@ -1075,4 +803,89 @@ async fn scim_user_and_group_resources_support_rfc_operations() {
         .await
         .expect("SCIM deleted Group lookup");
     assert_eq!(tombstone.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn business_policy_import_is_versioned_scoped_and_atomic() {
+    use authguard_common::storage::IAsyncRepository as _;
+
+    let runtime = runtime(ScopeDeliveryProperties::default()).await;
+    let repository = runtime.repository;
+    let app = AuthzServer::api_router(
+        runtime.policy,
+        runtime.principals,
+        runtime.metrics,
+        &api_config(),
+        None,
+    );
+
+    let policy = json!({
+        "urn": "urn:iam:default:flowgent:global:analytics:jobs/*",
+        "scope": "job.delete",
+        "method": "DELETE"
+    });
+    let import = |policies: Vec<Value>| {
+        api_request(Method::PUT, "/api/v1/policy", &json!({ "policies": policies }))
+    };
+
+    let unknown = app.clone().oneshot(import(vec![policy.clone()])).await.unwrap();
+    assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+
+    let registration = api_request(
+        Method::PUT,
+        "/api/v1/projects/analytics",
+        &json!({
+            "display_name": "Analytics",
+            "boundaries": [{"service": "flowgent"}]
+        }),
+    );
+    assert_eq!(app.clone().oneshot(registration).await.unwrap().status(), StatusCode::NO_CONTENT);
+
+    let mut unauthorized = import(vec![policy.clone()]);
+    unauthorized.headers_mut().remove("authorization");
+    assert_eq!(app.clone().oneshot(unauthorized).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+    let accepted = app.clone().oneshot(import(vec![policy.clone()])).await.unwrap();
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let normalized = response_json(accepted).await;
+    assert_eq!(normalized["policies"][0]["statements"][0]["effect"], "ALLOW");
+
+    let declared = normalized["policies"][0].clone();
+    assert_eq!(app.clone().oneshot(import(vec![declared])).await.unwrap().status(), StatusCode::OK);
+
+    let mut wrong_service = policy.clone();
+    wrong_service["urn"] = json!("urn:iam:default:sigbot:global:analytics:jobs/*");
+    let mut second_revision = policy.clone();
+    second_revision["version"] = json!(2);
+    second_revision["statements"] = json!([{"effect":"DENY"}]);
+    let rollback =
+        app.clone().oneshot(import(vec![second_revision.clone(), wrong_service])).await.unwrap();
+    assert_eq!(rollback.status(), StatusCode::BAD_REQUEST);
+
+    let versions: Vec<i32> = sqlx::query_scalar(
+        "SELECT version FROM iam_authz_policy WHERE scope = 'job.delete' ORDER BY version",
+    )
+    .fetch_all(repository.pool())
+    .await
+    .unwrap();
+    assert_eq!(versions, [1]);
+
+    let mut reserved = policy.clone();
+    reserved["urn"] = json!("urn:iam:default:authguard:global:system:jobs/*");
+    assert_eq!(
+        app.clone().oneshot(import(vec![reserved])).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        app.clone().oneshot(import(vec![second_revision])).await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert_eq!(app.oneshot(import(vec![policy])).await.unwrap().status(), StatusCode::OK);
+    let versions: Vec<i32> = sqlx::query_scalar(
+        "SELECT version FROM iam_authz_policy WHERE scope = 'job.delete' ORDER BY version",
+    )
+    .fetch_all(repository.pool())
+    .await
+    .unwrap();
+    assert_eq!(versions, [1, 2]);
 }

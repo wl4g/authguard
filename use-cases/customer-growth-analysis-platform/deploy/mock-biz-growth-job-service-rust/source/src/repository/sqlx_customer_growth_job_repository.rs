@@ -147,8 +147,9 @@ impl CustomerGrowthJobRepository {
         scope: &SqlScope,
         criteria: &CustomerGrowthJobQueryCriteria,
     ) -> anyhow::Result<Vec<CustomerGrowthJobEntity>> {
-        let mut clauses = vec![scope.where_clause.clone()];
+        let mut clauses = vec![format!("({})", scope.where_clause)];
         let mut params = scope.params.clone();
+        add_equals(&mut clauses, &mut params, "job_id", criteria.job_id.as_deref());
         add_equals(&mut clauses, &mut params, "workspace_id", criteria.workspace_id.as_deref());
         add_equals(&mut clauses, &mut params, "project_id", criteria.project_id.as_deref());
         add_equals(&mut clauses, &mut params, "status", criteria.status.as_deref());

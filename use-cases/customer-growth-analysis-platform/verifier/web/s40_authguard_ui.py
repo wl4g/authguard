@@ -32,9 +32,8 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
             {
                 name: (f"(SELECT count(*) FROM authguard.{table})", 0, None)
                 for name, table in (
-                    ("role_count", "iam_role"),
-                    ("action_count", "iam_action"),
-                    ("role_binding_count", "iam_role_binding"),
+                    ("role_count", "iam_authz_role"),
+                    ("binding_count", "iam_authz_binding"),
                 )
             },
         )
@@ -51,7 +50,7 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
         )
         self.standalone_password = "browser passkey verification password"
         self.standalone_display_name = f"Browser E2E {self.standalone_login}"
-        self.policy_action = f"ui.browser.verify.{os.urandom(4).hex()}"
+        self.policy_scope = f"ui.browser.verify.{os.urandom(4).hex()}"
 
     def verifier(self, context: VerificationContext) -> VerificationResult:
         return self.execute(self._run_scenario)
@@ -91,7 +90,7 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
                     self._principal_journeys,
                 )
                 self.step(
-                    "Web UI-11..13: policy Action create/update/delete honors revisioned APIs",
+                    "Web UI-11..13: publish, revise, and disable a business policy",
                     self._policy_journey,
                 )
                 self.step(
@@ -107,7 +106,7 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
                     self._wallet_journey,
                 )
                 self.step(
-                    "Web UI-19..22: Principal status update and delete complete UI CRUD",
+                    "Web UI-19..22: change Principal status and protect linked identity history",
                     self._principal_update_delete_journey,
                 )
             finally:
@@ -205,7 +204,7 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
         )
 
     def _wait_for_login(self) -> None:
-        self.browser_page.wait_for_url(
+        expect(self.browser_page).to_have_url(
             re.compile(
                 f"^{re.escape(UI_ORIGIN)}/auth/login\\?return_to=.*interaction_id"
             ),
@@ -292,7 +291,23 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
         self._checkpoint("UI-08-admin", "administrator invitation preserves own session")
         page.get_by_test_id("principal-federated-open").click()
         page.get_by_test_id("principal-federated-query").fill("ui-federated-reviewer")
-        page.get_by_test_id("principal-federated-search").click()
+
+        def search():
+            with page.expect_response(
+                lambda response: response.request.method == "POST"
+                and response.url.endswith("/api/v1/principal-discovery/search"),
+                timeout=45000,
+            ) as result:
+                page.get_by_test_id("principal-federated-search").click()
+            return result.value
+
+        response = search()
+        if response.status == 502:
+            error = response.text()
+            if "token endpoint unavailable" in error or "SCIM transport failed" in error:
+                self.details.append("Retried read-only discovery after an upstream transport failure")
+                response = search()
+        assert response.status == 200, response.status
         candidate = page.get_by_test_id("principal-federated-results").get_by_text(
             "UI Federated Reviewer", exact=True
         )
@@ -313,54 +328,56 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
         page = self.browser_page
         page.get_by_test_id("nav-policy").click()
         page.wait_for_url(f"{UI_ORIGIN}/policy")
-        page.get_by_test_id("policy-tab-actions").click()
-        expect(
-            page.locator("article").filter(has_text="customer-growth.job.read")
-        ).to_have_count(1)
+        page.get_by_test_id("policy-tab-published").click()
+        system = page.get_by_test_id("published-policy").filter(has_text="authn.metadata.get")
+        expect(system).to_be_visible()
+        expect(system.get_by_role("button")).to_have_count(0)
+        self._checkpoint("UI-11A", "read-only AuthGuard system policy definitions")
         page.get_by_test_id("policy-create").click()
         page.get_by_test_id("policy-json").fill(
             json.dumps(
                 {
-                    "identifier": self.policy_action,
-                    "description": "real Chromium E2E action",
-                    "route_matchers": [],
+                    "scope": self.policy_scope,
+                    "urn": "urn:iam:global:customer-growth:global:example-corp:"
+                    f"customer-growth/ui/verify/{self.policy_scope}",
+                    "method": "GET",
+                    "description": "Real Chromium policy revision one",
                 }
             )
         )
         with page.expect_response(
-            lambda response: response.request.method == "POST"
-            and response.url.endswith("/api/v1/actions")
+            lambda response: response.request.method == "PUT"
+            and response.url.endswith("/api/v1/policy")
         ) as created:
             page.get_by_test_id("policy-save").click()
-        if created.value.status != 201:
+        if created.value.status != 200:
             raise RuntimeError(
-                f"Action creation failed: HTTP {created.value.status}: {created.value.json()}"
+                f"Policy publication failed: HTTP {created.value.status}: {created.value.json()}"
             )
-        action = page.locator("article").filter(has_text=self.policy_action)
-        expect(action).to_have_count(1)
-        self._checkpoint("UI-11", "policy Action creation")
-        action.locator(".authguard-row-actions button").first.click()
+        policies = page.get_by_test_id("published-policy").filter(has_text=self.policy_scope)
+        first = policies.filter(has_text="Real Chromium policy revision one")
+        expect(first).to_be_visible()
+        first.scroll_into_view_if_needed()
+        self._checkpoint("UI-11", "business policy publication", full_page=False)
+        first.get_by_role("button", name="Edit").click()
         page.get_by_test_id("policy-json").fill(
-            json.dumps(
-                {
-                    "identifier": self.policy_action,
-                    "description": "real Chromium E2E action updated",
-                    "route_matchers": [],
-                }
-            )
+            json.dumps({"description": "Real Chromium policy revision two"})
         )
         page.get_by_test_id("policy-save").click()
-        action = page.locator("article").filter(has_text=self.policy_action)
-        expect(action).to_contain_text("real Chromium E2E action updated")
-        self._checkpoint("UI-12", "policy Action update")
-        page.once("dialog", lambda dialog: dialog.accept())
-        action.locator("button.authguard-danger").click()
-        expect(
-            page.locator("article").filter(has_text=self.policy_action)
-        ).to_have_count(0)
-        self._checkpoint("UI-13", "policy Action deletion")
+        second = policies.filter(has_text="Real Chromium policy revision two")
+        expect(second).to_be_visible()
+        expect(policies).to_have_count(2)
+        second.scroll_into_view_if_needed()
+        self._checkpoint("UI-12", "immutable business policy revisions", full_page=False)
+        for revision in (second, first):
+            page.once("dialog", lambda dialog: dialog.accept())
+            revision.locator("button.authguard-danger").click()
+            expect(revision.locator("button.authguard-danger")).to_have_count(0)
+            expect(revision).to_contain_text("Disabled")
+        second.scroll_into_view_if_needed()
+        self._checkpoint("UI-13", "explicit disablement preserves policy history", full_page=False)
         self.details.append(
-            "Policy UI performed revision-aware Action create, update, and delete through the AuthZ management route"
+            "Policy UI imported JSON through the AuthZ management API, retained both immutable revisions, and disabled them without creating a binding"
         )
         self._verify_policy_cleanup()
 
@@ -436,7 +453,7 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
         )
 
     def _principal_update_delete_journey(self) -> None:
-        self._capture_browser_credential_ids()
+        before = self._browser_principal_history()
         page = self.browser_page
         page.get_by_test_id("nav-principals").click()
         page.wait_for_url(f"{UI_ORIGIN}/principals")
@@ -459,13 +476,19 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
             ).filter(has_text=display_name)
             expect(row).to_have_count(1)
             page.once("dialog", lambda dialog: dialog.accept())
-            row.locator(".authguard-row-actions .authguard-danger").click()
-            expect(row).to_have_count(0)
-            self._checkpoint(case_id, f"Principal deletion: {display_name}")
+            with page.expect_response(
+                lambda response: response.request.method == "DELETE"
+                and "/api/v1/principals/" in response.url
+            ) as deletion:
+                row.locator(".authguard-row-actions .authguard-danger").click()
+            assert deletion.value.status == 409, (display_name, deletion.value.status)
+            expect(row).to_have_count(1)
+            expect(page.locator(".authguard-error-banner")).to_be_visible()
+            self._checkpoint(case_id, f"Principal history retained: {display_name}")
+        assert self._browser_principal_history() == before
         self.details.append(
-            "Principal UI toggled ACTIVE/DISABLED and deleted both scenario-owned Principals, completing CRUD without residual identities or credentials"
+            "Principal UI changed status and rejected deletion of linked Principals while preserving their identity and credential records"
         )
-        self._verify_principal_cleanup()
 
     def _fill_standalone_credentials(self) -> None:
         page = self.browser_page
@@ -478,10 +501,10 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
         self.totp_counter, code = AuthenticatorAppTotpOracle.next_code(self.totp_secret, self.totp_counter)
         return code
 
-    def _checkpoint(self, case_id: str, title: str) -> None:
+    def _checkpoint(self, case_id: str, title: str, *, full_page: bool = True) -> None:
         path = self.evidence_path(case_id, title, "png")
         self.browser_page.screenshot(
-            path=str(path), full_page=True, animations="disabled"
+            path=str(path), full_page=full_page, animations="disabled"
         )
         self.record_evidence(case_id, title, "image/png", path)
 
@@ -495,61 +518,47 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
                     self.policy_counts[name],
                 )
                 for name, table in (
-                    ("role_count", "iam_role"),
-                    ("action_count", "iam_action"),
-                    ("role_binding_count", "iam_role_binding"),
+                    ("role_count", "iam_authz_role"),
+                    ("binding_count", "iam_authz_binding"),
                 )
+            },
+        )
+        E2EPostgresChecker.check_counts(
+            self.infrastructure.postgresql_query,
+            {
+                "disabled_revisions": (
+                    "(SELECT count(*) FROM authguard.iam_authz_policy "
+                    f"WHERE scope = '{self.policy_scope}' AND status = 'DISABLED')",
+                    2,
+                    2,
+                ),
             },
         )
         self.details.append(f"Persisted scenario state: {values}")
 
-    def _verify_principal_cleanup(self) -> None:
-        quoted = self._quoted_browser_principals()
-        credential_ids = ",".join(
-            (
-                "'" + value.replace("'", "''") + "'"
-                for value in self.browser_credential_ids
-            )
-        )
-        checks = {
-            "deleted_browser_principals": (
-                f"SELECT count(*) FROM iam_principal WHERE id IN ({quoted})",
-                0,
-                0,
-            ),
-            "deleted_browser_identity_bindings": (
-                f"SELECT count(*) FROM iam_principal_identity WHERE principal_id IN ({quoted})",
-                0,
-                0,
-            ),
-            "deleted_browser_credentials": (
-                f"SELECT count(*) FROM iam_credential WHERE id IN ({credential_ids})",
-                0,
-                0,
-            ),
-        }
-        E2EPostgresChecker.check_counts(self.infrastructure.postgresql_query, checks)
-        self.details.append(
-            "Browser Principal deletion removed its persistent identity and credential rows"
-        )
-
-    def _quoted_browser_principals(self) -> str:
-        return ",".join(
+    def _browser_principal_history(self) -> dict:
+        principals = ",".join(
             (
                 "'" + value.replace("'", "''") + "'"
                 for value in (self.standalone_principal_id, UI_FEDERATED_PRINCIPAL_ID)
             )
         )
-
-    def _capture_browser_credential_ids(self) -> None:
-        sql = (
-            "SELECT c.id FROM iam_credential c JOIN iam_principal_identity i ON c.identity_provider = i.provider AND c.identity_issuer = i.issuer AND c.identity_subject = i.subject "
-            + f"WHERE i.principal_id IN ({self._quoted_browser_principals()}) ORDER BY c.id"
+        return E2EPostgresChecker.check_counts(
+            self.infrastructure.postgresql_query,
+            {
+                "principals": (
+                    f"(SELECT count(*) FROM authguard.iam_principal WHERE id IN ({principals}))",
+                    2, 2,
+                ),
+                "links": (
+                    "(SELECT count(*) FROM authguard.iam_authn_principal_link "
+                    f"WHERE principal_id IN ({principals}))",
+                    2, None,
+                ),
+                "credentials": (
+                    "(SELECT count(*) FROM authguard.iam_authn_credential "
+                    f"WHERE principal_id IN ({principals}))",
+                    1, None,
+                ),
+            },
         )
-        self.browser_credential_ids = tuple(
-            self.infrastructure.postgresql_query(sql).splitlines()
-        )
-        if not self.browser_credential_ids:
-            raise RuntimeError(
-                "browser password/passkey journey persisted no credentials before deletion"
-            )

@@ -1,57 +1,114 @@
 {
-  "service": "customer-growth",
-  "entitlement": [
+  "policies": [
     {
-      "urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*",
+      "urn": "urn:iam:global:customer-growth:global:example-corp:customer-growth/jobs/*",
       "scope": "job.get",
       "method": "GET",
-      "conditions": {
-        "environment": ["prod"],
-        "ip_range": ["10.0.0.0/8"],
-        "http": {
-          "headers": [
-            {"name": "X-Request-Source", "op": "prefix", "value": "internal-"}
-          ],
-          "query_params": [
-            {"name": "debug", "op": "not_exists"}
-          ]
+      "statements": [
+        {
+          "effect": "ALLOW",
+          "conditions": {
+            "environment": [
+              "prod"
+            ],
+            "ip_range": [
+              "10.0.0.0/8"
+            ],
+            "http": {
+              "headers": [
+                {
+                  "name": "X-Request-Source",
+                  "op": "prefix",
+                  "value": "internal-"
+                }
+              ],
+              "query_params": [
+                {
+                  "name": "debug",
+                  "op": "not_exists"
+                }
+              ]
+            }
+          }
         }
-      },
-      "resource_filter": {
+      ],
+      "resource_mapping": {
         "table": "jobs",
-        "field_map": {"workspace": "workspace_id", "project": "project_id", "job": "job_id"}
+        "field_map": {
+          "jobs": "job_id"
+        }
       }
     },
     {
-      "urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*",
+      "urn": "urn:iam:global:customer-growth:global:example-corp:customer-growth/jobs/*",
       "scope": "job.delete",
       "method": "DELETE",
-      "conditions": {"environment": ["prod"]},
-      "resource_filter": {
+      "statements": [
+        {
+          "effect": "ALLOW",
+          "conditions": {
+            "environment": [
+              "prod"
+            ]
+          }
+        }
+      ],
+      "resource_mapping": {
         "table": "jobs",
-        "field_map": {"workspace": "workspace_id", "project": "project_id", "job": "job_id"}
+        "field_map": {
+          "jobs": "job_id"
+        }
       }
     },
     {
-      "urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*/runs",
+      "urn": "urn:iam:global:customer-growth:global:example-corp:customer-growth/jobs/*/runs",
       "scope": "job.listRuns",
       "method": "GET",
-      "conditions": {"environment": ["prod"]},
-      "resource_filter": {
+      "statements": [
+        {
+          "effect": "ALLOW",
+          "conditions": {
+            "environment": [
+              "prod"
+            ]
+          }
+        }
+      ],
+      "resource_mapping": {
         "table": "runs",
-        "field_map": {"job": "job_id"}
+        "field_map": {
+          "jobs": "job_id"
+        }
       }
     },
     {
-      "urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*/execute",
+      "urn": "urn:iam:global:customer-growth:global:example-corp:customer-growth/jobs/analysis/execute",
       "scope": "job.execute",
       "method": "POST",
-      "conditions": {"environment": ["prod"]}
+      "statements": [
+        {
+          "effect": "ALLOW",
+          "conditions": {
+            "environment": [
+              "prod"
+            ]
+          }
+        }
+      ]
     },
     {
-      "urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/**",
+      "urn": "urn:iam:global:customer-growth:global:example-corp:customer-growth/jobs/**",
       "scope": "job.admin",
-      "conditions": {"environment": ["prod"]}
+      "statements": [
+        {
+          "effect": "ALLOW",
+          "conditions": {
+            "environment": [
+              "prod"
+            ]
+          }
+        }
+      ]
     }
   ]
 }

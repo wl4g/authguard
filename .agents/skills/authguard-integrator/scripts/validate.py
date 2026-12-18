@@ -503,7 +503,7 @@ def main() -> int:
     if "theme-pack-installer" in enabled:
         raise ValidationError("obsolete theme image/init-container delivery is present")
     if args.application_id and not re.search(
-        rf"(?m)^    authn:\s*$[\s\S]*?^      canonical:\s*$[\s\S]*?^        applications:\s*$[\s\S]*?^          {re.escape(args.application_id)}:\s*$",
+        rf"(?m)^    backend-apps:[ \t]*\n(?: {6}[^\n]*\n)*?^      {re.escape(args.application_id)}:[ \t]*$",
         enabled,
     ):
         raise ValidationError(

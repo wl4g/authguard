@@ -40,6 +40,8 @@ public class AuthguardAccessInterceptorConfiguration implements WebMvcConfigurer
 
   @Override
   public void addInterceptors(InterceptorRegistry registry) {
-    registry.addInterceptor(authguardAccessInterceptor()).addPathPatterns("/customer-growth/jobs", "/customer-growth/jobs/**");
+    registry.addInterceptor(authguardAccessInterceptor()).addPathPatterns(
+        "/customer-growth/jobs", "/customer-growth/jobs/**",
+        "/customer-growth/workspace/*/project/*/jobs", "/customer-growth/workspace/*/project/*/jobs/*");
   }
 }

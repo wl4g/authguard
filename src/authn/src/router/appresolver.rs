@@ -59,7 +59,7 @@ impl<'a> ApplicationResolver<'a> {
         let Some(host) = self.request_host()? else {
             return Ok(None);
         };
-        Ok(self.config.applications.iter().find_map(|(id, application)| {
+        Ok(self.config.backend_apps.iter().find_map(|(id, application)| {
             application.hosts.contains(&host).then(|| ResolvedApplication {
                 id: id.clone(),
                 display_name: application.display_name.clone(),

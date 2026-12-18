@@ -118,7 +118,8 @@ public class JdbcCustomerGrowthJobRepository implements CustomerGrowthJobReposit
   public List<CustomerGrowthJobEntity> findVisibleJobs(SqlScope scope, CustomerGrowthJobQueryCriteria criteria) {
     List<String> clauses = new ArrayList<>();
     List<Object> args = new ArrayList<>(scope.args());
-    clauses.add(scope.where());
+    clauses.add("(" + scope.where() + ")");
+    addEquals(clauses, args, "job_id", criteria.jobId());
     addEquals(clauses, args, "workspace_id", criteria.workspaceId());
     addEquals(clauses, args, "project_id", criteria.projectId());
     addEquals(clauses, args, "status", criteria.status());

@@ -39,8 +39,13 @@ class E2ES25AccountRegistrationVerifier(AuthnProtocolVerifier):
             with self._forward_service(self._envoy_proxy_service(), 8082) as port:
                 client = AccountEnrollment(self, port)
                 for principal in self.created:
-                    status, _, _ = client.request("/api/v1/principals/" + principal, None, admin=True, method="DELETE")
-                    assert status in (204, 404), status
+                    status, _, _ = client.request(
+                        "/api/v1/principals/" + principal,
+                        {"status": "DISABLED"},
+                        admin=True,
+                        method="PATCH",
+                    )
+                    assert status in (200, 404), status
 
     def email(self, purpose):
         return f"registration-{purpose}-{self.unique}@example.net"
@@ -111,7 +116,7 @@ class E2ES25AccountRegistrationVerifier(AuthnProtocolVerifier):
                 self.details.append(f"Registration form attempt {attempt + 1} returned HTTP {status}")
             assert status == 202, (status, result)
             assert "Set-Cookie" not in headers and "principal" not in result
-            assert self.postgres_scalar(f"SELECT count(*) FROM iam_credential WHERE credential_key='{email}';") == "0"
+            assert self.postgres_scalar(f"SELECT count(*) FROM iam_authn_credential WHERE credential_key='{email}';") == "0"
             code = client.email_code(email)
             for _ in range(2):
                 status, info, headers = client.request("/auth/password/activation/info", {"code": code})
@@ -266,10 +271,10 @@ class E2ES25AccountRegistrationVerifier(AuthnProtocolVerifier):
             existing = client.invite(self.public_email, "Do not reset", self.public_principal)
             challenge = client.challenge(client.code(existing), "must not replace original password", "Do not reset")
             assert challenge["existingTotp"] and "secret" not in challenge and "uri" not in challenge
-            before = self.postgres_scalar(f"SELECT secret_data FROM iam_credential WHERE kind='password' AND principal_id='{self.public_principal}';")
+            before = self.postgres_scalar(f"SELECT secret_data FROM iam_authn_credential WHERE kind='password' AND principal_id='{self.public_principal}';")
             _, proof = AuthenticatorAppTotpOracle.next_code(self.public_secret, self.public_counter)
             assert client.request("/auth/password/activation/verify", {"challengeId": challenge["challengeId"], "totp": proof})[0] == 409
-            assert self.postgres_scalar(f"SELECT secret_data FROM iam_credential WHERE kind='password' AND principal_id='{self.public_principal}';") == before
+            assert self.postgres_scalar(f"SELECT secret_data FROM iam_authn_credential WHERE kind='password' AND principal_id='{self.public_principal}';") == before
             self.details.append("Expired or disabled recipients cannot acquire credentials; invitations never re-enable users, target WORKLOAD Principals, reset a password or replace an existing TOTP factor.")
 
     def modes(self):
