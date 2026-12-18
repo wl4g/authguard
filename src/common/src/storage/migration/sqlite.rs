@@ -14,27 +14,42 @@ impl SqliteMigrator {
 
     async fn apply(pool: &SqlitePool, scripts: &[Script]) -> anyhow::Result<()> {
         let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-        sqlx::query(LEDGER_DDL).execute(&mut *transaction).await?;
-        let applied = sqlx::query_as("SELECT version, checksum FROM _migration ORDER BY version")
-            .fetch_all(&mut *transaction)
-            .await?;
-        for &(version, ddl, dml) in pending(scripts, &applied)? {
-            sqlx::raw_sql(ddl)
-                .execute(&mut *transaction)
-                .await
-                .with_context(|| format!("apply SQLite DDL migration {version}"))?;
-            sqlx::raw_sql(dml)
-                .execute(&mut *transaction)
-                .await
-                .with_context(|| format!("apply SQLite DML migration {version}"))?;
-            sqlx::query("INSERT INTO _migration (version, checksum, applied_at) VALUES (?, ?, ?)")
+        let result = async {
+            sqlx::query(LEDGER_DDL).execute(&mut *transaction).await?;
+            let applied =
+                sqlx::query_as("SELECT version, checksum FROM _migration ORDER BY version")
+                    .fetch_all(&mut *transaction)
+                    .await?;
+            for &(version, ddl, dml) in pending(scripts, &applied)? {
+                sqlx::raw_sql(ddl)
+                    .execute(&mut *transaction)
+                    .await
+                    .with_context(|| format!("apply SQLite DDL migration {version}"))?;
+                sqlx::raw_sql(dml)
+                    .execute(&mut *transaction)
+                    .await
+                    .with_context(|| format!("apply SQLite DML migration {version}"))?;
+                sqlx::query(
+                    "INSERT INTO _migration (version, checksum, applied_at) VALUES (?, ?, ?)",
+                )
                 .bind(version)
                 .bind(checksum(ddl, dml))
                 .bind(chrono::Utc::now().timestamp_millis())
                 .execute(&mut *transaction)
                 .await?;
+            }
+            Ok::<(), anyhow::Error>(())
         }
-        transaction.commit().await.context("commit SQLite IAM migrations")
+        .await;
+        match result {
+            Ok(()) => transaction.commit().await.context("commit SQLite IAM migrations"),
+            Err(error) => match transaction.rollback().await {
+                Ok(()) => Err(error),
+                Err(rollback) => {
+                    Err(error.context(format!("rollback SQLite IAM migrations: {rollback}")))
+                }
+            },
+        }
     }
 }
 
@@ -70,6 +85,7 @@ mod tests {
     async fn rolls_back_ddl_and_ledger_on_dml_failure() {
         let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
         SqliteMigrator::apply(&pool, &[INITIAL]).await.unwrap();
+        let mut reader = pool.acquire().await.unwrap();
         let broken = (
             20_261_217_000_100,
             "CREATE TABLE broken (id INTEGER PRIMARY KEY)",
@@ -78,11 +94,13 @@ mod tests {
         assert!(SqliteMigrator::apply(&pool, &[INITIAL, broken]).await.is_err());
         let tables: i64 =
             sqlx::query_scalar("SELECT count(*) FROM sqlite_master WHERE name = 'broken'")
-                .fetch_one(&pool)
+                .fetch_one(&mut *reader)
                 .await
                 .unwrap();
-        let versions: Vec<i64> =
-            sqlx::query_scalar("SELECT version FROM _migration").fetch_all(&pool).await.unwrap();
+        let versions: Vec<i64> = sqlx::query_scalar("SELECT version FROM _migration")
+            .fetch_all(&mut *reader)
+            .await
+            .unwrap();
         assert_eq!(tables, 0);
         assert_eq!(versions, [INITIAL.0]);
     }
