@@ -254,8 +254,9 @@ func ParseURNPattern(raw string) (model.URNPattern, error) {
 	}
 	path := strings.Split(parts[6], "/")
 	for i, seg := range path {
-		if seg == "" {
-			return model.URNPattern{}, fmt.Errorf("empty resource path segment in %s", raw)
+		if seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, "%\\?#:") ||
+			strings.ContainsFunc(seg, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+			return model.URNPattern{}, fmt.Errorf("non-canonical resource path segment in %s", raw)
 		}
 		if seg == "**" && i != len(path)-1 {
 			return model.URNPattern{}, fmt.Errorf("** is only allowed as the final path segment")
@@ -266,26 +267,32 @@ func ParseURNPattern(raw string) (model.URNPattern, error) {
 	}
 	return model.URNPattern{
 		Partition: parts[2],
-		Region:    parts[3],
-		Service:   parts[4],
-		Tenant:    parts[5],
+		Region:    parts[4],
+		Service:   parts[3],
+		Project:   parts[5],
 		Path:      path,
 	}, nil
 }
 
 func CompileScope(mapping model.ResourceSQLMapping, allow []string, deny []string) (model.SqlScope, error) {
+	return observeScopeCompilation(len(allow), len(deny), func() (model.SqlScope, error) {
+		return compileScope(mapping, allow, deny)
+	})
+}
+
+func observeScopeCompilation(allowCount, denyCount int, compile func() (model.SqlScope, error)) (model.SqlScope, error) {
 	started := time.Now()
 	LogDebug(context.Background(), "authguard.sql_scope.compile.started",
-		"allow_count", len(allow), "deny_count", len(deny))
-	scope, err := compileScope(mapping, allow, deny)
+		"allow_count", allowCount, "deny_count", denyCount)
+	scope, err := compile()
 	if err != nil {
 		LogDebug(context.Background(), "authguard.sql_scope.compile.failed",
-			"allow_count", len(allow), "deny_count", len(deny),
+			"allow_count", allowCount, "deny_count", denyCount,
 			"error_category", ErrorCategory(err), "duration_ms", time.Since(started).Milliseconds())
 		return model.SqlScope{}, err
 	}
 	LogDebug(context.Background(), "authguard.sql_scope.compile.succeeded",
-		"allow_count", len(allow), "deny_count", len(deny),
+		"allow_count", allowCount, "deny_count", denyCount,
 		"scope_kind", scopeKind(scope), "parameter_count", len(scope.Args),
 		"duration_ms", time.Since(started).Milliseconds())
 	return scope, nil
@@ -347,7 +354,7 @@ func compilePattern(mapping model.ResourceSQLMapping, pattern model.URNPattern) 
 	clauses := make([]string, 0, len(mapping.Path)+4)
 	args := make([]any, 0, len(mapping.Path)+4)
 	if !compileSegment(mapping.Service, pattern.Service, &clauses, &args) ||
-		!compileSegment(mapping.Tenant, pattern.Tenant, &clauses, &args) ||
+		!compileSegment(mapping.Tenant, pattern.Project, &clauses, &args) ||
 		!compileSegment(mapping.Region, pattern.Region, &clauses, &args) {
 		return model.SqlScope{}, false, nil
 	}
@@ -458,6 +465,12 @@ func orScopes(scopes []model.SqlScope) model.SqlScope {
 // default final path segment); path pairs map to field = value and wildcards
 // contribute no predicate.
 func CompileEntitlementScope(records []model.EntitlementAccessRecord, table string, mapping model.ResourceSQLMapping) (model.SqlScope, error) {
+	return observeScopeCompilation(len(records), 0, func() (model.SqlScope, error) {
+		return compileEntitlementScope(records, table, mapping)
+	})
+}
+
+func compileEntitlementScope(records []model.EntitlementAccessRecord, table string, mapping model.ResourceSQLMapping) (model.SqlScope, error) {
 	if !validSQLIdentifier(table) {
 		return model.SqlScope{}, fmt.Errorf("unsafe SQL table identifier: %s", table)
 	}
@@ -474,26 +487,42 @@ func CompileEntitlementScope(records []model.EntitlementAccessRecord, table stri
 		clauses := make([]string, 0, len(pattern.Path)+4)
 		args := make([]any, 0, len(pattern.Path)+4)
 		if !compileSegment(mapping.Service, pattern.Service, &clauses, &args) ||
-			!compileSegment(mapping.Tenant, pattern.Tenant, &clauses, &args) ||
+			!compileSegment(mapping.Tenant, pattern.Project, &clauses, &args) ||
 			!compileSegment(mapping.Region, pattern.Region, &clauses, &args) {
 			continue
 		}
-		for index := 0; index+1 < len(pattern.Path); index += 2 {
+		step := 2
+		mappedFields := map[string]bool{}
+		if record.ResourceFilter != nil {
+			step = 1
+		}
+		for index := 0; index+1 < len(pattern.Path); index += step {
 			field, value := pattern.Path[index], pattern.Path[index+1]
-			if field == "*" || value == "*" || field == "**" || value == "**" {
+			if field == "*" || field == "**" {
 				continue
 			}
 			column := field
 			if record.ResourceFilter != nil {
-				if mapped, exists := record.ResourceFilter.FieldMap[field]; exists {
-					column = mapped
+				mapped, exists := record.ResourceFilter.FieldMap[field]
+				if !exists {
+					continue
 				}
+				if mappedFields[field] {
+					return model.SqlScope{}, fmt.Errorf("ambiguous resource mapping: %s", record.URN)
+				}
+				mappedFields[field] = true
+				column = mapped
 			}
 			if !validSQLIdentifier(column) {
 				return model.SqlScope{}, fmt.Errorf("unsafe SQL column identifier: %s", column)
 			}
-			clauses = append(clauses, column+" = ?")
-			args = append(args, value)
+			if value != "*" && value != "**" {
+				clauses = append(clauses, column+" = ?")
+				args = append(args, value)
+			}
+		}
+		if record.ResourceFilter != nil && len(mappedFields) != len(record.ResourceFilter.FieldMap) {
+			continue
 		}
 		if len(clauses) == 0 {
 			scopes = append(scopes, model.SqlScope{Where: "1=1", Args: []any{}})

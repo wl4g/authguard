@@ -27,14 +27,8 @@ fn accepts_the_gateway_validated_browser_cookie_transport() {
         header::COOKIE,
         HeaderValue::from_str(&format!("theme=dark; authguard_token={token}")).expect("cookie"),
     );
-    let context = AuthenticatedPrincipalContext::from_gateway_headers(
-        &headers,
-        "authorization",
-        "principal_id",
-        "principal_kind",
-        "authguard_group_ids",
-    )
-    .expect("cookie identity");
+    let context =
+        AuthenticatedPrincipalContext::from_gateway_headers(&headers).expect("cookie identity");
     assert_eq!(context.principal_id, "P123");
 }
 

@@ -3,7 +3,7 @@
 use anyhow::Context as _;
 use authguard_common::apm::{init_telemetry, AuthnMetrics, TelemetryConfig};
 use authguard_common::config::AppConfig;
-use authguard_common::utils::tls::TlsServer;
+use authguard_common::utils::{shutdown::ServerSupervisor, tls::TlsServer};
 
 use crate::handler::standalone::oidc::OidcIssuer;
 use crate::provider::password::totp::TotpService;
@@ -57,42 +57,30 @@ impl AuthnServer {
         let listener =
             tokio::net::TcpListener::bind(bind).await.context("bind AuthN API listener")?;
         tracing::info!(%bind, "AuthGuard AuthN API listener started");
-        let result = if config.mgmt.enabled {
+        let mut supervisor = ServerSupervisor::new(config.server.shutdown_timeout);
+        let shutdown = supervisor.shutdown_signal();
+        let tls = config.server.tls.clone();
+        supervisor.spawn(async move {
+            TlsServer::serve(listener, app, &tls, shutdown.wait()).await.context("serve AuthN API")
+        });
+        if config.mgmt.enabled {
             let management_address = config.mgmt_addr();
-            let management_listener = tokio::net::TcpListener::bind(management_address)
+            let listener = tokio::net::TcpListener::bind(management_address)
                 .await
                 .with_context(|| format!("bind AuthN management listener {management_address}"))?;
-            let management = crate::router::AuthnRoutes::management(&server, metrics);
+            let app = crate::router::AuthnRoutes::management(&server, metrics);
             tracing::info!(server.address = %management_address, "AuthGuard AuthN management endpoints listening");
-            tokio::try_join!(
-                async {
-                    TlsServer::serve(listener, app, &config.server.tls, Self::shutdown_signal())
-                        .await
-                        .context("serve AuthN API")
-                },
-                async {
-                    TlsServer::serve(
-                        management_listener,
-                        management,
-                        &config.server.tls,
-                        Self::shutdown_signal(),
-                    )
+            let shutdown = supervisor.shutdown_signal();
+            let tls = config.server.tls.clone();
+            supervisor.spawn(async move {
+                TlsServer::serve(listener, app, &tls, shutdown.wait())
                     .await
                     .context("serve AuthN management endpoints")
-                }
-            )
-            .map(|_| ())
-        } else {
-            TlsServer::serve(listener, app, &config.server.tls, Self::shutdown_signal())
-                .await
-                .context("serve AuthN API")
-        };
+            });
+        }
+        let result = supervisor.run().await;
         telemetry.shutdown();
         result
-    }
-
-    async fn shutdown_signal() {
-        let _ = tokio::signal::ctrl_c().await;
     }
 
     pub(crate) async fn open_repositories(

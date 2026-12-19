@@ -92,5 +92,5 @@ public class CustomerGrowthJobEntity {
   }
 
   public record CustomerGrowthJobQueryCriteria(
-      String workspaceId, String projectId, String status, String ownerUserId) {}
+      String workspaceId, String projectId, String status, String ownerUserId, String jobId) {}
 }

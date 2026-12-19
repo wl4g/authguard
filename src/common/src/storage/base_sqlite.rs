@@ -8,7 +8,7 @@ use sqlx::sqlite::{
 use sqlx::Sqlite;
 use tokio::time::sleep;
 
-use super::{SQLITE_IAM_BOOTSTRAP_DML, SQLITE_IAM_SCHEMA_DDL};
+use super::migration::SqliteMigrator;
 use crate::config::SqliteProperties;
 
 /// Shared `SQLite` infrastructure used by entity-specific repositories.
@@ -85,19 +85,7 @@ impl SqliteRepository {
             .synchronous(SqliteSynchronous::Normal)
             .busy_timeout(config.connect_timeout);
         let pool = connect_pool(config, options).await.context("connect to SQLite IAM database")?;
-        let mut initialization = pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .context("begin serialized SQLite IAM initialization")?;
-        sqlx::raw_sql(SQLITE_IAM_SCHEMA_DDL)
-            .execute(&mut *initialization)
-            .await
-            .context("initialize SQLite IAM schema")?;
-        sqlx::raw_sql(SQLITE_IAM_BOOTSTRAP_DML)
-            .execute(&mut *initialization)
-            .await
-            .context("initialize SQLite IAM bootstrap data")?;
-        initialization.commit().await.context("commit SQLite IAM initialization")?;
+        SqliteMigrator::migrate(&pool).await.context("migrate Sqlite IAM database")?;
         Ok(Self { pool })
     }
 }

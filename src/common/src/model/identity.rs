@@ -67,26 +67,19 @@ pub enum IdentityError {
     InvalidTokenUse,
 }
 
+use crate::config::{
+    CANONICAL_TOKEN_HEADER, PRINCIPAL_GROUPS_CLAIM, PRINCIPAL_ID_CLAIM, PRINCIPAL_KIND_CLAIM,
+};
+
 impl AuthenticatedPrincipalContext {
     /// Extracts canonical identity from a token already verified by Envoy.
     ///
     /// # Errors
     ///
     /// Returns an error for missing or malformed canonical identity claims.
-    pub fn from_gateway_headers(
-        headers: &HeaderMap,
-        token_header: &str,
-        principal_id_claim: &str,
-        kind_claim: &str,
-        groups_claim: &str,
-    ) -> Result<Self, IdentityError> {
-        let token = gateway_token(headers, token_header).ok_or(IdentityError::Missing)?;
-        let mut context = Self::from_verified_jwt_with_claims(
-            token,
-            principal_id_claim,
-            kind_claim,
-            groups_claim,
-        )?;
+    pub fn from_gateway_headers(headers: &HeaderMap) -> Result<Self, IdentityError> {
+        let token = gateway_token(headers).ok_or(IdentityError::Missing)?;
+        let mut context = Self::from_verified_jwt(token)?;
         if context
             .trusted_claims
             .remove("authguard_token_use")
@@ -104,25 +97,6 @@ impl AuthenticatedPrincipalContext {
     ///
     /// Returns an error for malformed or non-canonical claims.
     pub fn from_verified_jwt(token: &str) -> Result<Self, IdentityError> {
-        Self::from_verified_jwt_with_claims(
-            token,
-            "principal_id",
-            "principal_kind",
-            "authguard_group_ids",
-        )
-    }
-
-    /// Decodes configured canonical claims from an already verified JWT.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for malformed or unbounded claims.
-    pub fn from_verified_jwt_with_claims(
-        token: &str,
-        principal_id_claim: &str,
-        kind_claim: &str,
-        groups_claim: &str,
-    ) -> Result<Self, IdentityError> {
         let parts = token.split('.').collect::<Vec<_>>();
         if parts.len() != 3 || parts[1].is_empty() {
             return Err(IdentityError::NotJwt);
@@ -135,17 +109,17 @@ impl AuthenticatedPrincipalContext {
             serde_json::from_slice(&payload).map_err(|_| IdentityError::InvalidJson)?;
         let object = value.as_object().ok_or(IdentityError::InvalidJson)?;
         let principal_id = object
-            .get(principal_id_claim)
+            .get(PRINCIPAL_ID_CLAIM)
             .and_then(Value::as_str)
             .ok_or(IdentityError::MissingPrincipalId)?;
         validate_canonical(principal_id, "principal_id")
             .map_err(|_| IdentityError::MissingPrincipalId)?;
         let kind = object
-            .get(kind_claim)
+            .get(PRINCIPAL_KIND_CLAIM)
             .and_then(Value::as_str)
             .and_then(parse_principal_kind)
             .ok_or(IdentityError::InvalidPrincipalKind)?;
-        let stable_group_ids = read_groups(object.get(groups_claim))?;
+        let stable_group_ids = read_groups(object.get(PRINCIPAL_GROUPS_CLAIM))?;
         let mut scalar_bytes = 0usize;
         let mut trusted_claims = object
             .iter()
@@ -188,30 +162,14 @@ impl AuthenticatedPrincipalContext {
 
 /// Returns the canonical JWT carried by a Gateway-verified request.
 ///
-/// Bearer credentials remain the configured default. When the default is
-/// `authorization`, an `HttpOnly` `authguard_token` cookie is an equivalent
-/// browser transport. The caller must only use this after the Gateway has
-/// validated either transport; this helper deliberately performs no JWT
-/// cryptography itself.
+/// Reads the bearer header or Hosted Login cookie after Gateway verification.
 #[must_use]
-pub fn gateway_token<'a>(headers: &'a HeaderMap, token_header: &str) -> Option<&'a str> {
-    let configured = headers
-        .get(token_header)
+pub fn gateway_token(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(CANONICAL_TOKEN_HEADER)
         .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.is_empty())
-        .and_then(|value| {
-            token_header
-                .eq_ignore_ascii_case("authorization")
-                .then(|| bearer_value(value))
-                .flatten()
-                .or_else(|| (!token_header.eq_ignore_ascii_case("authorization")).then_some(value))
-        });
-    configured.or_else(|| {
-        token_header
-            .eq_ignore_ascii_case("authorization")
-            .then(|| cookie_value(headers, "authguard_token"))
-            .flatten()
-    })
+        .and_then(bearer_value)
+        .or_else(|| cookie_value(headers, "authguard_token"))
 }
 
 fn parse_principal_kind(value: &str) -> Option<PrincipalKind> {

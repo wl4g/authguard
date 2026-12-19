@@ -158,8 +158,19 @@ Use `runner.py`, `make e2e`, `e2e-k8s`, or `e2e-docker` for deployment verificat
 The canonical resource shape is:
 
 ```text
-urn:iam:<partition>:<region>:customer-growth:<tenant_id>:workspace/<workspace_id>/project/<project_id>/job/<job_id>
+urn:iam:<partition>:customer-growth:<region>:<project>:workspace/<workspace_id>/project/<project_id>/job/<job_id>
 ```
+
+All five business workloads list and create jobs at
+`/customer-growth/workspace/{workspace}/project/{project}/jobs`.
+The HTTP method selects the list or create policy. The create policy uses that
+route as its URN resource path, for example
+`urn:iam:global:customer-growth:global:example-corp:customer-growth/workspace/customer-insights/project/retention-analytics/jobs`.
+The workload checks that the body identifies the same workspace and project
+before writing a job. The verifier checks each requested project separately and
+compares the union of its authorized rows with the fixture's expected set.
+The single-job route appends the immutable `job_id` to the collection path.
+The mock services validate new job IDs as portable URL path segments.
 
 ## Run
 
@@ -248,6 +259,10 @@ official Docker Hub, GHCR or Quay repositories. Anvil uses the pinned official
 `ghcr.io/foundry-rs/foundry:v1.7.1` image overseas, with an explicit `anvil`
 entrypoint. Test application images are local build outputs tagged under the
 selected Aliyun/GHCR namespace. Explicit CI image overrides remain supported.
+To reuse a local Rust toolchain image, set `RUST_BUILDER_IMAGE` to an
+amd64 image with a clean source workspace. The build copies the current checkout
+and reuses the Cargo registry and target caches. Set `CARGO_MIRROR` to an empty
+value in the mainland profile to use an existing crates.io cache.
 The normal E2E build does not rebuild Anvil or Solana from source.
 Aliyun Python uses `python:3.12-slim-amd64`; the existing ARM64-only
 `python:3.12-slim` tag is preserved for other consumers.
@@ -259,8 +274,8 @@ including `.git`, at the pinned version/revision. `RUST_BUILDER_IMAGE` and
 Debian Trixie Slim bases; the Dockerfile retains source and dependency lockfiles
 in the output image. A macOS build through `util/images.py` selects ARM64 for
 this component without changing the other E2E images. Follow the audited
-Dockerfile example with `E2E_IMAGE_NETWORK=NON_GFW` for an ARM64 source build:
-the current Aliyun Rust/Debian base tags contain AMD64 only. The normal E2E
+Dockerfile example with `E2E_IMAGE_NETWORK=NON_GFW` for an ARM64 source build
+using the official multi-architecture bases. The normal E2E
 uses the already-published native ARM64 Solana image and does not require
 this expensive source build.
 

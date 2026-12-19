@@ -520,14 +520,7 @@ async fn session_tokens_never_cross_the_gateway_principal_boundary() {
     headers.clear();
     headers.insert(header::AUTHORIZATION, format!("Bearer {sso}").parse().unwrap());
     assert!(tokens.bearer_session(&headers).is_err());
-    assert!(AuthenticatedPrincipalContext::from_gateway_headers(
-        &headers,
-        "authorization",
-        "principal_id",
-        "principal_kind",
-        "authguard_group_ids"
-    )
-    .is_err());
+    assert!(AuthenticatedPrincipalContext::from_gateway_headers(&headers).is_err());
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(AUTHGUARD_VERIFIER.as_bytes()));
     let query = url::form_urlencoded::Serializer::new(String::new())
         .extend_pairs([

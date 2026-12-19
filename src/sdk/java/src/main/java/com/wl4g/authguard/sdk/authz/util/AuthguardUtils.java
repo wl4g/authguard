@@ -19,11 +19,13 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.GeneralSecurityException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Objects;
 import java.util.StringJoiner;
 import javax.crypto.Mac;
@@ -310,9 +312,12 @@ public final class AuthguardUtils {
       }
     }
 
-    List<String> path = Arrays.asList(parts[6].split("/"));
-    if (path.isEmpty() || path.stream().anyMatch(String::isEmpty)) {
-      throw new IllegalArgumentException("empty resource path segment: " + raw);
+    List<String> path = Arrays.asList(parts[6].split("/", -1));
+    if (path.stream().anyMatch(segment ->
+        segment.isEmpty() || segment.equals(".") || segment.equals("..")
+            || segment.chars().anyMatch(value ->
+                value <= 32 || value == 127 || "%\\?#:".indexOf(value) >= 0))) {
+      throw new IllegalArgumentException("non-canonical resource path segment: " + raw);
     }
     for (int i = 0; i < path.size(); i++) {
       String segment = path.get(i);
@@ -323,7 +328,7 @@ public final class AuthguardUtils {
         throw new IllegalArgumentException("partial wildcard is not supported: " + segment);
       }
     }
-    return new UrnPattern(parts[2], parts[3], parts[4], parts[5], path);
+    return new UrnPattern(parts[2], parts[4], parts[3], parts[5], path);
   }
 
   public static SqlScope currentScopeForTable(
@@ -365,6 +370,13 @@ public final class AuthguardUtils {
       List<AuthguardTypes.EntitlementAccessRecord> records,
       String table,
       ResourceSqlMapping mapping) {
+    return observeScopeCompilation(records.size(), 0, () -> compileEntitlementScopeInternal(records, table, mapping));
+  }
+
+  private static SqlScope compileEntitlementScopeInternal(
+      List<AuthguardTypes.EntitlementAccessRecord> records,
+      String table,
+      ResourceSqlMapping mapping) {
     if (!validSqlIdentifier(table)) {
       throw new IllegalArgumentException("unsafe SQL table identifier: " + table);
     }
@@ -379,26 +391,39 @@ public final class AuthguardUtils {
       List<String> clauses = new ArrayList<>();
       List<String> args = new ArrayList<>();
       if (!compileSegment(mapping.service(), pattern.service(), clauses, args)
-          || !compileSegment(mapping.tenant(), pattern.tenant(), clauses, args)
+          || !compileSegment(mapping.tenant(), pattern.project(), clauses, args)
           || !compileSegment(mapping.region(), pattern.region(), clauses, args)) {
         continue;
       }
       List<String> path = pattern.path();
-      for (int index = 0; index + 1 < path.size(); index += 2) {
+      int step = filter == null ? 2 : 1;
+      Set<String> mappedFields = new HashSet<>();
+      for (int index = 0; index + 1 < path.size(); index += step) {
         String field = path.get(index);
         String value = path.get(index + 1);
-        if ("*".equals(field) || "**".equals(field) || "*".equals(value) || "**".equals(value)) {
+        if ("*".equals(field) || "**".equals(field)) {
           continue;
         }
-        String column =
-            filter != null && filter.fieldMap().containsKey(field)
-                ? filter.fieldMap().get(field)
-                : field;
+        String column = field;
+        if (filter != null) {
+          column = filter.fieldMap().get(field);
+          if (column == null) {
+            continue;
+          }
+          if (!mappedFields.add(field)) {
+            throw new IllegalArgumentException("ambiguous resource mapping: " + record.urn());
+          }
+        }
         if (!validSqlIdentifier(column)) {
           throw new IllegalArgumentException("unsafe SQL column identifier: " + column);
         }
-        clauses.add(column + " = ?");
-        args.add(value);
+        if (!"*".equals(value) && !"**".equals(value)) {
+          clauses.add(column + " = ?");
+          args.add(value);
+        }
+      }
+      if (filter != null && mappedFields.size() != filter.fieldMap().size()) {
+        continue;
       }
       scopes.add(
           clauses.isEmpty()
@@ -452,21 +477,25 @@ public final class AuthguardUtils {
   }
 
   public static SqlScope compileScope(ResourceSqlMapping mapping, List<String> allow, List<String> deny) {
+    return observeScopeCompilation(allow.size(), deny.size(), () -> compileScopeInternal(mapping, allow, deny));
+  }
+
+  private static SqlScope observeScopeCompilation(int allowCount, int denyCount, java.util.function.Supplier<SqlScope> compile) {
     long started = System.nanoTime();
     logDebug(
         "authguard.sql_scope.compile.started",
         "allow_count",
-        allow.size(),
+        allowCount,
         "deny_count",
-        deny.size());
+        denyCount);
     try {
-      SqlScope scope = compileScopeInternal(mapping, allow, deny);
+      SqlScope scope = compile.get();
       logDebug(
           "authguard.sql_scope.compile.succeeded",
           "allow_count",
-          allow.size(),
+          allowCount,
           "deny_count",
-          deny.size(),
+          denyCount,
           "scope_kind",
           scopeKind(scope),
           "parameter_count",
@@ -478,9 +507,9 @@ public final class AuthguardUtils {
       logDebug(
           "authguard.sql_scope.compile.failed",
           "allow_count",
-          allow.size(),
+          allowCount,
           "deny_count",
-          deny.size(),
+          denyCount,
           "error_category",
           errorCategory(error),
           "duration_ms",
@@ -568,7 +597,7 @@ public final class AuthguardUtils {
     List<String> clauses = new ArrayList<>();
     List<String> args = new ArrayList<>();
     if (!compileSegment(mapping.service(), pattern.service(), clauses, args)
-        || !compileSegment(mapping.tenant(), pattern.tenant(), clauses, args)
+        || !compileSegment(mapping.tenant(), pattern.project(), clauses, args)
         || !compileSegment(mapping.region(), pattern.region(), clauses, args)
         || !compilePath(mapping.path(), pattern.path(), clauses, args)) {
       return null;

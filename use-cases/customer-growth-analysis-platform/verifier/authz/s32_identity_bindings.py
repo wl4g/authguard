@@ -88,17 +88,25 @@ class E2ES32IdentityBindingsVerifier(BaseVerifier):
                         credential="admin",
                     )
                     if canonical:
-                        self._api_http(
-                            self.authz_port,
-                            "/api/v1/principals/" + canonical["id"],
-                            method="DELETE",
-                        )
+                        self.retire_projection(canonical["id"])
         finally:
-            self._api_http(
+            status, body = self._api_http(
                 self.authz_port,
                 "/api/v1/principals/" + principal["id"],
-                method="DELETE",
             )
+            assert status == 200 and json.loads(body)["status"] == principal["status"]
+
+    def retire_projection(self, principal_id):
+        path = "/api/v1/principals/" + principal_id
+        status, body = self._api_http(self.authz_port, path, method="DELETE")
+        assert status == 409, (status, body)
+        assert json.loads(body)["code"] == "principal_still_referenced"
+        status, body = self._api_http(
+            self.authz_port, path, method="PATCH", json_body={"status": "DISABLED"}
+        )
+        assert status == 200, (status, body)
+        status, body = self._api_http(self.authz_port, path)
+        assert status == 200 and json.loads(body)["status"] == "DISABLED"
 
     def search(self, provider, text, kind="USER", *, limit=20, cursors=None):
         status, body = self._api_http(
@@ -395,10 +403,7 @@ class E2ES32IdentityBindingsVerifier(BaseVerifier):
                     )
                 assert self.directory("user/" + identifier)[0] == 404
             for principal in projections:
-                status, _ = self._api_http(
-                    self.authz_port, "/api/v1/principals/" + principal, method="DELETE"
-                )
-                assert status in (200, 204)
+                self.retire_projection(principal)
         self.details.append(
-            "Real custom IdP APIs enforce read/write credentials, immutable generated IDs, parameterized searches, ETag conflicts and stable local UUIDv7 Principal mapping across mutable email/employee/username changes and disable/reactivation; subjects are cleaned through their owning APIs."
+            "Custom IdP APIs enforce read/write credentials, immutable IDs, ETags and stable canonical mappings across directory changes. External test subjects are removed through their owning APIs. Their canonical Principals are disabled and retained for audit."
         )

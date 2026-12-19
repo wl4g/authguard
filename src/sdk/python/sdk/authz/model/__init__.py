@@ -97,7 +97,7 @@ class UrnPattern:
     partition: str
     region: str
     service: str
-    tenant: str
+    project: str
     path: tuple[str, ...]
 
 

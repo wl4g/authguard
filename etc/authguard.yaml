@@ -62,11 +62,6 @@ mgmt:
 # The Generic Application Storage database configuration.
 storage:
   provider: SQLite
-  bootstrap_policy:
-    revision: 0
-    actions: []
-    roles: []
-    role_bindings: []
   sqlite:
     url: "sqlite://authguard.db"
     max_connections: 1
@@ -108,7 +103,7 @@ cache:
     read_from_replica: false
 
 # Shared application definitions for Web, AuthN and AuthZ.
-# applications:
+# backend-apps:
   # example-app:
   #   hosts:
   #   - app.example-app.com
@@ -537,25 +532,10 @@ authz:
     #   allow_insecure_http: false
   # JWT verification belongs to the Gateway; every Principal must still exist
   # and be active in canonical IAM storage before authorization can succeed.
-  identity:
-    token_header: authorization
-    principal_id_claim: principal_id
-    principal_kind_claim: principal_kind
-    groups_claim: authguard_group_ids
-  # Platform-owned resource requests and one-step decisions; this does not grant actions.
+  # Employee access requests and project-scoped approvals.
   entitlement:
     enabled: false
     environment: dev
-    # L0 defines the policy-record schema. L1 is the API or business resource catalog
-    # for one service and must pass L0 validation before registration.
-    schema_file: /etc/authz/schema/entitlement.v1.schema.json
-    definitions_file: /etc/authz/entitlement.base.yaml
-    # System bootstrap approvers: stable Authguard USER Principal IDs, with no
-    # email or employee-number correlation. Additional approvers are managed at
-    # runtime through /api/v1/entitlement/approvers; bootstrap entries cannot be
-    # removed through that API.
-    bootstrap_approvers:
-    - 019c3a51-0000-7000-8000-000000000001
     tls:
       enabled: true
       trust_ca_cert_base64: "${AG_AUTHZ_ENTITLEMENT_TLS_CA}"

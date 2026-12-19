@@ -4,7 +4,9 @@ use sqlx::PgPool;
 
 mod support;
 
-use support::storage_contract::assert_repository_contract;
+use support::storage_contract::{
+    assert_repository_contract, assert_shared_policy_contract, MARK_POLICY_SHARED,
+};
 
 #[tokio::test]
 #[ignore = "requires a disposable AUTHGUARD_TEST_POSTGRES_URL database"]
@@ -18,10 +20,10 @@ async fn postgres_implements_the_normalized_authorization_repository_contract() 
     };
     let pool = PgPool::connect(&url).await.expect("connect PostgreSQL schema inspector");
     sqlx::raw_sql(
-        "DROP TABLE IF EXISTS iam_federation_provider, iam_entitlement_grant, \
-         iam_entitlement_request, iam_entitlement_definition, iam_entitlement_approver, \
-         iam_credential, iam_principal_identity, iam_role_binding, \
-         iam_role_action, iam_role, iam_action, iam_principal CASCADE",
+        "DROP TABLE IF EXISTS _migration, iam_authn_federation_provider, iam_authz_binding, \
+         iam_authz_binding_request, iam_authz_policy, iam_authz_approver, \
+         iam_authn_credential, iam_authn_principal_link, \
+         iam_authz_role_policy, iam_authz_role, iam_principal, iam_project CASCADE",
     )
     .execute(&pool)
     .await
@@ -46,20 +48,26 @@ async fn postgres_implements_the_normalized_authorization_repository_contract() 
     assert_eq!(
         tables,
         vec![
-            "iam_action",
-            "iam_credential",
-            "iam_entitlement_approver",
-            "iam_entitlement_definition",
-            "iam_entitlement_grant",
-            "iam_entitlement_request",
+            "iam_authn_credential",
+            "iam_authn_federation_provider",
+            "iam_authn_principal_link",
+            "iam_authz_approver",
+            "iam_authz_binding",
+            "iam_authz_binding_request",
+            "iam_authz_policy",
+            "iam_authz_role",
+            "iam_authz_role_policy",
             "iam_principal",
-            "iam_principal_identity",
-            "iam_role",
-            "iam_role_action",
-            "iam_role_binding",
-            "iam_federation_provider",
+            "iam_project",
         ]
     );
 
     assert_repository_contract(&repository).await;
+    assert_shared_policy_contract(&repository, async {
+        assert_eq!(
+            sqlx::query(MARK_POLICY_SHARED).execute(&pool).await.unwrap().rows_affected(),
+            1
+        );
+    })
+    .await;
 }

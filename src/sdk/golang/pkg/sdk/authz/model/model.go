@@ -30,16 +30,16 @@ type AccessGrantSet struct {
 }
 
 type AccessContext struct {
-	Version           int      `json:"version"`
-	PrincipalID       string   `json:"principal_id"`
-	Action            string   `json:"action"`
-	ResourceURN       string   `json:"resource_urn"`
+	Version           int                       `json:"version"`
+	PrincipalID       string                    `json:"principal_id"`
+	Action            string                    `json:"action"`
+	ResourceURN       string                    `json:"resource_urn"`
 	AllowResourceURNs []string                  `json:"allow_resource_urns"`
 	DenyResourceURNs  []string                  `json:"deny_resource_urns"`
 	Entitlement       []EntitlementAccessRecord `json:"entitlement"`
 	PolicyRevision    uint64                    `json:"policy_revision"`
-	IssuedAtEpochSec  uint64   `json:"issued_at_epoch_seconds"`
-	ExpiresAtEpochSec uint64   `json:"expires_at_epoch_seconds"`
+	IssuedAtEpochSec  uint64                    `json:"issued_at_epoch_seconds"`
+	ExpiresAtEpochSec uint64                    `json:"expires_at_epoch_seconds"`
 }
 
 func NewAccessContext(
@@ -103,7 +103,7 @@ type URNPattern struct {
 	Partition string
 	Region    string
 	Service   string
-	Tenant    string
+	Project   string
 	Path      []string
 }
 

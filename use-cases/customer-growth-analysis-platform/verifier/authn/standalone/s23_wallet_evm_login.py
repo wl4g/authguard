@@ -266,7 +266,7 @@ class E2ES23WalletEvmLoginVerifier(WalletProtocolVerifier):
                 "explicitly linked CAIP identities did not retain their primary account"
             )
         rows = self.postgres_scalar(
-            "SELECT provider || '|' || issuer || '|' || subject || '|' || claims::text FROM iam_principal_identity WHERE provider='wallet' ORDER BY subject;"
+            "SELECT provider || '|' || issuer || '|' || subject || '|' || claims::text FROM iam_authn_principal_link WHERE provider='wallet' ORDER BY subject;"
         ).splitlines()
         if not rows or any((not row.startswith("wallet|caip-122|") for row in rows)):
             raise RuntimeError(
@@ -286,7 +286,7 @@ class E2ES23WalletEvmLoginVerifier(WalletProtocolVerifier):
             )
         if (
             self.postgres_scalar(
-                "SELECT COUNT(*) FROM iam_credential c JOIN iam_principal_identity i ON (i.provider,i.issuer,i.subject)=(c.identity_provider,c.identity_issuer,c.identity_subject) WHERE i.provider='wallet';"
+                "SELECT COUNT(*) FROM iam_authn_credential c JOIN iam_authn_principal_link i ON (i.provider,i.issuer,i.subject)=(c.identity_provider,c.identity_issuer,c.identity_subject) WHERE i.provider='wallet';"
             )
             != "0"
         ):

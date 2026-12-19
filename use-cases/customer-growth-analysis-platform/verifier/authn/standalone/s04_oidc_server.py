@@ -98,6 +98,14 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                             self.uuid_storage,
                         ),
                         (
+                            "Business policy API enforces project ownership and preserves version IDs",
+                            self.business_policy_import,
+                        ),
+                        (
+                            "Project approval delegates authorize a bound policy and preserve revocation history",
+                            self.policy_approval,
+                        ),
+                        (
                             "Chromium login/callback/reload/logout and styled layouts",
                             self.browser,
                         ),
@@ -171,7 +179,268 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
         ):
             assert self.http(path)[0] == 404, path
 
+    def business_policy_import(self):
+        base = "/auth/management/api/v1"
+        headers = {"Authorization": "Bearer " + self.admin_token}
+        policy = {
+            "urn": "urn:iam:default:customer-growth:global:analytics:jobs/*",
+            "scope": "job.delete",
+            "method": "DELETE",
+        }
+
+        def publish(policies, auth=headers):
+            return self.http(base + "/policy", method="PUT", json_body={"policies": policies}, headers=auth)
+
+        assert publish([policy], {})[0] == 401
+        assert publish([policy])[0] == 400
+        status, _, _ = self.http(
+            base + "/projects/analytics",
+            method="PUT",
+            json_body={"display_name": "Analytics", "boundaries": [{"service": "customer-growth"}]},
+            headers=headers,
+        )
+        assert status == 204
+        status, normalized, _ = publish([policy])
+        assert status == 200 and normalized["policies"][0]["statements"][0]["effect"] == "ALLOW"
+
+        def versions():
+            query = "SELECT version FROM iam_authz_policy WHERE scope = 'job.delete' ORDER BY version"
+            if self.backend == "postgres":
+                return [int(value) for value in self.pg_query(query).splitlines() if value.strip()]
+            with sqlite3.connect(self.database) as connection:
+                return [row[0] for row in connection.execute(query)]
+
+        assert publish(normalized["policies"])[0] == 200 and versions() == [1]
+        second = policy | {"version": 2, "statements": [{"effect": "DENY"}]}
+        outside = policy | {"urn": "urn:iam:default:sigbot:global:analytics:jobs/*"}
+        reserved = policy | {"urn": "urn:iam:default:authguard:global:system:jobs/*"}
+        assert publish([second, outside])[0] == 400 and versions() == [1]
+        assert publish([reserved])[0] == 400
+        assert publish([second])[0] == 200 and versions() == [1, 2]
+        status, document, _ = self.http(base + "/policy?published=true", headers=headers)
+        assert status == 200
+        assert sorted(p["version"] for p in document["policies"] if p["scope"] == policy["scope"]) == [1, 2]
+        assert len([p for p in document["policies"] if ":authguard:global:system:" in p["urn"]]) == 103
+
+
+    def policy_approval(self):
+        api = "/auth/management/api/v1"
+        approvals = api + "/entitlement"
+        admin = {"Authorization": "Bearer " + self.admin_token}
+        employee = {"Authorization": "Bearer " + self.user_token}
+        job_path = "/customer-growth/jobs/policy-only"
+        business = employee | {"Host": "tenant-a.test"}
+        policy = {
+            "urn": "urn:iam:global:tenant-api:global:tenant-a:" + job_path.lstrip("/"),
+            "method": "GET",
+            "scope": "job.policy-read",
+        }
+        reviewer_id = self.bootstrap_account("policy-reviewer", "Policy reviewer")
+        browser = self.new_opener()
+        assert self.http(
+            "/auth/password/verify",
+            json_body={"login": "policy-reviewer", "password": self.password},
+            opener=browser,
+        )[0] == 200
+        status, credentials, _ = self.http(
+            "/auth/oidc/token", form=self.authorization(opener=browser), opener=browser,
+        )
+        assert status == 200, status
+        reviewer_auth = {"Authorization": "Bearer " + credentials["access_token"]}
+        status, reviewer, _ = self.http(approvals + "/me", headers=reviewer_auth)
+        assert status == 200 and reviewer["principal_id"] == reviewer_id, (status, reviewer)
+
+        def create_project(project):
+            return self.http(
+                api + "/projects/" + project,
+                method="PUT",
+                headers=admin,
+                json_body={
+                    "display_name": project,
+                    "boundaries": [{
+                        "service": "tenant-api",
+                        "partition": "global",
+                        "hosts": [],
+                    }],
+                    "request_config": {"max_duration_seconds": 3600},
+                },
+            )
+
+        def publish(version):
+            return self.http(api + "/policy", method="PUT", headers=admin, json_body={"policies": [version]})
+
+        def delegate(project, headers=admin):
+            return self.http(
+                approvals + "/approvers",
+                headers=headers,
+                json_body={"principal_id": reviewer_id, "project": project},
+            )
+
+        assert create_project("other-project")[0] == 204
+        assert publish(policy)[0] == 200
+        assert self.http(job_path, headers=business, opener=self.new_opener())[0] == 403
+        assert delegate("tenant-a", reviewer_auth)[0] == 401
+        status, delegation, _ = delegate("other-project")
+        assert status == 201, delegation
+        application = {"project": "tenant-a", "service": "tenant-api", "scope": policy["scope"], "reason": "On-call operations"}
+        result = self.http(approvals + "/requests", headers=employee, json_body=application)
+        assert result[0] == 400, result
+        status, record, _ = self.http(
+            approvals + "/requests", headers=employee, json_body=application | {"duration_seconds": 1800},
+        )
+        assert status == 201 and record["project"] == "tenant-a", (status, record)
+        decision_path = approvals + "/requests/" + record["id"] + "/decision"
+        assert self.http(decision_path, headers=reviewer_auth, json_body={"approved": True})[0] == 403
+        status, delegation, _ = delegate("tenant-a")
+        assert status == 201, (status, delegation)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(
+                lambda _: self.http(decision_path, headers=reviewer_auth, json_body={"approved": True}, opener=self.new_opener()),
+                range(2),
+            ))
+        assert sorted(result[0] for result in results) == [200, 409], results
+        status, grants, _ = self.http(approvals + "/grants", headers=employee)
+        grants = [grant for grant in grants if grant["scope"] == policy["scope"]]
+        assert status == 200 and len(grants) == 1 and grants[0]["expires_at"], (status, grants)
+        assert self.http(job_path, headers=business, opener=self.new_opener())[0] == 200
+        assert self.http(
+            approvals + "/approvers/" + reviewer_id + "?project=tenant-a",
+            method="DELETE",
+            headers=admin,
+        )[0] == 204
+        assert self.http(job_path, headers=business, opener=self.new_opener())[0] == 200
+        next_version = policy | {"version": 2, "statements": [{"effect": "DENY"}]}
+        assert publish(next_version)[0] == 200
+        assert self.http(job_path, headers=business, opener=self.new_opener())[0] == 200
+        assert publish(policy | {"active": False})[0] == 200
+        assert self.http(job_path, headers=business, opener=self.new_opener())[0] == 403
+        assert self.http(approvals + "/grants/" + grants[0]["id"], method="DELETE", headers=admin)[0] == 204
+        self.details.append(f"{self.backend}: scoped delegation, atomic approval, pinned policy revision and revocation verified")
+        self.role_policy_approval(reviewer_id, reviewer_auth, employee, admin)
+        self.collection_policy(admin, employee)
+
+    def collection_policy(self, admin, employee):
+        api = "/auth/management/api/v1"
+        path = "/customer-growth/jobs/reports/entries"
+        urn = "urn:iam:global:tenant-api:global:tenant-a:" + path.lstrip("/")
+        business = employee | {"Host": "tenant-a.test"}
+        policy = {
+            "urn": urn + "/**",
+            "scope": "reports.read",
+            "method": "GET",
+            "resource_mapping": {"table": "reports", "field_map": {"entries": "report_id"}},
+        }
+        assert self.http(
+            api + "/policy", method="PUT", headers=admin, json_body={"policies": [policy]},
+        )[0] == 200
+        principal = self.registration["principal"]["principalId"]
+        for report in ("first", "second"):
+            status, result, _ = self.http(
+                api + "/entitlement/grants",
+                headers=admin,
+                json_body={
+                    "principal_id": principal,
+                    "project": "tenant-a",
+                    "scope": policy["scope"],
+                    "resource_urn": urn + "/" + report,
+                },
+            )
+            assert status == 201, (status, result)
+        assert self.http(path, headers=business, opener=self.new_opener())[0] == 200
+        assert self.http(path + "/first", headers=business, opener=self.new_opener())[0] == 200
+        assert self.http(path + "/third", headers=business, opener=self.new_opener())[0] == 403
+        blocked = policy | {"version": 2, "statements": [{"effect": "DENY"}]}
+        assert self.http(
+            api + "/policy", method="PUT", headers=admin, json_body={"policies": [blocked]},
+        )[0] == 200
+        status, result, _ = self.http(
+            api + "/entitlement/grants",
+            headers=admin,
+            json_body={
+                "principal_id": principal,
+                "project": "tenant-a",
+                "scope": policy["scope"],
+                "resource_urn": urn + "/second",
+            },
+        )
+        assert status == 201, (status, result)
+        assert self.http(path, headers=business, opener=self.new_opener())[0] == 200
+        assert self.http(path + "/first", headers=business, opener=self.new_opener())[0] == 200
+        assert self.http(path + "/second", headers=business, opener=self.new_opener())[0] == 403
+
+    def role_policy_approval(self, reviewer, reviewer_auth, employee, admin):
+        api = "/auth/management/api/v1"
+        access = api + "/entitlement"
+        business = employee | {"Host": "tenant-a.test"}
+        role_path = "/customer-growth/jobs/role-test"
+        replacement_path = "/customer-growth/jobs/new-role"
+        records = [
+            {
+                "urn": "urn:iam:global:tenant-api:global:tenant-a:" + path.lstrip("/"),
+                "scope": scope,
+                "method": "GET",
+            }
+            for path, scope in ((role_path, "role.test"), (replacement_path, "role.new"))
+        ]
+        assert self.http(api + "/policy", method="PUT", headers=admin, json_body={"policies": records})[0] == 200
+        policies = self.http(api + "/policy?published=true", headers=admin)[1]["policies"]
+        ids = {entry["scope"]: entry["id"] for entry in policies}
+        definition = {
+            "project": "tenant-a",
+            "name": "Scoped test role",
+            "policy_ids": [ids["role.test"]],
+            "request_config": {"max_duration_seconds": 1800},
+        }
+
+        def publish(role):
+            return self.http(api + "/roles", headers=admin, json_body=role)
+
+        status, role, _ = publish(definition)
+        assert status == 201, (status, role)
+        assert publish(definition)[1]["id"] == role["id"]
+        assert publish(definition | {"policy_ids": [ids["role.new"]]})[0] == 400
+        status, second, _ = publish(definition | {"version": 2, "policy_ids": [ids["role.new"]]})
+        assert status == 201 and second["id"] != role["id"], (status, second)
+        status, delegation, _ = self.http(
+            access + "/approvers", headers=admin,
+            json_body={"principal_id": reviewer, "project": "tenant-a", "role_id": role["id"]},
+        )
+        assert status == 201, (status, delegation)
+        status, application, _ = self.http(
+            access + "/requests", headers=employee,
+            json_body={"project": "tenant-a", "role_id": role["id"], "duration_seconds": 900, "reason": "Test a role revision"},
+        )
+        assert status == 201 and application["role_id"] == role["id"], (status, application)
+        status, decision, _ = self.http(
+            access + "/requests/" + application["id"] + "/decision",
+            headers=reviewer_auth, json_body={"approved": True},
+        )
+        assert status == 200 and decision["status"] == "APPROVED", (status, decision)
+        binding_list = self.http(api + "/role-bindings?published=true", headers=admin)[1]["role_bindings"]
+        granted = next(binding for binding in binding_list if binding["role_id"] == role["id"])
+        assert self.http(role_path, headers=business, opener=self.new_opener())[0] == 200
+        assert self.http(replacement_path, headers=business, opener=self.new_opener())[0] == 403
+        assert publish(definition | {"active": False})[0] == 201
+        assert self.http(role_path, headers=business, opener=self.new_opener())[0] == 403
+        assert self.http(api + "/role-bindings/" + granted["id"] + "?published=true", method="DELETE", headers=admin)[0] == 204
+
+
+    def grant_reader(self, principal_id, headers):
+        status, binding, _ = self.http(
+            "/auth/management/api/v1/role-bindings",
+            headers=headers,
+            json_body={
+                "principal_id": principal_id,
+                "project": "tenant-a",
+                "role_id": self.reader_role,
+                "resource_urn": self.read_resource,
+            },
+        )
+        assert status == 201, (status, binding)
+        return binding
+
     def uuid_storage(self):
+        api = "/auth/management/api/v1"
         headers = {"Authorization": "Bearer " + self.admin_token}
 
         console_config = yaml.safe_load(self.config_path.read_text())
@@ -184,65 +453,59 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                 "--config",
                 console_path,
                 "console",
-                "policy",
-                "get",
+                "status",
             )
         )
-        assert '"actions"' in output, "console must use the verified HTTPS API"
+        assert '"policy_revision"' in output, "console must use the verified HTTPS API"
 
-        def create(path, body):
-            revision = self.http("/auth/management/api/v1/policy", headers=headers)[1][
-                "revision"
-            ]
-            status, response, _ = self.http(
-                "/auth/management/api/v1/" + path,
-                json_body=body,
-                headers=headers | {"If-Match": str(revision)},
-            )
-            assert status == 201, (status, response)
-            return response["resource"]
-
-        create(
-            "actions",
-            {
-                "identifier": "access.read",
-                "route_matchers": [
-                    {
-                        "id": "workload-read",
-                        "methods": ["GET"],
-                        "hosts": ["localhost"],
-                        "path": "/customer-growth/jobs/{job_id}",
-                        "resource_urn": "urn:iam:global:global:tenant-api:tenant-a:workspace/default/job/{job_id}",
-                        "parent_urns": [],
-                    }
-                ],
+        status, result, _ = self.http(
+            api + "/projects/tenant-a",
+            method="PUT",
+            headers=headers,
+            json_body={
+                "display_name": "tenant-a",
+                "boundaries": [{
+                    "service": "tenant-api",
+                    "partition": "global",
+                    "hosts": ["localhost", "tenant-a.test"],
+                }],
+                "request_config": {"max_duration_seconds": 3600},
             },
         )
-        role = create("roles", {"name": "Reader", "action_ids": ["access.read"]})
+        assert status == 204, (status, result)
+        base = "urn:iam:global:tenant-api:global:tenant-a:customer-growth/jobs/"
+        status, result, _ = self.http(
+            api + "/policy",
+            method="PUT",
+            headers=headers,
+            json_body={"policies": [{"scope": "access.read", "urn": base + "*", "method": "GET"}]},
+        )
+        assert status == 200, (status, result)
+        status, published, _ = self.http(api + "/policy?published=true", headers=headers)
+        assert status == 200, (status, published)
+        policy_id = next(item["id"] for item in published["policies"] if item["scope"] == "access.read")
+        status, role, _ = self.http(
+            api + "/roles",
+            headers=headers,
+            json_body={"name": "Reader", "project": "tenant-a", "policy_ids": [policy_id]},
+        )
+        assert status == 201, (status, role)
         self.reader_role = role["id"]
-        resource = "urn:iam:global:global:tenant-api:tenant-a:workspace/default/job/daily"
-        self.read_resource = resource
-        binding = create(
-            "role-bindings",
-            {
-                "principal_id": "019c3a51-0000-7000-8000-000000000001",
-                "role_id": role["id"],
-                "effect": "ALLOW",
-                "resource_urn": resource,
-                "conditions": {},
-            },
-        )
+        self.read_resource = base + "daily"
+        workload = "019c3a51-0000-7000-8000-000000000001"
+        binding = self.grant_reader(workload, headers)
         assert uuid.UUID(role["id"]).version == uuid.UUID(binding["id"]).version == 7
         status, decision, _ = self.http(
-            "/auth/management/api/v1/authorize",
+            api + "/authorize",
             json_body={
-                "principal_id": "019c3a51-0000-7000-8000-000000000001",
+                "principal_id": workload,
                 "action": "access.read",
-                "resource_urn": resource,
+                "resource_urn": self.read_resource,
+                "context": {"requestMethod": "GET"},
             },
             headers=headers,
         )
-        assert status == 200 and decision["allowed"]
+        assert status == 200 and decision["allowed"], (status, decision)
         before = self.business_hits
         status, job, _ = self.http(
             "/customer-growth/jobs/daily",
@@ -291,16 +554,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
         assert (
             self.business_hits == before + 1
         ), "Denied requests reached the business service"
-        create(
-            "role-bindings",
-            {
-                "principal_id": self.registration["principal"]["principalId"],
-                "role_id": role["id"],
-                "effect": "ALLOW",
-                "resource_urn": resource,
-                "conditions": {},
-            },
-        )
+        self.grant_reader(self.registration["principal"]["principalId"], headers)
         assert (
             self.http(
                 "/customer-growth/jobs/daily",
@@ -324,18 +578,19 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
         )
         tables = (
             "iam_principal",
-            "iam_principal_identity",
-            "iam_credential",
-            "iam_action",
-            "iam_role",
-            "iam_role_action",
-            "iam_role_binding",
+            "iam_authn_principal_link",
+            "iam_authn_credential",
+            "iam_authz_policy",
+            "iam_authz_role",
+            "iam_authz_role_policy",
+            "iam_authz_binding",
         )
         for table in tables:
+            column = "role_id" if table == "iam_authz_role_policy" else "id"
             if self.backend == "sqlite":
                 with sqlite3.connect(self.database) as database:
                     rows = database.execute(
-                        f"SELECT id, typeof(id), length(id) FROM {table}"
+                        f"SELECT {column}, typeof({column}), length({column}) FROM {table}"
                     ).fetchall()
                     assert rows and all(
                         type == "blob"
@@ -346,7 +601,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                     assert not database.execute("PRAGMA foreign_key_check").fetchall()
             else:
                 rows = self.pg_query(
-                    f"SELECT id, pg_typeof(id), pg_column_size(id) FROM {table}"
+                    f"SELECT {column}, pg_typeof({column}), pg_column_size({column}) FROM {table}"
                 ).splitlines()
                 assert rows and all(
                     uuid.UUID(row.split("|")[0]).version == 7
@@ -580,7 +835,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
             evidence,
         )
 
-    def authorization(self, expected_error=None, **overrides):
+    def authorization(self, expected_error=None, opener=None, **overrides):
         verifier = secrets.token_urlsafe(48)
         challenge = (
             base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
@@ -598,7 +853,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
             "nonce": "authguard-nonce",
         }
         query.update(overrides)
-        status, _, headers = self.http("/auth/oidc/authorize?" + parse.urlencode(query))
+        status, _, headers = self.http("/auth/oidc/authorize?" + parse.urlencode(query), opener=opener)
         assert status == 303
         result = parse.parse_qs(parse.urlsplit(headers["Location"]).query)
         if expected_error:
@@ -692,7 +947,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
         if self.backend == "sqlite":
             with sqlite3.connect(self.database) as database:
                 database.execute(
-                    "INSERT INTO iam_principal_identity(id,principal_id,provider,issuer,subject) VALUES (?,?,'ldap','authguard:authn:ldap',?)",
+                    "INSERT INTO iam_authn_principal_link(id,principal_id,provider,issuer,subject) VALUES (?,?,'ldap','authguard:authn:ldap',?)",
                     (
                         uuid.UUID("019c3a51-0000-7000-8000-000000000003").bytes,
                         uuid.UUID(principal).bytes,
@@ -701,7 +956,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                 )
         else:
             self.pg_query(
-                f"INSERT INTO iam_principal_identity(id,principal_id,provider,issuer,subject) VALUES ('019c3a51-0000-7000-8000-000000000003','{principal}','ldap','authguard:authn:ldap','{self.ldap_uuid}');"
+                f"INSERT INTO iam_authn_principal_link(id,principal_id,provider,issuer,subject) VALUES ('019c3a51-0000-7000-8000-000000000003','{principal}','ldap','authguard:authn:ldap','{self.ldap_uuid}');"
             )
         directory = {"login": "ldap-retention-analyst", "password": self.ldap_user_password}
         assert (
@@ -1073,7 +1328,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
         assert self.federation_management("/customer-oauth", method="DELETE")[0] == 204
         status, registered, _ = self.federation_management()
         assert status == 200 and {entry["id"] for entry in registered} == {"customer-oidc", "customer-saml"}
-        statement = "SELECT CAST(config_json AS TEXT) FROM iam_federation_provider WHERE id = 'customer-oidc'"
+        statement = "SELECT CAST(config_json AS TEXT) FROM iam_authn_federation_provider WHERE name = 'customer-oidc'"
         if self.backend == "sqlite":
             with sqlite3.connect(self.database) as database:
                 row = database.execute(statement).fetchone()[0]
@@ -1426,21 +1681,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                             ] == ["saml"]
                             assert uuid.UUID(claims["sub"]).version == 7
                             headers = {"Authorization": "Bearer " + self.admin_token}
-                            revision = self.http(
-                                "/auth/management/api/v1/policy", headers=headers
-                            )[1]["revision"]
-                            status, _, _ = self.http(
-                                "/auth/management/api/v1/role-bindings",
-                                headers=headers | {"If-Match": str(revision)},
-                                json_body={
-                                    "principal_id": claims["sub"],
-                                    "role_id": self.reader_role,
-                                    "effect": "ALLOW",
-                                    "resource_urn": self.read_resource,
-                                    "conditions": {},
-                                },
-                            )
-                            assert status == 201
+                            self.grant_reader(claims["sub"], headers)
                             assert (
                                 self.http(
                                     "/customer-growth/jobs/daily",
@@ -1452,6 +1693,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                                 )[0]
                                 == 200
                             )
+                            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                             image = self.evidence_path(
                                 self._active_case_id, f"saml_{self.backend}_390", "png"
                             )

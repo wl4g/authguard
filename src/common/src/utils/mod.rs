@@ -1,15 +1,14 @@
 use thiserror::Error;
 
 pub mod context;
-pub mod http_matcher;
 pub mod jwt;
 pub mod policy_urn;
 pub mod protocol;
+pub mod shutdown;
 pub mod sql;
 pub mod tls;
 
 pub use context::*;
-pub use http_matcher::{resolve_route, CompiledHttpRoute, HttpMappingError, ResolvedHttpRoute};
 pub use policy_urn::*;
 pub use protocol::access_context_v1;
 pub use sql::*;

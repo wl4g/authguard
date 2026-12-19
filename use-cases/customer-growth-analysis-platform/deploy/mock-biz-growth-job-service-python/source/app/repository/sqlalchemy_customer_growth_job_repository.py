@@ -84,8 +84,9 @@ class CustomerGrowthJobRepository:
         scope: SqlScope,
         criteria: CustomerGrowthJobQueryCriteria,
     ) -> list[CustomerGrowthJobEntity]:
-        clauses = [scope.where]
+        clauses = [f"({scope.where})"]
         args: list[str] = list(scope.args)
+        _add_equals(clauses, args, "job_id", criteria.job_id)
         _add_equals(clauses, args, "workspace_id", criteria.workspace_id)
         _add_equals(clauses, args, "project_id", criteria.project_id)
         _add_equals(clauses, args, "status", criteria.status)

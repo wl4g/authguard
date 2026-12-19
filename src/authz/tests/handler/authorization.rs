@@ -152,7 +152,7 @@ fn gateway_credentials_do_not_cross_the_business_cookie_boundary() {
         query: None,
         headers: HeaderMap::new(),
         source_ip: None,
-        secure_transport: true,
+        secure_transport: Some(true),
     };
     assert_eq!(request.business_cookies(), None);
     request.headers.insert("cookie", HeaderValue::from_static("authguard_token=canonical; business_session=keep; authguard_sso=as-session; preference=dark"));

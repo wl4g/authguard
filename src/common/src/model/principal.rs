@@ -21,7 +21,7 @@ pub struct IamPrincipalInfo {
     pub authorization_state: BTreeMap<String, Value>,
 }
 
-/// Binding persisted in `iam_principal_identity`.
+/// Binding persisted in `iam_authn_principal_link`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct IamPrincipalIdentityInfo {
     #[sqlx(try_from = "uuid::Uuid")]

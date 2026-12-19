@@ -294,38 +294,46 @@ def parse_urn_pattern(raw: str) -> UrnPattern:
         if not segment or ("*" in segment and segment != "*"):
             raise ValueError(f"invalid authguard urn segment: {raw}")
     path = tuple(parts[6].split("/"))
-    if not path or any(not segment for segment in path):
-        raise ValueError(f"empty resource path segment: {raw}")
+    if any(
+        segment in {"", ".", ".."}
+        or any(char in "%\\?#:" or ord(char) <= 32 or ord(char) == 127 for char in segment)
+        for segment in path
+    ):
+        raise ValueError(f"non-canonical resource path segment: {raw}")
     for index, segment in enumerate(path):
         if segment == "**" and index != len(path) - 1:
             raise ValueError("** is only allowed as final path segment")
         if "*" in segment and segment not in {"*", "**"}:
             raise ValueError(f"partial wildcard is not supported: {segment}")
-    return UrnPattern(parts[2], parts[3], parts[4], parts[5], path)
+    return UrnPattern(parts[2], parts[4], parts[3], parts[5], path)
 
 
 def compile_scope(mapping: ResourceSqlMapping, allow: Sequence[str], deny: Sequence[str]) -> SqlScope:
+    return _observe_scope_compilation(len(allow), len(deny), lambda: _compile_scope(mapping, allow, deny))
+
+
+def _observe_scope_compilation(allow_count: int, deny_count: int, compile_predicate: Callable[[], SqlScope]) -> SqlScope:
     started = time.perf_counter()
     _log_debug(
         "authguard.sql_scope.compile.started",
-        allow_count=len(allow),
-        deny_count=len(deny),
+        allow_count=allow_count,
+        deny_count=deny_count,
     )
     try:
-        scope = _compile_scope(mapping, allow, deny)
+        scope = compile_predicate()
     except (ValueError, TypeError) as error:
         _log_debug(
             "authguard.sql_scope.compile.failed",
-            allow_count=len(allow),
-            deny_count=len(deny),
+            allow_count=allow_count,
+            deny_count=deny_count,
             error_category=error_category(error),
             duration_ms=int((time.perf_counter() - started) * 1000),
         )
         raise
     _log_debug(
         "authguard.sql_scope.compile.succeeded",
-        allow_count=len(allow),
-        deny_count=len(deny),
+        allow_count=allow_count,
+        deny_count=deny_count,
         scope_kind=_scope_kind(scope),
         parameter_count=len(scope.args),
         duration_ms=int((time.perf_counter() - started) * 1000),
@@ -393,7 +401,7 @@ def _compile_pattern(mapping: ResourceSqlMapping, pattern: UrnPattern) -> SqlSco
     args: list[str] = []
     if not _compile_segment(mapping.service, pattern.service, clauses, args):
         return None
-    if not _compile_segment(mapping.tenant, pattern.tenant, clauses, args):
+    if not _compile_segment(mapping.tenant, pattern.project, clauses, args):
         return None
     if not _compile_segment(mapping.region, pattern.region, clauses, args):
         return None
@@ -511,6 +519,14 @@ def scope_for_table(
 def compile_entitlement_scope(
     records: Sequence[EntitlementAccessRecord], table: str, mapping: ResourceSqlMapping
 ) -> SqlScope:
+    return _observe_scope_compilation(
+        len(records), 0, lambda: _compile_entitlement_scope(records, table, mapping)
+    )
+
+
+def _compile_entitlement_scope(
+    records: Sequence[EntitlementAccessRecord], table: str, mapping: ResourceSqlMapping
+) -> SqlScope:
     if not _valid_identifier(table):
         raise ValueError(f"unsafe SQL table identifier: {table}")
     scopes: list[tuple[list[str], list[str]]] = []
@@ -524,23 +540,31 @@ def compile_entitlement_scope(
         args: list[str] = []
         if not _compile_segment(mapping.service, pattern.service, clauses, args):
             continue
-        if not _compile_segment(mapping.tenant, pattern.tenant, clauses, args):
+        if not _compile_segment(mapping.tenant, pattern.project, clauses, args):
             continue
         if not _compile_segment(mapping.region, pattern.region, clauses, args):
             continue
-        for index in range(0, len(pattern.path) - 1, 2):
+        step = 1 if resource_filter else 2
+        mapped_fields: set[str] = set()
+        for index in range(0, len(pattern.path) - 1, step):
             field, value = pattern.path[index], pattern.path[index + 1]
-            if field in {"*", "**"} or value in {"*", "**"}:
+            if field in {"*", "**"}:
                 continue
-            column = (
-                resource_filter.field_map.get(field, field)
-                if resource_filter
-                else field
-            )
+            column = field
+            if resource_filter:
+                if field not in resource_filter.field_map:
+                    continue
+                if field in mapped_fields:
+                    raise ValueError(f"ambiguous resource mapping: {record.urn}")
+                mapped_fields.add(field)
+                column = resource_filter.field_map[field]
             if not _valid_identifier(column):
                 raise ValueError(f"unsafe SQL column identifier: {column}")
-            clauses.append(f"{column} = ?")
-            args.append(value)
+            if value not in {"*", "**"}:
+                clauses.append(f"{column} = ?")
+                args.append(value)
+        if resource_filter and len(mapped_fields) != len(resource_filter.field_map):
+            continue
         scopes.append((clauses, args))
     if not scopes:
         return SqlScope("0=1", ())

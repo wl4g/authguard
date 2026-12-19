@@ -121,8 +121,8 @@ Rust `AuthguardAuthzClient::from_env()?.for_application("business-app")?`, and
 Go `entry.ForApplication("business-app")`. The returned adapter verifies the
 internal JWT against that ID; deployment supplies only
 `AUTHGUARD__SDK__AUTHZ__TOKEN_PUBLIC_KEY_BASE64`. The shared AuthGuard runtime
-`applications` registry uses the same application ID, owns its trusted hosts and
-Hosted Login presentation, and is exposed by Helm as `authguard.applications`.
+`backend-apps` registry uses the same application ID, owns its trusted hosts and
+Hosted Login presentation, and is exposed by Helm as `authguard.backend-apps`.
 Scope-only adapters without application selection remain usable for callers that
 already enforce the internal JWT boundary outside the SDK.
 

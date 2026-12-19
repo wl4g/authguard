@@ -333,8 +333,8 @@ class OidcTopology:
         password_hash = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1).hash(self.password)
         statements = [
             ("INSERT INTO iam_principal(id,kind,display_name) VALUES (?,'USER',?)", [principal, display_name]),
-            ("INSERT INTO iam_principal_identity(id,principal_id,provider,issuer,subject) VALUES (?,?,'standalone','authguard:standalone',?)", [identity, principal, str(subject)]),
-            ("INSERT INTO iam_credential(id,principal_id,identity_provider,identity_issuer,identity_subject,kind,credential_key,secret_data) VALUES (?,?,'standalone','authguard:standalone',?,'password',?,?)", [credential, principal, str(subject), login, password_hash]),
+            ("INSERT INTO iam_authn_principal_link(id,principal_id,provider,issuer,subject) VALUES (?,?,'standalone','authguard:standalone',?)", [identity, principal, str(subject)]),
+            ("INSERT INTO iam_authn_credential(id,principal_id,identity_provider,identity_issuer,identity_subject,kind,credential_key,secret_data) VALUES (?,?,'standalone','authguard:standalone',?,'password',?,?)", [credential, principal, str(subject), login, password_hash]),
         ]
         if self.backend == "sqlite":
             with sqlite3.connect(self.database) as database:
@@ -359,12 +359,12 @@ class OidcTopology:
                     (uuid.UUID(principal).bytes,),
                 )
                 database.execute(
-                    "INSERT INTO iam_principal_identity(id,principal_id,provider,issuer,subject) VALUES (?,?,'workload','e2e','worker')",
+                    "INSERT INTO iam_authn_principal_link(id,principal_id,provider,issuer,subject) VALUES (?,?,'workload','e2e','worker')",
                     (uuid.UUID(identity).bytes, uuid.UUID(principal).bytes),
                 )
         else:
             self.pg_query(
-                f"INSERT INTO iam_principal(id,kind,display_name) VALUES ('{principal}','WORKLOAD','worker'); INSERT INTO iam_principal_identity(id,principal_id,provider,issuer,subject) VALUES ('{identity}','{principal}','workload','e2e','worker');"
+                f"INSERT INTO iam_principal(id,kind,display_name) VALUES ('{principal}','WORKLOAD','worker'); INSERT INTO iam_authn_principal_link(id,principal_id,provider,issuer,subject) VALUES ('{identity}','{principal}','workload','e2e','worker');"
             )
 
     def start_pdp(self, stack):
@@ -730,6 +730,13 @@ class OidcTopology:
         config["authz"]["scope_delivery"][
             "direct_context_hmac_key"
         ] = secrets.token_urlsafe(32)
+        config["authz"]["entitlement"].update(
+            enabled=True,
+            tls={
+                "enabled": True,
+                "trust_ca_cert_base64": base64.b64encode(self.ca.read_bytes()).decode(),
+            },
+        )
         config["cache"]["provider"] = "Memory"
         self.federation_management_port = self.free_port()
         config["mgmt"]["enabled"] = True
@@ -830,9 +837,9 @@ class OidcTopology:
                 },
             },
         )
-        config["applications"] = {
+        config["backend-apps"] = {
             "biz-app": {
-                "hosts": ["localhost"],
+                "hosts": ["localhost", "tenant-a.test"],
                 "display_name": "Authguard OIDC E2E",
                 "return_uris": [self.origin + "/**"],
             }

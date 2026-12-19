@@ -31,7 +31,7 @@ pub enum PrincipalHandlerError {
     Disabled(String),
     #[error("principal `{0}` kind does not match the authenticated context")]
     KindMismatch(String),
-    #[error("principal `{0}` is still referenced by a role binding")]
+    #[error("principal `{0}` is still referenced by IAM records")]
     Referenced(String),
     #[error("external identity is already bound to another Principal")]
     IdentityConflict,

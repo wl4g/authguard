@@ -139,7 +139,16 @@ class E2EAuthguardConfig:
                         )
                     infrastructure.wait_for_deployment(deployment)
 
+            # Process readiness can precede the gateway's upstream health check.
+            probes = []
             if "authn" in roles:
+                probes.append(("/.well-known/authn.json", {}))
+            if "authz" in roles:
+                probes.append((
+                    "/auth/management/api/v1/status",
+                    {"Authorization": "Bearer " + E2EOtherDefinitions.AUTHGUARD_API_TOKEN},
+                ))
+            for path, headers in probes:
                 with case._forward_service(case._envoy_proxy_service(), 8082) as port:
                     deadline = time.monotonic() + 120
                     while time.monotonic() < deadline:
@@ -147,7 +156,8 @@ class E2EAuthguardConfig:
                             status, _ = case._http(
                                 port,
                                 E2EOtherDefinitions.AUTHN_HOST,
-                                "/.well-known/authn.json",
+                                path,
+                                headers=headers,
                             )
                             if status == 200:
                                 break
@@ -155,9 +165,7 @@ class E2EAuthguardConfig:
                             pass
                         time.sleep(0.2)
                     else:
-                        raise RuntimeError(
-                            "Gateway did not recover its AuthN metadata route"
-                        )
+                        raise RuntimeError(f"Gateway did not recover {path}")
 
         try:
             # A fault fixture fits the same single-replica resource envelope as production.

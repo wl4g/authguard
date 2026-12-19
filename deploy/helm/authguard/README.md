@@ -114,7 +114,7 @@ canonical JWT validation followed by `ext_authz`; AuthZ receives only Principal,
 resource, action, and context. Configure providers, wallet RPC mappings, and
 external storage by overriding that one runtime configuration block.
 
-For Hosted Login, set `authguard.applications` with each
+For Hosted Login, set `authguard.backend-apps` with each
 trusted business host, display name, optional `/auth/assets/...` logo/theme,
 and HTTPS `return_uris`. The chart overlays that map onto the runtime
 configuration, including when `authguard.authguard-config` is replaced. Keep
@@ -145,7 +145,7 @@ authguard:
   theme:
     files: files/authguard-theme/*
   authguard:
-    applications:
+    backend-apps:
       example-app:
         hosts: [app.example.com]
         display_name: Example App
@@ -351,8 +351,6 @@ hops explicitly; the managed edge defaults to using the actual downstream peer.
 
 ### Employee resource entitlement
 
-Keep `authz.entitlement.enabled: false` until the platform owns a reviewed L0 schema, L1 policy records and bootstrap approver. Set the enabled runtime block in `authguard.authguard-config`, use canonical USER Principal IDs in `bootstrap_approvers` (deployment root approvers), and configure verified TLS trust for the existing AuthN `/auth/session` endpoint. Additional approvers are managed at runtime through `/api/v1/entitlement/approvers`; bootstrap entries cannot be removed through that API.
+The Chart mounts the [AuthGuard System Manifest](../../../etc/authz/entitlement.base.yaml) at `authguard.entitlement.mountPath`. AuthZ reconciles the reserved AuthGuard policies from this manifest at startup. Register business projects through the authenticated `PUT /api/v1/projects/{project}` API and import business policies using JSON at `PUT /api/v1/policy`.
 
-The image packages [the L0 schema](../../../etc/authz/schema/entitlement.v1.schema.json) and [the L1 catalog for AuthGuard's AuthN and AuthZ APIs](../../../etc/authz/entitlement.base.yaml). The Chart renders that catalog into the `<fullname>-entitlement` ConfigMap and mounts it at `authguard.entitlement.mountPath` (default `/etc/authz/entitlement.yaml`). To deploy a business catalog, add the complete L1 file at `files/entitlement/entitlement-<environment>.yaml` in the Chart and select it with `--set authguard.environment=dev|staging|pprd|prod`. AuthZ validates the selected L1 catalog with L0 at startup and reports the failing instance path if registration is rejected.
-
-The Web `/auth/profile` page and the independent `authguard/Profile` / `ProfileMenuItem` remotes provide employee requests and single-step approvals. Employee APIs use a canonical USER session; a management API key cannot impersonate an employee. Approvals grant no functional actions and preserve explicit denies. See the [architecture contract](../../../docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md) for directory ownership and scope lifetime boundaries.
+Enable `authz.entitlement` in `authguard.authguard-config` to expose employee requests and approvals. Configure TLS trust for the AuthN `/auth/session` endpoint. Set request duration limits on the project and delegate approval with the management API at `/api/v1/entitlement/approvers`. The `authguard/Profile` and `ProfileMenuItem` remotes use canonical USER sessions. Keep the management API credential server-side. See the [architecture contract](../../../docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md) for binding and revocation semantics.

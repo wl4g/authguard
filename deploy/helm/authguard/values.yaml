@@ -253,7 +253,7 @@ authguard:
     # Mount path of the L1 definitions inside AuthZ.
     mountPath: /etc/authz/entitlement.yaml
   # Shared application identities, trusted hosts and Hosted Login presentation.
-  applications: {}
+  backend-apps: {}
   # Process-level diagnostics shared by AuthN and AuthZ. These endpoints are
   # internal and never routed through the public Gateway.
   mgmt:
@@ -467,11 +467,6 @@ authguard:
     # The Generic Application Storage database configuration.
     storage:
       provider: Postgres
-      bootstrap_policy:
-        revision: 0
-        actions: []
-        roles: []
-        role_bindings: []
       sqlite:
         url: "sqlite:///tmp/authguard.db"
         max_connections: 1
@@ -988,18 +983,10 @@ authguard:
           allow_insecure_http: false
       # JWT verification belongs to the Gateway; every Principal must still exist
       # and be active in canonical IAM storage before authorization can succeed.
-      identity:
-        token_header: authorization
-        principal_id_claim: principal_id
-        principal_kind_claim: principal_kind
-        groups_claim: authguard_group_ids
       # The consumes scope granted URNs resources APIs for biz apps.
       entitlement:
         enabled: false
         environment: dev
-        schema_file: /etc/authz/schema/entitlement.v1.schema.json
-        definitions_file: /etc/authz/entitlement.yaml
-        bootstrap_approvers: [019c3a51-0000-7000-8000-000000000001]
         tls:
           enabled: true
           trust_ca_cert_base64: "${AG_AUTHZ_ENTITLEMENT_TLS_CA}"

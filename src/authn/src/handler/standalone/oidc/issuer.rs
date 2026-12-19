@@ -6,6 +6,7 @@ use crate::provider::ProviderError;
 use anyhow::Context as _;
 use authguard_common::cache::ICache;
 use authguard_common::config::{AuthnProperties, OidcClientAuthMethod, OidcClientProperties};
+use authguard_common::config::{PRINCIPAL_GROUPS_CLAIM, PRINCIPAL_ID_CLAIM, PRINCIPAL_KIND_CLAIM};
 use authguard_common::model::{AuthenticatedPrincipalContext, AuthenticationResult};
 use authguard_common::utils::jwt::{
     load_signing_key, public_key_jwk_components, public_key_pem, verify, JwtSigningKey,
@@ -226,9 +227,9 @@ impl OidcIssuer {
             ("iss".to_string(), json!(self.config.canonical.token.issuer)),
             ("aud".to_string(), audience),
             ("sub".to_string(), json!(principal.principal_id)),
-            ("principal_id".to_string(), json!(principal.principal_id)),
-            ("principal_kind".to_string(), json!(principal.kind.as_str())),
-            ("authguard_group_ids".to_string(), json!(principal.stable_group_ids)),
+            (PRINCIPAL_ID_CLAIM.to_string(), json!(principal.principal_id)),
+            (PRINCIPAL_KIND_CLAIM.to_string(), json!(principal.kind.as_str())),
+            (PRINCIPAL_GROUPS_CLAIM.to_string(), json!(principal.stable_group_ids)),
             ("amr".to_string(), json!(principal.amr)),
             ("auth_time".to_string(), json!(auth_time)),
             ("iat".to_string(), json!(now)),
@@ -416,7 +417,7 @@ impl OidcIssuer {
             serde_json::from_slice(&payload).map_err(|_| TokenError::InvalidToken)?;
         let claims = claims.as_object().ok_or(TokenError::InvalidToken)?;
         let principal_id = claims
-            .get("principal_id")
+            .get(PRINCIPAL_ID_CLAIM)
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
             .ok_or(TokenError::InvalidToken)?;
@@ -514,7 +515,7 @@ impl OidcIssuer {
 
         let claims = &authentication.external_identity.claims;
         principal.stable_group_ids = claims
-            .get("authguard_group_ids")
+            .get(PRINCIPAL_GROUPS_CLAIM)
             .and_then(OidcIssuer::group_values)
             .filter(|groups| {
                 groups.len() <= MAX_GROUPS
@@ -587,9 +588,9 @@ impl OidcIssuer {
                 | "access_token"
                 | "refresh_token"
                 | "authorization_code"
-                | "principal_id"
-                | "principal_kind"
-                | "authguard_group_ids"
+                | PRINCIPAL_ID_CLAIM
+                | PRINCIPAL_KIND_CLAIM
+                | PRINCIPAL_GROUPS_CLAIM
                 | "acr"
                 | "amr"
                 | "authguardOrigin"

@@ -117,7 +117,7 @@ class E2ES26MobileLinkingVerifier(AuthnProtocolVerifier):
             self.expect_error(status, payload, 429, "mobile_link_locked")
 
         binding = self.postgres_scalar(
-            "SELECT principal_id FROM iam_principal_identity "
+            "SELECT principal_id FROM iam_authn_principal_link "
             f"WHERE provider='mobile' AND subject='{self._sql(phone)}';"
         )
         assert binding == primary.principal_id, binding

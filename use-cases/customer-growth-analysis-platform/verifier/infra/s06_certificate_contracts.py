@@ -119,11 +119,11 @@ class E2ES06CertificateContractsVerifier(BaseVerifier):
             "business-b": {"hosts": ["b.example.com"], "display_name": "Shared Business",
                            "return_uris": ["https://b.example.com/**"]},
         }
-        resources = self.resources({"authguard": {"applications": applications}})
+        resources = self.resources({"authguard": {"backend-apps": applications}})
         configmap = next(item for item in resources if "authguard.yaml" in item.get("data", {}))
         runtime = yaml.safe_load(configmap["data"]["authguard.yaml"])
-        assert runtime["applications"] == applications
-        assert "applications" not in runtime["authn"]["canonical"]
+        assert runtime["backend-apps"] == applications
+        assert "backend-apps" not in runtime["authn"]["canonical"]
         clients = runtime["authn"]["standalone"]["oidc_server"]["clients"]
         public_keys = {name: client["jwks"] for name, client in clients.items() if client.get("jwks")}
         assert public_keys and all(

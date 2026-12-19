@@ -17,18 +17,13 @@ pub use crate::utils::{
 };
 pub use credential::{CredentialIdentity, CredentialKind, CredentialModelError, IamCredential};
 pub use entitlement::{
-    EntitlementAccess, EntitlementAccessRecord, EntitlementApprover, EntitlementConditions,
-    EntitlementDefinitions, EntitlementGrant, EntitlementMatch, EntitlementMatchError,
-    EntitlementRecord, EntitlementRequest, EntitlementRequestContext, EntitlementRequestStatus,
-    HttpConditions, HttpMatch, MatchOp, ResourceFilter, TimeWindow,
+    BindingRestriction, EntitlementAccess, EntitlementAccessRecord, EntitlementApprover,
+    EntitlementConditions, EntitlementGrant, EntitlementRequest, EntitlementRequestContext,
+    EntitlementRequestStatus, HttpConditions, HttpMatch, MatchOp, ResourceFilter, TimeWindow,
 };
 pub use identity::{
     gateway_token, AuthenticatedPrincipalContext, AuthenticationResult, BoundIdentity,
     ExternalIdentity, ExternalIdentityKey, IdentityError, IdentityModelError,
 };
-pub use policy::IamPolicyInfo;
 pub use principal::{IamPrincipalIdentityInfo, IamPrincipalInfo, PrincipalKind, PrincipalStatus};
-pub use role::{
-    AuthorizationDecision, AuthorizationRequest, AuthorizationScope, Effect, HttpRouteMatcher,
-    IamActionInfo, IamRoleBindingInfo, IamRoleInfo,
-};
+pub use role::{AuthorizationDecision, AuthorizationRequest, AuthorizationScope, Effect};

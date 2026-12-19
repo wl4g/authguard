@@ -3,25 +3,72 @@
 mod entitlement;
 mod entitlement_postgres;
 mod entitlement_sqlite;
+mod principal_postgres;
+mod principal_sqlite;
+mod role;
 mod role_postgres;
 mod role_sqlite;
 
+use crate::model::policy::{PolicyManifest, ProjectDefinition, PublishedPolicy};
+use crate::model::role::{PublishedRole, PublishedRoleBinding, RoleDefinition};
 use async_trait::async_trait;
 use thiserror::Error;
 
 use crate::model::{
-    ExternalIdentityKey, IamPolicyInfo, IamPrincipalIdentityInfo, IamPrincipalInfo, PrincipalStatus,
+    ExternalIdentityKey, IamPrincipalIdentityInfo, IamPrincipalInfo, PrincipalStatus,
 };
 
-pub use entitlement::{EntitlementConflict, EntitlementRepository};
+pub use entitlement::{
+    EntitlementApprovalRequired, EntitlementConflict, EntitlementRepository,
+    EntitlementRestrictionInvalid,
+};
 pub use role_postgres::AuthzPostgresRepository;
 pub use role_sqlite::AuthzSqliteRepository;
+
+const CATALOG_REVISION: &str = "SELECT COALESCE(MAX(stamp), 0) FROM (
+    SELECT MAX(updated_at) AS stamp FROM iam_authz_policy UNION ALL
+    SELECT MAX(updated_at) FROM iam_authz_role UNION ALL
+    SELECT MAX(updated_at) FROM iam_project UNION ALL
+    SELECT MAX(COALESCE(revoked_at, granted_at)) FROM iam_authz_binding
+) AS catalog";
 
 #[async_trait]
 pub trait PolicyRepository: Send + Sync {
     async fn ping(&self) -> anyhow::Result<()>;
-    async fn load(&self) -> anyhow::Result<IamPolicyInfo>;
-    async fn replace(&self, policy: &IamPolicyInfo) -> anyhow::Result<()>;
+    async fn revision(&self) -> anyhow::Result<u64>;
+    async fn published_definitions(&self) -> anyhow::Result<Vec<PublishedPolicy>> {
+        Ok(Vec::new())
+    }
+    async fn publish_role(&self, _role: &RoleDefinition) -> anyhow::Result<PublishedRole> {
+        anyhow::bail!("published roles are unavailable")
+    }
+    async fn published_roles(&self) -> anyhow::Result<Vec<PublishedRole>> {
+        Ok(Vec::new())
+    }
+    async fn grant_role(&self, _binding: &PublishedRoleBinding) -> anyhow::Result<bool> {
+        anyhow::bail!("published role bindings are unavailable")
+    }
+    async fn replace_role_binding(
+        &self,
+        old_id: &str,
+        binding: &PublishedRoleBinding,
+    ) -> anyhow::Result<bool>;
+    async fn published_role_bindings(&self) -> anyhow::Result<Vec<PublishedRoleBinding>> {
+        Ok(Vec::new())
+    }
+    async fn revoke_role(&self, _id: &str, _actor: &str, _now: i64) -> anyhow::Result<bool> {
+        anyhow::bail!("published role bindings are unavailable")
+    }
+    async fn import_policies(&self, _manifest: &PolicyManifest) -> anyhow::Result<()> {
+        anyhow::bail!("policy import is unavailable")
+    }
+    async fn register_project(
+        &self,
+        _key: &str,
+        _project: &ProjectDefinition,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!("project registration is unavailable")
+    }
 }
 
 #[async_trait]
@@ -68,7 +115,7 @@ pub trait PrincipalRepository: Send + Sync {
 pub struct PrincipalIdentityConflict;
 
 #[derive(Debug, Error, PartialEq, Eq)]
-#[error("principal `{id}` is referenced by one or more role bindings")]
+#[error("principal `{id}` is still referenced by IAM records")]
 pub struct PrincipalReferenced {
     pub id: String,
 }

@@ -25,6 +25,9 @@ class CustomerGrowthJobController:
     def delete_job(self, job_id: int) -> None:
         self._service.delete_job(job_id)
 
+    def scoped_job(self, method: str, workspace: str, project: str, job: str):
+        return self._service.scoped_job(method, workspace, project, job)
+
     def list_visible_jobs(
         self,
         request: CustomerGrowthJobSearchRequest,

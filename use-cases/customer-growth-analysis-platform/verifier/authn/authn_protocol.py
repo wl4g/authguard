@@ -257,42 +257,42 @@ class AuthnProtocolVerifier(BaseVerifier):
             query,
             {
                 "identity_binding_count": (
-                    "(SELECT count(*) FROM authguard.iam_principal_identity)",
+                    "(SELECT count(*) FROM authguard.iam_authn_principal_link)",
                     13,
                     None,
                 ),
                 "credential_count": (
-                    "(SELECT count(*) FROM authguard.iam_credential)",
+                    "(SELECT count(*) FROM authguard.iam_authn_credential)",
                     3,
                     None,
                 ),
                 "social_binding_count": (
-                    "(SELECT count(*) FROM authguard.iam_principal_identity WHERE provider IN ('oauth2:github','oauth2:google','oauth2:wechat','oauth2:wecom','oauth2:qq','oauth2:entraid'))",
+                    "(SELECT count(*) FROM authguard.iam_authn_principal_link WHERE provider IN ('oauth2:github','oauth2:google','oauth2:wechat','oauth2:wecom','oauth2:qq','oauth2:entraid'))",
                     6,
                     6,
                 ),
                 "active_password_count": (
-                    "(SELECT count(*) FROM authguard.iam_credential WHERE kind='password' AND revoked_at IS NULL)",
+                    "(SELECT count(*) FROM authguard.iam_authn_credential WHERE kind='password' AND revoked_at IS NULL)",
                     1,
                     None,
                 ),
                 "active_totp_count": (
-                    "(SELECT count(*) FROM authguard.iam_credential WHERE kind='totp' AND revoked_at IS NULL)",
+                    "(SELECT count(*) FROM authguard.iam_authn_credential WHERE kind='totp' AND revoked_at IS NULL)",
                     1,
                     None,
                 ),
                 "active_webauthn_count": (
-                    "(SELECT count(*) FROM authguard.iam_credential WHERE kind='webauthn' AND revoked_at IS NULL)",
+                    "(SELECT count(*) FROM authguard.iam_authn_credential WHERE kind='webauthn' AND revoked_at IS NULL)",
                     1,
                     None,
                 ),
                 "wallet_namespace_count": (
-                    "(SELECT count(DISTINCT split_part(subject, ':', 1)) FROM authguard.iam_principal_identity WHERE provider='wallet' AND subject ~ '^(eip155|solana|bip122):[^:]+:.+$')",
+                    "(SELECT count(DISTINCT split_part(subject, ':', 1)) FROM authguard.iam_authn_principal_link WHERE provider='wallet' AND subject ~ '^(eip155|solana|bip122):[^:]+:.+$')",
                     3,
                     3,
                 ),
                 "noncanonical_standalone_subject_count": (
-                    "(SELECT count(*) FROM authguard.iam_principal_identity WHERE provider='standalone' AND subject !~ '^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')",
+                    "(SELECT count(*) FROM authguard.iam_authn_principal_link WHERE provider='standalone' AND subject !~ '^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')",
                     0,
                     0,
                 ),
@@ -303,10 +303,10 @@ class AuthnProtocolVerifier(BaseVerifier):
         tables = self.postgres_scalar(
             "SELECT string_agg(table_name, ',') FROM information_schema.tables WHERE table_schema='authguard' AND (table_name LIKE 'iam_%credential%' OR table_name LIKE 'iam_%wallet%' OR table_name LIKE 'iam_%challenge%' OR table_name LIKE 'iam_%passkey%');"
         )
-        assert tables == "iam_credential"
+        assert tables == "iam_authn_credential"
         providers = set(
             self.postgres_scalar(
-                "SELECT string_agg(DISTINCT provider, ',') FROM iam_principal_identity;"
+                "SELECT string_agg(DISTINCT provider, ',') FROM iam_authn_principal_link;"
             ).split(",")
         )
         required = {
@@ -337,14 +337,14 @@ class AuthnProtocolVerifier(BaseVerifier):
         issuer, subject = map(self._sql, (issuer, external["subject"]))
         source = self._sql(provider)
         existing = self.postgres_scalar(
-            f"SELECT principal_id FROM iam_principal_identity WHERE provider='{source}' AND issuer='{issuer}' AND subject='{subject}';"
+            f"SELECT principal_id FROM iam_authn_principal_link WHERE provider='{source}' AND issuer='{issuer}' AND subject='{subject}';"
         )
         if existing:
             principal_id = existing
         else:
             principal_id = self.postgres_scalar(
                 f"WITH principal AS (INSERT INTO iam_principal(id,kind,display_name,status) VALUES (uuidv7(),'USER','{source} login fixture','ACTIVE') RETURNING id), "
-                f"binding AS (INSERT INTO iam_principal_identity(id,principal_id,provider,issuer,subject) SELECT uuidv7(),id,'{source}','{issuer}','{subject}' FROM principal RETURNING principal_id) SELECT principal_id FROM binding;"
+                f"binding AS (INSERT INTO iam_authn_principal_link(id,principal_id,provider,issuer,subject) SELECT uuidv7(),id,'{source}','{issuer}','{subject}' FROM principal RETURNING principal_id) SELECT principal_id FROM binding;"
             )
         self.allow_business_access(principal_id)
         return principal_id
@@ -352,43 +352,33 @@ class AuthnProtocolVerifier(BaseVerifier):
     def allow_business_access(self, principal_id: str) -> None:
         """Use the real management API to publish a read-only fixture grant."""
         with self._forward_service(self.authguard_authz_service, 9090) as port:
-            status, body = self._api_http(port, "/api/v1/policy")
-            self._expect_status("read active authorization catalog", status, 200)
-            policy = json.loads(body)
-            name = "e2e-authn-protocol-reader"
-            role = next(
-                (role for role in policy["roles"] if role["name"] == name), None
+            status, body = self._api_http(port, "/api/v1/roles?published=true")
+            self._expect_status("resolve the project collection role", status, 200)
+            role_id = next(
+                (
+                    role["id"] for role in json.loads(body)["roles"]
+                    if role["name"] == E2EOtherDefinitions.JOB_LIST_ROLE
+                    and role["project"] == "example-corp"
+                    and role["active"]
+                ),
+                None,
             )
-            if role is None:
-                role = {
-                    "id": self.postgres_scalar("SELECT uuidv7();"),
-                    "name": name,
-                    "action_ids": ["customer-growth.job.read"],
-                }
-                policy["roles"].append(role)
-            if any(
-                binding["principal_id"] == principal_id
-                and binding["role_id"] == role["id"]
-                for binding in policy["role_bindings"]
-            ):
-                return
-            policy["role_bindings"].append(
-                {
-                    "principal_id": principal_id,
-                    "role_id": role["id"],
-                    "effect": "ALLOW",
-                    "resource_urn": "urn:iam:global:*:customer-growth:example-corp:**",
-                }
-            )
-            status, body = self._api_http(
+            if role_id is None:
+                raise RuntimeError("Scenario 30 did not publish the active example-corp collection role")
+            status, _ = self._api_http(
                 port,
-                "/api/v1/policy",
-                method="PUT",
-                headers={"If-Match": str(policy["revision"])},
-                json_body=policy,
+                "/api/v1/role-bindings",
+                method="POST",
+                json_body={
+                    "principal_id": principal_id,
+                    "project": "example-corp",
+                    "role_id": role_id,
+                    "resource_urn": E2EOtherDefinitions.CUSTOMER_GROWTH_URN
+                    + E2EOtherDefinitions.RETENTION_JOBS[1:] + "/**",
+                },
             )
-            self._expect_status("publish protocol reader grant", status, 200)
-            assert json.loads(body)["revision"] > policy["revision"]
+            if status != 409:
+                self._expect_status("publish protocol reader grant", status, 201)
 
     def verify_business_access(self, login: AuthenticatedLogin) -> None:
         """Both browser-cookie and service-bearer transports traverse Envoy/PDP/SQL."""
@@ -400,7 +390,7 @@ class AuthnProtocolVerifier(BaseVerifier):
                     ("cookie", {"Cookie": "authguard_token=" + login.access_token}),
                 ):
                     status, body = self._http(
-                        port, host, "/customer-growth/jobs", headers=headers
+                        port, host, E2EOtherDefinitions.RETENTION_JOBS, headers=headers
                     )
                     self._expect_status(
                         f"{component}: {transport} login reaches scoped business query",
@@ -409,7 +399,12 @@ class AuthnProtocolVerifier(BaseVerifier):
                     )
                     rows = json.loads(body)
                     assert isinstance(rows, list) and rows
-                    assert all(row["tenant_id"] == "example-corp" for row in rows)
+                    assert all(
+                        row["tenant_id"] == "example-corp"
+                        and row["workspace_id"] == "customer-insights"
+                        and row["project_id"] == "retention-analytics"
+                        for row in rows
+                    )
         self.details.append(
             "Five real business stacks enforced the published Principal grant with both cookie and bearer JWTs."
         )

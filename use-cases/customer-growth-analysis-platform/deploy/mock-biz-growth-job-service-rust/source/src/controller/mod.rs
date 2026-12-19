@@ -69,6 +69,16 @@ impl CustomerGrowthJobController {
         self.service.delete_job(access, id).await
     }
 
+    pub(super) async fn scoped_job(
+        &self,
+        access: &RequestAccess,
+        action: &str,
+        key: (String, String, String),
+    ) -> anyhow::Result<Option<CustomerGrowthJobDto>> {
+        let (workspace, project, job) = key;
+        self.service.scoped_job(access, action, workspace, project, job).await
+    }
+
     /// Lists customer growth jobs visible to the current user.
     ///
     /// # Errors

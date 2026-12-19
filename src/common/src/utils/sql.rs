@@ -144,7 +144,7 @@ impl ResourceSqlMapping {
         if !compile_segment(&self.service, &pattern.service, &mut clauses, &mut params) {
             return Ok(None);
         }
-        if !compile_segment(&self.tenant, &pattern.tenant, &mut clauses, &mut params) {
+        if !compile_segment(&self.tenant, &pattern.project, &mut clauses, &mut params) {
             return Ok(None);
         }
         if !compile_segment(&self.region, &pattern.region, &mut clauses, &mut params) {

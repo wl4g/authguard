@@ -17,13 +17,9 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
     notification_host = "e2e-authguard-notification.customer-growth.local"
     notification_path = "/notifications/customer-growth"
     notification_action = "customer-growth.notification.send"
-    notification_resource = (
-        "urn:iam:global:global:notification:example-corp:channel/customer-growth"
-    )
+    project = "workload-sa-contract"
     analysis_action = "customer-growth.analysis.execute"
-    analysis_resource = (
-        "urn:iam:global:global:customer-growth:example-corp:analysis/customer-growth"
-    )
+    analysis_path = "/customer-growth/jobs/analysis/execute"
 
     def verifier(self, context):
         return self.execute(self._run)
@@ -58,94 +54,104 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
             return json.loads(body)
 
     def publish_policy(self, user):
+        operations = (
+            (self.notification_action, self.project, "notification", self.notification_path),
+            (
+                self.analysis_action,
+                "example-corp",
+                "customer-growth",
+                self.analysis_path,
+            ),
+        )
         with self._forward_service(self.authguard_authz_service, 9090) as port:
-            status, body = self._api_http(port, "/api/v1/policy")
-            self._expect_status("read policy before SA grants", status, 200)
-            policy = json.loads(body)
-            specs = (
-                (
-                    self.notification_action,
-                    self.notification_path,
-                    [self.notification_host],
-                    self.notification_resource,
-                ),
-                (
-                    self.analysis_action,
-                    "/customer-growth/jobs/analysis/execute",
-                    list(E2EOtherDefinitions.WORKLOAD_HOSTS.values()),
-                    self.analysis_resource,
-                ),
+            assert self.postgres_scalar(
+                f"SELECT count(*) FROM iam_project WHERE name = '{self.project}'"
+            ) == "0"
+            status, body = self._api_http(
+                port,
+                f"/api/v1/projects/{self.project}",
+                method="PUT",
+                json_body={
+                    "display_name": "Workload service-account contract",
+                    "boundaries": [{"partition": "global", "service": "notification",
+                                    "hosts": [self.notification_host]}],
+                },
             )
-            for action, path, hosts, resource in specs:
-                policy["actions"].append(
-                    {
-                        "identifier": action,
-                        "route_matchers": [
-                            {
-                                "id": action,
-                                "methods": ["POST"],
-                                "hosts": hosts,
-                                "path": path,
-                                "resource_urn": resource,
-                            }
-                        ],
-                    }
-                )
-            notify_role = self.postgres_scalar("SELECT uuidv7();")
-            analyze_role = self.postgres_scalar("SELECT uuidv7();")
-            policy["roles"].extend(
-                [
-                    {
-                        "id": notify_role,
-                        "name": "Customer growth notification sender",
-                        "action_ids": [self.notification_action],
-                    },
-                    {
-                        "id": analyze_role,
-                        "name": "Customer growth analysis executor",
-                        "action_ids": [self.analysis_action],
-                    },
-                ]
+            self._expect_status("register the workload test boundaries", status, 204)
+            self.created_project = True
+            policies = [
+                {
+                    "scope": scope,
+                    "method": "POST",
+                    "urn": f"urn:iam:global:{service}:global:{project}:{path.lstrip('/')}",
+                }
+                for scope, project, service, path in operations
+            ]
+            policies[0]["statements"] = [{
+                "effect": "ALLOW",
+                "conditions": {"subject": {"claims": {"principal_kind": "WORKLOAD", "scope": "api"}}},
+            }]
+            status, body = self._api_http(
+                port, "/api/v1/policy", method="PUT", json_body={"policies": policies},
             )
-            # Also bind the USER to the same role: the typed WORKLOAD condition must reject it.
-            principals = [
+            self._expect_status("publish the API-only policies", status, 200)
+            status, body = self._api_http(port, "/api/v1/policy?published=true")
+            self._expect_status("read pinned policy IDs", status, 200)
+            ids = {
+                item["scope"]: item["id"]
+                for item in json.loads(body)["policies"]
+                if item["urn"] in {policy["urn"] for policy in policies}
+            }
+            workload_principals = [
                 identity["principalId"]
                 for component, identity in self.workload_credentials().items()
                 if component != "unprivileged-probe"
-            ] + [user.principal_id]
-            for principal in principals:
-                required_claims = {"principal_kind": "WORKLOAD"}
-                if principal != user.principal_id:
-                    required_claims["scope"] = "api"
-                policy["role_bindings"].append(
-                    {
-                        "principal_id": principal,
-                        "role_id": notify_role,
-                        "effect": "ALLOW",
-                        "resource_urn": self.notification_resource,
-                        "conditions": {"subject": {"claims": required_claims}},
-                    }
+            ]
+            # The USER also receives the notification role. Its verified kind must
+            # still fail the policy condition at the gateway.
+            for scope, project, principals in (
+                (self.notification_action, self.project, workload_principals + [user.principal_id]),
+                (self.analysis_action, "example-corp", [user.principal_id]),
+            ):
+                status, body = self._api_http(
+                    port, "/api/v1/roles", method="POST",
+                    json_body={"name": scope, "project": project, "policy_ids": [ids[scope]]},
                 )
-            policy["role_bindings"].append(
-                {
-                    "principal_id": user.principal_id,
-                    "role_id": analyze_role,
-                    "effect": "ALLOW",
-                    "resource_urn": self.analysis_resource,
-                }
-            )
-            status, _ = self._api_http(
-                port,
-                "/api/v1/policy",
-                method="PUT",
-                headers={"If-Match": str(policy["revision"])},
-                json_body=policy,
-            )
-            self._expect_status(
-                "publish separate API invocation and analysis permissions", status, 200
-            )
+                self._expect_status(f"publish role {scope}", status, 201)
+                role_id = json.loads(body)["id"]
+                for principal in principals:
+                    status, body = self._api_http(
+                        port, "/api/v1/role-bindings", method="POST",
+                        json_body={"principal_id": principal, "project": project, "role_id": role_id},
+                    )
+                    self._expect_status(f"bind the published role {scope}", status, 201)
 
     def _run(self):
+        self.created_project = False
+        try:
+            self.verify_workload_login()
+        finally:
+            if self.created_project:
+                project = f"(SELECT id FROM iam_project WHERE name = '{self.project}')"
+                roles = (
+                    "(SELECT id FROM iam_authz_role WHERE "
+                    f"(project_id = {project} AND name = '{self.notification_action}') "
+                    f"OR (project_id = (SELECT id FROM iam_project WHERE name = 'example-corp') "
+                    f"AND name = '{self.analysis_action}'))"
+                )
+                self.postgresql_query(
+                    "BEGIN; "
+                    f"DELETE FROM iam_authz_binding WHERE role_id IN {roles}; "
+                    f"DELETE FROM iam_authz_role_policy WHERE role_id IN {roles}; "
+                    f"DELETE FROM iam_authz_role WHERE id IN {roles}; "
+                    f"DELETE FROM iam_authz_policy WHERE project_id = {project} "
+                    f"OR (project_id = (SELECT id FROM iam_project WHERE name = 'example-corp') "
+                    f"AND scope = '{self.analysis_action}'); "
+                    f"DELETE FROM iam_project WHERE id = {project}; "
+                    "COMMIT;"
+                )
+
+    def verify_workload_login(self):
         with self._forward_service(self._envoy_proxy_service(), 8082) as port:
             primary = self.context.state["standalone"]
             self.user = AuthenticatedLogin(
@@ -265,7 +271,7 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
                 status, body = self._http(
                     port,
                     host,
-                    "/customer-growth/jobs/analysis/execute",
+                    self.analysis_path,
                     method="POST",
                     headers={"Authorization": "Bearer " + self.user.access_token},
                     json_body={"jobRunId": run_id},
@@ -379,7 +385,7 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
             assert self.token(port, identity)[0] == 200
         assert (
             self.postgres_scalar(
-                f"SELECT count(*) FROM iam_credential WHERE principal_id='{principal_id}';"
+                f"SELECT count(*) FROM iam_authn_credential WHERE principal_id='{principal_id}';"
             )
             == "0"
         )

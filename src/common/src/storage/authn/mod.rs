@@ -5,6 +5,8 @@ mod credential;
 mod credential_postgres;
 mod credential_sqlite;
 pub mod federation;
+mod principal_postgres;
+mod principal_sqlite;
 
 pub use credential::TotpCredential;
 
@@ -18,8 +20,8 @@ use crate::model::{
 };
 use crate::IamPrincipalInfo;
 
-pub use super::principal_postgres::AuthnPostgresRepository;
-pub use super::principal_sqlite::AuthnSqliteRepository;
+pub use principal_postgres::AuthnPostgresRepository;
+pub use principal_sqlite::AuthnSqliteRepository;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum IdentityRepositoryError {

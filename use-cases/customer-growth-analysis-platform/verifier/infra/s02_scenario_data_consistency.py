@@ -68,24 +68,24 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
             for protocol in protocols:
                 if protocol in configured and not isinstance(configured[protocol].get("enabled"), bool):
                     errors.append(f"configured authn.{section}.{protocol} requires an explicit switch")
-        applications = runtime.get("applications", {})
+        applications = runtime.get("backend-apps", {})
         for component, application in E2EOtherDefinitions.WORKLOAD_APPLICATION_IDS.items():
             entry = applications.get(application, {})
             if E2EOtherDefinitions.WORKLOAD_HOSTS[component] not in entry.get("hosts", []):
                 errors.append(f"{component} must have an independent application/audience")
             if entry.get("theme") != applications.get("customer-growth", {}).get("theme"):
                 errors.append(f"{component} must reuse the shared Hosted Login theme")
-        if any("applications" in runtime.get(section, {}) for section in ("authn", "authz")):
-            errors.append("applications must be shared at the runtime root")
+        if any("backend-apps" in runtime.get(section, {}) for section in ("authn", "authz")):
+            errors.append("backend-apps must be shared at the runtime root")
         authn = runtime.get("authn", {})
         authz = runtime.get("authz", {})
         if list(authn) != ["canonical", "resign", "standalone", "federation"]:
             errors.append(
                 "AuthN runtime sections must be canonical, resign, standalone, federation in that order"
             )
-        if list(authz) != ["principal_discovery", "identity", "entitlement", "scope_delivery"]:
+        if list(authz) != ["principal_discovery", "entitlement", "scope_delivery"]:
             errors.append(
-                "AuthZ runtime sections must be principal_discovery, identity, entitlement, scope_delivery in that order"
+                "AuthZ runtime sections must be principal_discovery, entitlement, scope_delivery in that order"
             )
         server = runtime.get("server", {})
         if any(
@@ -174,10 +174,7 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
         def no_file_sources(value, path=()):
             if isinstance(value, dict):
                 for name, child in value.items():
-                    if str(name).endswith("_file") and (*path, str(name)) not in {
-                        ("authz", "entitlement", "schema_file"),
-                        ("authz", "entitlement", "definitions_file"),
-                    }:
+                    if str(name).endswith("_file"):
                         errors.append(
                             "runtime file fallback must be removed: "
                             + ".".join((*path, str(name)))
@@ -211,7 +208,7 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
             "jwks",
         }
         indexed_maps = {
-            "applications",
+            "backend-apps",
             "providers",
             "clients",
             "eip155",
@@ -237,7 +234,7 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
                     return  # Protocol headers, claims, attributes and JWKs retain wire spelling.
                 indexed = parent in indexed_maps
                 for key, item in value.items():
-                    if not indexed and not re.fullmatch(
+                    if not indexed and (path or key != "backend-apps") and not re.fullmatch(
                         r"[a-z][a-z0-9_]*", str(key)
                     ):
                         errors.append(
@@ -437,8 +434,8 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
         if len(scenario_ids) != len(set(scenario_ids)):
             errors.append("authorization scenario ids must be unique")
         gateway_contracts = (
-            "LIST action with empty data scope",
-            "empty data scope hides every seeded row",
+            "project list requires an active binding",
+            "project list rows",
             "create denied by AuthZ",
             "forbidden create Envoy ext_authz.denied",
             "workload without create action is rejected by AuthZ",
@@ -472,7 +469,7 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
                 len(parts) < 7
                 or parts[:2] != ["urn", "iam"]
                 or parts[2] != "global"
-                or parts[4] != "customer-growth"
+                or parts[3] != "customer-growth"
             ):
                 errors.append(
                     f"{scenario.get('id')}: route resource must use the global "
