@@ -81,7 +81,9 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
             },
             json_body=body,
         )
-        return status, json.loads(text) if text else None
+        if not text or not 200 <= status < 300:
+            return status, text or None
+        return status, json.loads(text)
 
     def login_ldap(self):
         with self._forward_service(self.gateway, 8082) as port:
