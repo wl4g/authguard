@@ -195,7 +195,6 @@ impl OidcStandaloneHandler {
             partitions: Vec::new(),
             tenants: Vec::new(),
             regions: Vec::new(),
-            scopes: Vec::new(),
         };
         let expiry = now.saturating_add(client.token_ttl.as_secs());
         Ok((

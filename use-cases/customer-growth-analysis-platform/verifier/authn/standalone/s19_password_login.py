@@ -62,12 +62,12 @@ class E2ES19PasswordLoginVerifier(AuthnProtocolVerifier):
 
     def _register_and_inspect(self, enrollment, login, password):
         invitation = enrollment.invite(login, "Standalone E2E")
-        assert self.postgres_scalar(f"SELECT count(*) FROM iam_credential WHERE principal_id='{invitation['principal']['id']}';") == "0"
+        assert self.postgres_scalar(f"SELECT count(*) FROM iam_authn_credential WHERE principal_id='{invitation['principal']['id']}';") == "0"
         self.secret, self.counter, result, headers = enrollment.activate(invitation, password, "Standalone E2E")
         result["tokenResponse"] = self.exchange_session(enrollment.port, headers)
         registered = self.canonical_login(200, result, expected_amr=["pwd", "otp"], expected_acr="urn:authguard:acr:mfa")
         row = self.postgres_scalar(
-            f"SELECT i.provider || '|' || i.issuer || '|' || i.subject || '|' || c.kind || '|' || c.credential_key || '|' || c.secret_data FROM iam_credential c JOIN iam_principal_identity i ON (i.provider, i.issuer, i.subject) = (c.identity_provider, c.identity_issuer, c.identity_subject) WHERE c.kind='password' AND c.credential_key='{self._sql(login)}';"
+            f"SELECT i.provider || '|' || i.issuer || '|' || i.subject || '|' || c.kind || '|' || c.credential_key || '|' || c.secret_data FROM iam_authn_credential c JOIN iam_authn_principal_link i ON (i.provider, i.issuer, i.subject) = (c.identity_provider, c.identity_issuer, c.identity_subject) WHERE c.kind='password' AND c.credential_key='{self._sql(login)}';"
         )
         provider, issuer, subject, kind, key, password_hash = row.split("|", 5)
         assert provider == "standalone" and issuer == "authguard:standalone"
@@ -97,7 +97,7 @@ class E2ES19PasswordLoginVerifier(AuthnProtocolVerifier):
         with ThreadPoolExecutor(max_workers=4) as executor:
             responses = list(executor.map(lambda _: enrollment.request("/auth/password/activation/verify", body)[0], range(4)))
         assert sorted(responses) == [200, 400, 400, 400], responses
-        counts = self.postgres_scalar(f"SELECT count(*) || '|' || (SELECT count(*) FROM iam_credential WHERE principal_id='{invitation['principal']['id']}') FROM iam_principal_identity WHERE principal_id='{invitation['principal']['id']}';")
+        counts = self.postgres_scalar(f"SELECT count(*) || '|' || (SELECT count(*) FROM iam_authn_credential WHERE principal_id='{invitation['principal']['id']}') FROM iam_authn_principal_link WHERE principal_id='{invitation['principal']['id']}';")
         assert counts == "1|2", counts
 
     def _no_identifier_merge(self, enrollment, unique, first_principal):
@@ -119,7 +119,7 @@ class E2ES19PasswordLoginVerifier(AuthnProtocolVerifier):
 
     def _enrollment_contract(self, port, principal_id):
         AuthenticatorAppTotpOracle.assert_rfc6238_compatibility()
-        row = self.postgres_scalar(f"SELECT secret_data || '|' || (credential_data->>'lastCounter') FROM iam_credential WHERE kind='totp' AND principal_id='{principal_id}';")
+        row = self.postgres_scalar(f"SELECT secret_data || '|' || (credential_data->>'lastCounter') FROM iam_authn_credential WHERE kind='totp' AND principal_id='{principal_id}';")
         encrypted, stored_counter = row.split("|", 1)
         assert encrypted.startswith("v1:") and self.secret not in encrypted
         assert int(stored_counter) == self.counter
@@ -177,7 +177,7 @@ class E2ES19PasswordLoginVerifier(AuthnProtocolVerifier):
         invitation = enrollment.invite(login, "Revoked credential")
         secret, counter, _, _ = enrollment.activate(invitation, password, "Revoked credential")
         changed = self.postgres_scalar(
-            f"WITH changed AS (UPDATE iam_credential SET revoked_at=CURRENT_TIMESTAMP WHERE kind='password' AND credential_key='{self._sql(login)}' RETURNING 1) SELECT COUNT(*) FROM changed;"
+            f"WITH changed AS (UPDATE iam_authn_credential SET revoked_at=(floor(extract(epoch FROM CURRENT_TIMESTAMP) * 1000)::BIGINT) WHERE kind='password' AND credential_key='{self._sql(login)}' RETURNING 1) SELECT COUNT(*) FROM changed;"
         )
         if changed != "1":
             raise RuntimeError("password revocation scenario data update failed")

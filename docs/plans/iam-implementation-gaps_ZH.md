@@ -1,6 +1,6 @@
 # Authguard IAM 当前能力边界与后续缺口
 
-- 状态：Open Plan
+- 状态：2026-11-15 的实现与缺口记录
 - 更新日期：2026-11-15
 - 基准：当前 `src/authz`、四语言 SDK、Helm 与 customer-growth E2E
 
@@ -22,7 +22,7 @@
 - Envoy v3 extAuth gRPC、HTTP tuple-to-URN matcher、显式 DENY 优先与默认拒绝。
 - source IP CIDR、method、secure transport、MFA、subject claims 条件。
 - AuthN Provider engine、ExternalIdentity normalization、显式 Account Linking 与
-  `iam_principal_identity` binding；Keycloak 联邦搜索/materialization、SCIM 子集 ingestion
+  `iam_authn_principal_link` binding；Keycloak 联邦搜索/materialization、SCIM 子集 ingestion
   保留为 AuthZ 可选管理面集成。
 - AuthN `LdapRoutes`/`LdapHandler` 的独立密码登录，支持 LDAPS/StartTLS、稳定 subject、
   JIT 与预授权绑定复用；查询 SA bind 与用户 bind 分开，失败不回退到 standalone。

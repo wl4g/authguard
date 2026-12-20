@@ -302,7 +302,9 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                     "--build-arg",
                     "DEBIAN_MIRROR=http://mirrors.aliyun.com",
                     "--build-arg",
-                    "CARGO_MIRROR=sparse+https://mirrors.aliyun.com/crates.io-index/",
+                    "CARGO_MIRROR=" + os.getenv(
+                        "CARGO_MIRROR", "sparse+https://mirrors.aliyun.com/crates.io-index/"
+                    ),
                     "--build-arg",
                     "GOPROXY=https://goproxy.cn,direct",
                     "--build-arg",
@@ -315,6 +317,8 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                     "no_proxy=mirrors.aliyun.com,mirrors.cloud.aliyuncs.com,goproxy.cn",
                 )
             build_args += (
+                "--label",
+                E2EImagesDefinitions.OWNER_LABEL,
                 "--build-arg",
                 "CARGO_BUILD_JOBS=" + os.getenv("CARGO_BUILD_JOBS", "2"),
             )
@@ -459,6 +463,18 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
     class KubernetesDeployment(Deployment, E2EKubernetesDeployer):
         IMAGE_LOADER_ENV = "AUTHGUARD_E2E_KUBERNETES_IMAGE_LOADER"
         CLUSTER_ENV = "AUTHGUARD_E2E_KUBERNETES_CLUSTER"
+
+        @property
+        def tls_ca_file(self):
+            if not self.context.clean and "tls_ca_file" not in self.context.state:
+                E2ECertificates.load_ca(self)
+            return super().tls_ca_file
+
+        @property
+        def tls_spki(self):
+            if not self.context.clean and "tls_spki" not in self.context.state:
+                E2ECertificates.load_trust(self)
+            return super().tls_spki
 
         def __init__(self, context: VerificationContext) -> None:
             super().__init__(context)
@@ -1218,7 +1234,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                     "AUTHGUARD_AUTHN_ENV_FILE": str(self.runtime_dir / "authn.env"),
                     "AUTHGUARD_AUTHZ_ENV_FILE": str(self.runtime_dir / "authz.env"),
                     "AUTHGUARD_CONFIG_FILE": str(self.runtime_dir / "authguard.yaml"),
-                    "AUTHGUARD_ENTITLEMENT_FILE": str(self.runtime_dir / "entitlement.yaml"),
+                    "AUTHGUARD_SYSTEM_MANIFEST_FILE": str(self.runtime_dir / "authguard-authz.v1.policy.yaml"),
                     "AUTHGUARD_TLS_DIR": str(self.runtime_dir / "tls"),
                     "AUTHGUARD_ENVOY_CONFIG_FILE": str(self.runtime_dir / "envoy.yaml"),
                     "AUTHGUARD_GATEWAY_BIND": "127.0.0.1:",
@@ -1391,10 +1407,10 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             (self.runtime_dir / "authguard.yaml").write_text(
                 "# rendered after support startup\n"
             )
-            (self.runtime_dir / "entitlement.yaml").write_bytes(
+            (self.runtime_dir / "authguard-authz.v1.policy.yaml").write_bytes(
                 (
                     E2EOtherDefinitions.PROJECT_ROOT
-                    / "etc/authz/entitlement.base.yaml"
+                    / "etc/authz/manifest/authguard-authz.v1.policy.yaml"
                 ).read_bytes()
             )
             self._write_gateway_tls()
@@ -1524,6 +1540,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                     ).read_bytes()
                 ).decode(),
                 "AG_AUTHZ_API_KEY": E2EOtherDefinitions.AUTHGUARD_API_TOKEN,
+                "AG_AUTHZ_CANONICAL_TOKEN_PUBLIC_KEY_BASE64": settings["keycloak"]["realmSigningPublicKeyBase64"],
                 "AG_AUTHZ_CUSTOM_API_KEY": E2EOtherDefinitions.values(self.environment)["mockIdp"]["directoryApiKey"],
                 "AG_AUTHZ_SCOPE_HMAC_KEY": "e2e-authguard-access-context-hmac-key",
                 "AG_AUTHN_RESIGN_PRIVATE_KEY_BASE64": base64.b64encode(
@@ -1535,7 +1552,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 owned["AG_RUNTIME_TLS_CERTIFICATE_BASE64"] = base64.b64encode(identity.certificate_file.read_bytes()).decode()
                 owned["AG_RUNTIME_TLS_PRIVATE_KEY_BASE64"] = base64.b64encode(identity.private_key_file.read_bytes()).decode()
                 owned["AG_RUNTIME_TLS_CA_BASE64"] = base64.b64encode(identity.ca_file.read_bytes()).decode()
-                for protocol in (("REGISTRATION_SMTP", "LDAP", "OIDC", "SAML2", "OAUTH2_GITHUB", "OAUTH2_GOOGLE", "OAUTH2_WECHAT", "OAUTH2_WECOM", "OAUTH2_QQ", "OAUTH2_ENTRAID", "MOBILE_SMS") if role == "authn" else ("LDAP", "SCIM", "KEYCLOAK", "CUSTOM", "ENTITLEMENT")):
+                for protocol in (("REGISTRATION_SMTP", "LDAP", "OIDC", "SAML2", "OAUTH2_GITHUB", "OAUTH2_GOOGLE", "OAUTH2_WECHAT", "OAUTH2_WECOM", "OAUTH2_QQ", "OAUTH2_ENTRAID", "MOBILE_SMS") if role == "authn" else ("LDAP", "SCIM", "KEYCLOAK", "CUSTOM")):
                     owned["AG_" + role.upper() + "_" + protocol + "_TLS_CA"] = base64.b64encode(identity.ca_file.read_bytes()).decode()
                 content = "".join(
                     f"{key}={value}\n" for key, value in (common | owned).items()
@@ -2124,6 +2141,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
                 "AG_AUTHZ_LDAP_BIND_PASSWORD",
                 "AG_AUTHZ_DISCOVERY_KEYCLOAK_PRIVATE_KEY_BASE64",
                 "AG_AUTHZ_API_KEY",
+                "AG_AUTHZ_CANONICAL_TOKEN_PUBLIC_KEY_BASE64",
                 "AG_AUTHZ_SCOPE_HMAC_KEY",
                 "AG_AUTHN_RESIGN_PRIVATE_KEY_BASE64",
                 "AUTHGUARD__STORAGE__POSTGRES__PASSWORD",
@@ -2474,14 +2492,27 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
         raise ValueError(f"unsupported E2E deployer: {context.deployer}")
 
     def _verify_iam_schema(self) -> None:
-        values = E2EPostgresChecker.check_counts(
-            self.infrastructure.postgresql_query,
-            {
-                "iam_table_count": (
-                    "(SELECT count(*) FROM information_schema.tables WHERE table_schema='authguard' AND table_name LIKE 'iam_%')",
-                    12,
-                    12,
-                )
-            },
+        expected = {
+            "iam_group",
+            "iam_group_member",
+            "iam_principal",
+            "iam_authn_principal_link",
+            "iam_authn_credential",
+            "iam_authn_federation_provider",
+            "iam_authz_policy",
+            "iam_authz_role",
+            "iam_authz_role_policy",
+            "iam_authz_approver",
+            "iam_authz_binding_request",
+            "iam_authz_binding",
+        }
+        actual = set(json.loads(self.infrastructure.postgresql_query(
+            "SELECT COALESCE(json_agg(table_name), '[]')::text FROM information_schema.tables "
+            "WHERE table_schema = 'authguard' AND table_type = 'BASE TABLE' "
+            "AND starts_with(table_name, 'iam_')"
+        )))
+        assert actual == expected, (
+            f"Unexpected IAM tables {sorted(actual - expected)}. "
+            f"Missing IAM tables {sorted(expected - actual)}."
         )
-        self.details.append(f"Persisted scenario state: {values}")
+        self.details.append("Both IAM services share the policy and group tables.")

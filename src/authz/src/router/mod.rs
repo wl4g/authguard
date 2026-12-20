@@ -1,7 +1,7 @@
 pub mod authorization;
-mod entitlement;
 mod invitation;
 pub mod policy;
+mod policy_access;
 pub mod principal;
 pub mod scim;
 
@@ -129,10 +129,7 @@ impl ApiRoutes {
     }
 
     pub fn router(self) -> Router {
-        let mut routes = PolicyRoutes::new(self.policy)
-            .router()
-            .merge(PrincipalRoutes::new(self.principals.clone()).router())
-            .merge(ScimRoutes::new(self.principals).router());
+        let mut routes = Self::local_administration(self.policy, self.principals);
         if let Some(handler) = self.invitations {
             routes = routes.merge(invitation::InvitationRoutes::router(handler));
         }
@@ -144,6 +141,16 @@ impl ApiRoutes {
             Some(employee_apis) => routes.merge(employee_apis),
             None => routes,
         }
+    }
+
+    pub(crate) fn local_administration(
+        policy: PolicyHandler,
+        principals: PrincipalHandler,
+    ) -> Router {
+        PolicyRoutes::new(policy)
+            .router()
+            .merge(PrincipalRoutes::new(principals.clone()).router())
+            .merge(ScimRoutes::new(principals).router())
     }
 
     #[must_use]
@@ -209,7 +216,7 @@ impl HttpMetrics {
 }
 
 pub use authorization::EnvoyAuthzRoutes;
-pub use entitlement::EntitlementRoutes;
+pub use policy_access::PolicyAccessRoutes;
 
 #[cfg(test)]
 #[path = "../../tests/router/mod.rs"]

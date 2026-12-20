@@ -27,18 +27,16 @@ use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 
 use super::{PolicyHandler, PrincipalHandler, PrincipalHandlerError};
 use crate::cache::IAuthorizationCache;
-use crate::config::{IdentityProperties, ScopeDeliveryProperties};
+use crate::config::{ScopeDeliveryProperties, CANONICAL_TOKEN_HEADER};
 use crate::model::access_context_v1::access_context_service_server::AccessContextService;
+use crate::model::AuthorizationScope;
 use crate::model::{
     epoch_seconds, AccessContext, AccessContextInput, AccessContextSigner, ACCESS_CONTEXT_HEADER,
     SCOPE_TOKEN_HEADER,
 };
-use crate::model::{
-    AuthorizationDecision, AuthorizationRequest, AuthorizationScope, EvaluationContext,
-};
 use authguard_common::apm::metrics::AuthzMetrics;
 use authguard_common::utils::jwt as resign;
-use authguard_common::utils::{HttpMappingError, ResolvedHttpRoute};
+use authguard_common::ResourceUrn;
 use authguard_common::{gateway_token, AuthenticatedPrincipalContext, IdentityError};
 
 const CHECK_ROUTE: &str = "envoy.service.auth.v3.Authorization/Check";
@@ -68,13 +66,12 @@ pub struct DefaultAuthorizationHandler {
     principals: PrincipalHandler,
     cache: Arc<dyn IAuthorizationCache>,
     metrics: AuthzMetrics,
-    identity: IdentityProperties,
     scope_delivery: ScopeDeliveryProperties,
     direct_context_signer: AccessContextSigner,
     /// Re-signs the JWT for the business microservice when enabled; `None`
     /// strips the original token header without replacement.
     resign: Option<ResignSigner>,
-    entitlement: Option<Arc<super::entitlement::Entitlement>>,
+    services: std::collections::HashMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -113,36 +110,45 @@ impl DefaultAuthorizationHandler {
     #[must_use]
     // The handler's startup wiring is one cohesive dependency set; a builder
     // or parameter struct would only relocate the same fields.
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         policy: PolicyHandler,
         principals: PrincipalHandler,
         cache: Arc<dyn IAuthorizationCache>,
         metrics: AuthzMetrics,
-        identity: IdentityProperties,
         scope_delivery: ScopeDeliveryProperties,
         direct_context_signer: AccessContextSigner,
         resign: Option<ResignSigner>,
     ) -> Self {
+        let services = resign
+            .as_ref()
+            .map_or_else(std::collections::HashMap::new, |signer| signer.applications.clone());
         Self {
             policy,
             principals,
             cache,
             metrics,
-            identity,
             scope_delivery,
             direct_context_signer,
             resign,
-            entitlement: None,
+            services,
         }
     }
 
     #[must_use]
-    pub fn with_entitlement(
+    pub fn with_backend_apps(
         mut self,
-        entitlement: Option<Arc<super::entitlement::Entitlement>>,
+        applications: &std::collections::BTreeMap<
+            String,
+            authguard_common::config::ApplicationProperties,
+        >,
     ) -> Self {
-        self.entitlement = entitlement;
+        self.services = applications
+            .iter()
+            .flat_map(|(id, app)| {
+                let service = app.policy_service.as_ref().unwrap_or(id);
+                app.hosts.iter().map(move |host| (host.clone(), service.clone()))
+            })
+            .collect();
         self
     }
 }
@@ -178,7 +184,7 @@ impl Authorization for DefaultAuthorizationHandler {
                 tracing::info!(
                     event = "authguard.authz.ext_authz.completed",
                     http.request.id = "",
-                    authguard.policy_revision = self.policy.compiled_catalog().policy().revision,
+                    authguard.policy_revision = 0,
                     authguard.decision = "deny",
                     rpc.grpc.status_code = response.status.as_ref().map_or(0, |status| status.code),
                     duration_seconds = started.elapsed().as_secs_f64(),
@@ -217,22 +223,9 @@ impl Authorization for DefaultAuthorizationHandler {
         let _ = span.set_parent(parent);
         let response = async {
             let (response, policy_revision) = match self.evaluate_request(&input).await {
-                Ok(evaluation) if evaluation.decision.allowed => {
-                    let revision = evaluation.policy_revision;
-                    (self.allowed(started, evaluation).await, revision)
-                }
                 Ok(evaluation) => {
                     let revision = evaluation.policy_revision;
-                    (
-                        self.denied(
-                            started,
-                            HttpStatusCode::Forbidden,
-                            &evaluation.decision.reason,
-                            "authorization_denied",
-                            "request is not authorized",
-                        ),
-                        revision,
-                    )
+                    (self.allowed(started, evaluation).await, revision)
                 }
                 Err(failure) => (
                     self.denied(
@@ -242,7 +235,7 @@ impl Authorization for DefaultAuthorizationHandler {
                         failure.code,
                         failure.message,
                     ),
-                    self.policy.compiled_catalog().policy().revision,
+                    0,
                 ),
             };
             let allowed = response.status.as_ref().is_some_and(|status| status.code == 0);
@@ -281,24 +274,13 @@ impl DefaultAuthorizationHandler {
         let RequestEvaluation {
             principal_id,
             route,
-            decision,
-            authorization_scope,
+            authorization_scope: scoped,
             policy_revision,
             identity,
             source_expires_at_epoch_seconds,
             backend_audience,
             forwarded_cookie,
         } = evaluation;
-        let Some(scoped) = authorization_scope else {
-            tracing::error!("allowed authorization evaluation omitted its resource scope");
-            return self.denied(
-                started,
-                HttpStatusCode::InternalServerError,
-                "invalid authorization result",
-                "invalid_authorization_result",
-                "authorization result did not contain a resource scope",
-            );
-        };
         let allow_urn_count = scoped.allow_resource_urns.len();
         let deny_urn_count = scoped.deny_resource_urns.len();
         let urn_count = allow_urn_count + deny_urn_count;
@@ -327,7 +309,7 @@ impl DefaultAuthorizationHandler {
                 resource_urn: route.resource_urn.to_string(),
                 allow_resource_urns: scoped.allow_resource_urns,
                 deny_resource_urns: scoped.deny_resource_urns,
-                entitlement: scoped.entitlement,
+                policies: scoped.policies,
                 policy_revision,
             },
             now,
@@ -345,9 +327,13 @@ impl DefaultAuthorizationHandler {
                 );
             }
         };
-        self.metrics.record_authorization(true, &decision.reason, started.elapsed().as_secs_f64());
+        self.metrics.record_authorization(
+            true,
+            "matched policy binding",
+            started.elapsed().as_secs_f64(),
+        );
         self.metrics.record_http(CHECK_ROUTE, "gRPC", 200);
-        let ok = self.allowed_http_response(
+        let ok = Self::allowed_http_response(
             &delivery,
             resign_token.as_deref(),
             forwarded_cookie.as_deref(),
@@ -355,11 +341,10 @@ impl DefaultAuthorizationHandler {
         self.metrics.record_scope_delivery(delivery.name());
         tracing::debug!(
             authguard.decision = "allow",
-            authguard.route_id = %route.route_id,
+            authguard.route_id = %route.action,
             authguard.action = %route.action,
             authguard.resource_service = %route.resource_urn.service,
             authguard.policy_revision = policy_revision,
-            authguard.role_binding_id = decision.role_binding_id.as_deref().unwrap_or("none"),
             authguard.scope_delivery = delivery.name(),
             authguard.scope_allow_count = allow_urn_count,
             authguard.scope_deny_count = deny_urn_count,
@@ -404,7 +389,7 @@ impl DefaultAuthorizationHandler {
                 resource_urn: direct_context.resource_urn,
                 allow_resource_urns: direct_context.allow_resource_urns,
                 deny_resource_urns: direct_context.deny_resource_urns,
-                entitlement: direct_context.entitlement,
+                policies: direct_context.policies,
                 policy_revision: direct_context.policy_revision,
             },
             now,
@@ -433,7 +418,6 @@ impl DefaultAuthorizationHandler {
     }
 
     fn allowed_http_response(
-        &self,
         delivery: &AccessDelivery,
         resign_token: Option<&str>,
         forwarded_cookie: Option<&str>,
@@ -461,13 +445,8 @@ impl DefaultAuthorizationHandler {
         for header in UNTRUSTED_IDENTITY_HEADERS {
             response.remove_header(header);
         }
-        // In JWT mode `token_header` is itself `authorization`. Preserve the
-        // slot when it is about to receive Authguard's replacement token;
-        // custom/OIDC identity headers are still always stripped.
-        if resign_token.is_none()
-            || !self.identity.token_header.eq_ignore_ascii_case("authorization")
-        {
-            response.remove_header(&self.identity.token_header);
+        if resign_token.is_none() {
+            response.remove_header(CANONICAL_TOKEN_HEADER);
         }
         match delivery {
             AccessDelivery::Direct(encoded) => {
@@ -577,7 +556,7 @@ struct WorkloadRequest {
     query: Option<String>,
     headers: HeaderMap,
     source_ip: Option<IpAddr>,
-    secure_transport: bool,
+    secure_transport: Option<bool>,
 }
 
 impl TryFrom<CheckRequest> for WorkloadRequest {
@@ -590,36 +569,29 @@ impl TryFrom<CheckRequest> for WorkloadRequest {
             .request
             .and_then(|request| request.http)
             .ok_or("Envoy CheckRequest is missing HTTP attributes")?;
-        if http.method.is_empty() || http.path.is_empty() {
-            return Err("Envoy CheckRequest method and path are required");
+        if axum::http::Method::from_bytes(http.method.as_bytes()).is_err() || http.path.is_empty() {
+            return Err("Envoy CheckRequest requires a valid HTTP method and path");
         }
-        let headers = Self::header_map(&http.headers);
+        let headers = Self::header_map(&http.headers)?;
         let host = if http.host.is_empty() {
             http.headers.get("host").cloned().unwrap_or_default()
         } else {
             http.host
         };
-        let secure_transport = http.scheme.eq_ignore_ascii_case("https");
         let (path, query) = match http.path.split_once('?') {
             Some((path, query)) => (path.to_string(), Some(query.to_string())),
             None => (http.path, None),
+        };
+        let secure_transport = match http.scheme.as_str() {
+            "https" => Some(true),
+            "http" => Some(false),
+            _ => None,
         };
         Ok(Self { method: http.method, host, path, query, headers, source_ip, secure_transport })
     }
 }
 
 impl WorkloadRequest {
-    fn evaluation_context(&self, identity: &AuthenticatedPrincipalContext) -> EvaluationContext {
-        let mut context = EvaluationContext {
-            source_ip: self.source_ip,
-            request_method: Some(self.method.clone()),
-            secure_transport: Some(self.secure_transport),
-            claims: identity.trusted_claims.clone().into_iter().collect(),
-        };
-        context.claims.insert("principal_kind".into(), identity.kind.as_str().into());
-        context
-    }
-
     fn business_cookies(&self) -> Option<String> {
         self.headers.get("cookie").map(|header| {
             header
@@ -655,26 +627,30 @@ impl WorkloadRequest {
         }
     }
 
-    fn header_map(headers: &HashMap<String, String>) -> HeaderMap {
+    fn header_map(headers: &HashMap<String, String>) -> Result<HeaderMap, &'static str> {
         let mut result = HeaderMap::with_capacity(headers.len());
         for (name, value) in headers {
-            let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
+            if matches!(name.as_str(), ":authority" | ":method" | ":path" | ":scheme") {
                 continue;
-            };
-            let Ok(value) = HeaderValue::from_str(value) else {
-                continue;
-            };
-            result.insert(name, value);
+            }
+            let name =
+                HeaderName::from_bytes(name.as_bytes()).map_err(|_| "invalid HTTP header name")?;
+            let value = HeaderValue::from_str(value).map_err(|_| "invalid HTTP header value")?;
+            result.append(name, value);
         }
-        result
+        Ok(result)
     }
+}
+
+struct MatchedPolicy {
+    action: String,
+    resource_urn: ResourceUrn,
 }
 
 struct RequestEvaluation {
     principal_id: String,
-    route: ResolvedHttpRoute,
-    decision: AuthorizationDecision,
-    authorization_scope: Option<AuthorizationScope>,
+    route: MatchedPolicy,
+    authorization_scope: AuthorizationScope,
     policy_revision: u64,
     identity: AuthenticatedPrincipalContext,
     source_expires_at_epoch_seconds: Option<u64>,
@@ -704,6 +680,15 @@ struct CheckFailure {
 }
 
 impl CheckFailure {
+    fn policy_denied() -> Self {
+        Self {
+            status: HttpStatusCode::Forbidden,
+            metric_reason: "policy denied",
+            code: "policy_denied",
+            message: "no effective policy binding permits the request",
+        }
+    }
+
     const fn invalid_backend_audience() -> Self {
         Self {
             status: HttpStatusCode::Forbidden,
@@ -780,16 +765,9 @@ impl CheckFailure {
 
 impl DefaultAuthorizationHandler {
     fn request_identity(
-        &self,
         request: &WorkloadRequest,
     ) -> Result<AuthenticatedPrincipalContext, CheckFailure> {
-        let identity = match AuthenticatedPrincipalContext::from_gateway_headers(
-            &request.headers,
-            &self.identity.token_header,
-            &self.identity.principal_id_claim,
-            &self.identity.principal_kind_claim,
-            &self.identity.groups_claim,
-        ) {
+        let identity = match AuthenticatedPrincipalContext::from_gateway_headers(&request.headers) {
             Ok(identity) => identity,
             Err(IdentityError::Missing) => {
                 return Err(CheckFailure {
@@ -829,8 +807,8 @@ impl DefaultAuthorizationHandler {
         let Some(signer) = &self.resign else {
             return Ok(None);
         };
-        let token = gateway_token(&request.headers, &self.identity.token_header)
-            .ok_or_else(CheckFailure::invalid_identity_expiry)?;
+        let token =
+            gateway_token(&request.headers).ok_or_else(CheckFailure::invalid_identity_expiry)?;
         let claims = token
             .split('.')
             .nth(1)
@@ -858,142 +836,68 @@ impl DefaultAuthorizationHandler {
         Ok(Some(expires_at))
     }
 
-    fn request_audience(&self, request: &WorkloadRequest) -> Result<Option<String>, CheckFailure> {
+    fn request_audience(
+        &self,
+        request: &WorkloadRequest,
+        project_service: Option<&str>,
+    ) -> Result<Option<String>, CheckFailure> {
         self.resign
             .as_ref()
             .map(|signer| {
                 signer
                     .application_audience(&request.host)
+                    .or(project_service)
                     .map(str::to_string)
                     .ok_or_else(CheckFailure::invalid_backend_audience)
             })
             .transpose()
     }
 
-    async fn narrow_entitlement(
+    async fn authorize_http(
         &self,
-        identity: &AuthenticatedPrincipalContext,
         request: &WorkloadRequest,
         service: &str,
-        resource_path: Vec<String>,
-        scope: Option<&mut AuthorizationScope>,
-    ) -> Result<(), CheckFailure> {
-        let (Some(entitlement), Some(scope)) = (&self.entitlement, scope) else {
-            return Ok(());
+        principals: &[String],
+        identity: &AuthenticatedPrincipalContext,
+    ) -> Result<(MatchedPolicy, AuthorizationScope, u64), CheckFailure> {
+        let policies = self.policy.policy_access().ok_or_else(CheckFailure::policy_denied)?;
+        let [partition] = identity.partitions.as_slice() else {
+            return Err(CheckFailure::policy_denied());
         };
-        // Workload SAs use their functional role bindings; entitlement records
-        // govern employee data access and are carried by the canonical USER token.
-        if identity.kind != authguard_common::model::PrincipalKind::User {
-            return Ok(());
-        }
-        if entitlement.definitions.service != service {
-            return Ok(());
-        }
-        self.check_entitlement_access_set(identity, service).await?;
-        let context = authguard_common::model::EntitlementRequestContext {
-            service: service.to_string(),
-            audiences: identity.audiences.clone(),
-            partitions: identity.partitions.clone(),
-            tenants: identity.tenants.clone(),
-            regions: identity.regions.clone(),
-            scopes: identity.scopes.clone(),
+        let path = request.path.strip_prefix('/').ok_or_else(CheckFailure::policy_denied)?;
+        let context = authguard_common::model::PolicyRequestContext {
             method: request.method.clone(),
-            path: request.path.clone(),
-            resource_path,
             query: request.query.clone(),
             headers: &request.headers,
+            http_context_verified: true,
+            subject: Some(identity),
             source_ip: request.source_ip,
-            environment: entitlement.config.environment.clone(),
+            secure_transport: request.secure_transport,
+            environment: policies.config.environment.clone(),
             now: chrono::Utc::now(),
         };
-        match entitlement.authorize(&context) {
-            Ok(None) => Ok(()),
-            Ok(Some(_)) => {
-                scope.entitlement = entitlement.access_for(&context);
-                Ok(())
-            }
-            Err(_) => Err(CheckFailure {
-                status: HttpStatusCode::Forbidden,
-                metric_reason: "entitlement denied",
-                code: "entitlement_denied",
-                message: "request is not authorized by an entitlement record",
-            }),
-        }
-    }
-
-    /// Redis-first preprocessing for the service/partition/tenant/region sets.
-    async fn check_entitlement_access_set(
-        &self,
-        identity: &AuthenticatedPrincipalContext,
-        service: &str,
-    ) -> Result<(), CheckFailure> {
-        let prefix = format!("entitlement:access:{}", identity.principal_id);
-        let service_key = format!("{prefix}:service");
-        match self.cache.set_contains(&service_key, service).await {
-            Ok(Some(false)) if !identity.audiences.iter().any(|audience| audience == service) => {
-                return Err(CheckFailure {
-                    status: HttpStatusCode::Forbidden,
-                    metric_reason: "entitlement denied",
-                    code: "entitlement_denied",
-                    message: "request is not authorized by an entitlement record",
-                });
-            }
-            Ok(None) => {
-                let ttl = std::time::Duration::from_secs(600);
-                for (suffix, values) in [
-                    ("service", identity.audiences.clone()),
-                    ("partition", identity.partitions.clone()),
-                    ("tenant", identity.tenants.clone()),
-                    ("region", identity.regions.clone()),
-                ] {
-                    if let Err(error) =
-                        self.cache.replace_set(&format!("{prefix}:{suffix}"), &values, ttl).await
-                    {
-                        tracing::warn!(%error, principal_id = %identity.principal_id, "entitlement access-set seed failed");
-                    }
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    fn resolve_catalog_route(
-        catalog: &super::policy::CompiledPolicy,
-        request: &WorkloadRequest,
-        identity: &AuthenticatedPrincipalContext,
-    ) -> Result<ResolvedHttpRoute, CheckFailure> {
-        match catalog.resolve_http_route(
-            &request.method,
-            &request.host,
-            &request.path,
-            &identity.trusted_claims,
-        ) {
-            Ok(route) => Ok(route),
-            Err(HttpMappingError::NotMapped) => Err(CheckFailure {
+        let (action, resource_urn, scope, revision) = policies
+            .authorize_http(partition, service, path, &context, principals)
+            .await
+            .map_err(|_| CheckFailure::policy_denied())?
+            .ok_or(CheckFailure {
                 status: HttpStatusCode::Forbidden,
                 metric_reason: "route not mapped",
                 code: "route_not_mapped",
                 message: "request route has no authorization mapping",
-            }),
-            Err(error) => {
-                tracing::warn!(error = %error, "failed to resolve HTTP authorization route");
-                Err(CheckFailure {
-                    status: HttpStatusCode::Forbidden,
-                    metric_reason: "invalid request",
-                    code: "invalid_route_mapping",
-                    message: "request route mapping is invalid",
-                })
-            }
-        }
+            })?;
+        Ok((MatchedPolicy { action, resource_urn }, scope, revision))
     }
 
     async fn evaluate_request(
         &self,
         request: &WorkloadRequest,
     ) -> Result<RequestEvaluation, CheckFailure> {
-        let identity = self.request_identity(request)?;
-        let backend_audience = self.request_audience(request)?;
+        let identity = Self::request_identity(request)?;
+        let host = authguard_common::config::ApplicationProperties::request_host(&request.host)
+            .ok_or_else(CheckFailure::policy_denied)?;
+        let service = self.services.get(&host).ok_or_else(CheckFailure::policy_denied)?;
+        let backend_audience = self.request_audience(request, Some(service))?;
         let source_expires_at_epoch_seconds =
             self.source_token_expiry(request, backend_audience.as_deref())?;
         let span = tracing::Span::current();
@@ -1009,59 +913,23 @@ impl DefaultAuthorizationHandler {
             authguard.principal_group_count = resolved.group_principal_ids.len(),
             "resolved request identity to authorization principals"
         );
-        let catalog = self.policy.compiled_catalog();
-        span.record("authguard.policy.revision", catalog.policy().revision);
-        let route = Self::resolve_catalog_route(&catalog, request, &identity)?;
-        span.record("authguard.route.id", route.route_id.as_str());
-        span.record("authguard.action", route.action.as_str());
+        let mut principals = resolved.group_principal_ids.clone();
+        principals.push(resolved.principal_id.clone());
+        let (route, authorization_scope, policy_revision) =
+            self.authorize_http(request, service, &principals, &identity).await?;
+        span.record("authguard.policy.revision", policy_revision);
+        span.record("authguard.route.id", route.action.as_str());
         span.record("authguard.resource.service", route.resource_urn.service.as_str());
-        tracing::debug!(
-            authguard.route_id = %route.route_id,
-            authguard.action = %route.action,
-            authguard.resource_service = %route.resource_urn.service,
-            authguard.policy_revision = catalog.policy().revision,
-            "resolved HTTP request to authorization resource"
-        );
-        let context = request.evaluation_context(&identity);
-        let decision = catalog.authorize(&AuthorizationRequest {
-            principal_id: resolved.principal_id.clone(),
-            group_principal_ids: resolved.group_principal_ids.clone(),
-            action: route.action.clone(),
-            resource_urn: route.resource_urn.clone(),
-            parent_urns: route.parent_urns.clone(),
-            context: context.clone(),
-        });
-        span.record("authguard.decision", if decision.allowed { "allow" } else { "deny" });
-        span.record("authguard.decision.reason", decision.reason.as_str());
-        if let Some(role_binding_id) = decision.role_binding_id.as_deref() {
-            span.record("authguard.role_binding.id", role_binding_id);
-        }
-        let mut authorization_scope = decision.allowed.then(|| {
-            catalog.authorization_scope(
-                &resolved.principal_id,
-                &resolved.group_principal_ids,
-                &route.action,
-                &context,
-            )
-        });
-        self.narrow_entitlement(
-            &identity,
-            request,
-            &route.resource_urn.service,
-            route.resource_urn.path.clone(),
-            authorization_scope.as_mut(),
-        )
-        .await?;
-        if let Some(scope) = authorization_scope.as_ref() {
-            span.record("authguard.scope.allow_count", scope.allow_resource_urns.len());
-            span.record("authguard.scope.deny_count", scope.deny_resource_urns.len());
-        }
+        span.record("authguard.action", route.action.as_str());
+        span.record("authguard.decision", "allow");
+        span.record("authguard.decision.reason", "matched policy binding");
+        span.record("authguard.scope.allow_count", authorization_scope.allow_resource_urns.len());
+        span.record("authguard.scope.deny_count", authorization_scope.deny_resource_urns.len());
         Ok(RequestEvaluation {
             principal_id: resolved.principal_id,
             route,
-            decision,
             authorization_scope,
-            policy_revision: catalog.policy().revision,
+            policy_revision,
             identity,
             source_expires_at_epoch_seconds,
             backend_audience,

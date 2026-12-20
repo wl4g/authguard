@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
@@ -22,7 +22,6 @@ use serde::{Deserialize, Serialize};
 use super::constants::DEFAULT_CONFIG_YAML;
 use super::constants::{CONFIG_ENV_FILE_ENV, ENV_PREFIX};
 use super::discovery::{validate_principal_discovery, PrincipalDiscoveryProperties};
-use crate::model::IamPolicyInfo;
 
 /// Complete product configuration shared by `AuthN` and `AuthZ`.
 ///
@@ -36,7 +35,8 @@ pub struct AppConfigProperties {
     pub logging: LoggingProperties,
     pub cache: CacheProperties,
     pub storage: StorageProperties,
-    pub applications: BTreeMap<String, ApplicationProperties>,
+    #[serde(rename = "backend-apps")]
+    pub backend_apps: BTreeMap<String, ApplicationProperties>,
     pub authn: AuthnProperties,
     pub authz: AuthzProperties,
 }
@@ -219,7 +219,6 @@ pub struct RedisClusterProperties {
 #[serde(default, deny_unknown_fields)]
 pub struct StorageProperties {
     pub provider: String,
-    pub bootstrap_policy: Option<IamPolicyInfo>,
     pub sqlite: SqliteProperties,
     pub postgres: PostgresProperties,
 }
@@ -326,6 +325,17 @@ impl FederationAuthnProperties {
 }
 
 impl AuthnProperties {
+    pub fn canonical_access_audiences(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.canonical.token.audience.as_str()).chain(
+            self.standalone
+                .oidc_server
+                .clients
+                .values()
+                .map(|client| client.audience.as_str())
+                .filter(|audience| !audience.is_empty()),
+        )
+    }
+
     #[must_use]
     pub fn provider_configs(&self) -> BTreeMap<String, ProviderProperties> {
         self.federation
@@ -364,6 +374,8 @@ impl AuthnProperties {
 pub struct ApplicationProperties {
     /// Exact, trusted DNS hosts. Schemes, paths, and wildcards are forbidden.
     pub hosts: BTreeSet<String>,
+    /// Optional policy service name if it differs from the application ID.
+    pub policy_service: Option<String>,
     pub display_name: String,
     /// Optional same-origin static asset served by `AuthGuard` Web. An empty
     /// value uses the built-in `AuthGuard` mark without disabling text branding.
@@ -709,6 +721,7 @@ pub struct CustomProviderProperties {
 #[serde(default, deny_unknown_fields)]
 pub struct TokenProperties {
     pub issuer: String,
+    pub partition: String,
     pub audience: String,
     #[serde(with = "humantime_serde")]
     pub ttl: Duration,
@@ -779,9 +792,11 @@ pub struct AccountLinkingProperties {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AuthzProperties {
+    /// Trusted system-only manifest override. Uses the shipped manifest when omitted.
+    pub system_manifest: Option<String>,
+    pub system_binding_manifest: Option<String>,
     pub principal_discovery: PrincipalDiscoveryProperties,
-    pub identity: IdentityProperties,
-    pub entitlement: super::EntitlementProperties,
+    pub policy: super::PolicyAccessProperties,
     pub scope_delivery: ScopeDeliveryProperties,
 }
 
@@ -816,15 +831,6 @@ pub struct ScopeDeliveryProperties {
     pub scope_token_ttl: Duration,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct IdentityProperties {
-    pub token_header: String,
-    pub principal_id_claim: String,
-    pub principal_kind_claim: String,
-    pub groups_claim: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ConfigPathSegment {
     Key(String),
@@ -839,6 +845,7 @@ enum ConfigPathSegment {
 pub struct AppConfig;
 
 static APP_CONFIG: OnceLock<RwLock<Arc<AppConfigProperties>>> = OnceLock::new();
+static APP_ENV_FILE: OnceLock<PathBuf> = OnceLock::new();
 
 impl Default for ServerProperties {
     fn default() -> Self {
@@ -969,7 +976,6 @@ impl Default for StorageProperties {
     fn default() -> Self {
         Self {
             provider: "SQLite".to_string(),
-            bootstrap_policy: None,
             sqlite: SqliteProperties::default(),
             postgres: PostgresProperties::default(),
         }
@@ -1104,6 +1110,7 @@ impl Default for TokenProperties {
     fn default() -> Self {
         Self {
             issuer: "authguard-authn".to_string(),
+            partition: "default".to_string(),
             audience: "authguard".to_string(),
             ttl: Duration::from_mins(5),
             private_key_base64: String::new(),
@@ -1139,17 +1146,6 @@ impl Default for ScopeDeliveryProperties {
             direct_context_hmac_key: String::new(),
             context_ttl: Duration::from_secs(30),
             scope_token_ttl: Duration::from_secs(30),
-        }
-    }
-}
-
-impl Default for IdentityProperties {
-    fn default() -> Self {
-        Self {
-            token_header: "x-authguard-id-token".to_string(),
-            principal_id_claim: "principal_id".to_string(),
-            principal_kind_claim: "principal_kind".to_string(),
-            groups_claim: "authguard_group_ids".to_string(),
         }
     }
 }
@@ -1227,6 +1223,14 @@ impl AppConfigProperties {
 }
 
 impl AppConfig {
+    /// Selects the env file for startup and subsequent secret reference lookups.
+    ///
+    /// # Errors
+    /// Returns an error if an env file has already been selected by the CLI.
+    pub fn set_env_file(path: PathBuf) -> anyhow::Result<()> {
+        APP_ENV_FILE.set(path).map_err(|_| anyhow::anyhow!("AuthGuard env file already selected"))
+    }
+
     #[must_use]
     pub fn get() -> Arc<AppConfigProperties> {
         APP_CONFIG
@@ -1288,11 +1292,10 @@ impl AppConfigProperties {
         {
             bail!("server.authz.api_http_bind and mgmt must use different listener addresses");
         }
-        validate_applications(&self.applications)?;
+        validate_applications(&self.backend_apps)?;
         validate_scope_delivery(&self.authz.scope_delivery)?;
-        validate_identity(&self.authz.identity)?;
         validate_principal_discovery(&self.authz.principal_discovery)?;
-        self.authz.entitlement.validate()?;
+        self.authz.policy.validate()?;
         validate_resign(&self.authn.resign)?;
         validate_storage(&self.storage)?;
         validate_cache(&self.cache)?;
@@ -1394,17 +1397,6 @@ fn validate_scope_delivery(delivery: &ScopeDeliveryProperties) -> anyhow::Result
     }
     if delivery.context_ttl.is_zero() || delivery.scope_token_ttl.is_zero() {
         bail!("authz.scope_delivery TTLs must be positive");
-    }
-    Ok(())
-}
-
-fn validate_identity(identity: &IdentityProperties) -> anyhow::Result<()> {
-    if identity.token_header.trim().is_empty()
-        || identity.principal_id_claim.trim().is_empty()
-        || identity.principal_kind_claim.trim().is_empty()
-        || identity.groups_claim.trim().is_empty()
-    {
-        bail!("authz.identity token header and claim names must not be empty");
     }
     Ok(())
 }
@@ -1715,7 +1707,7 @@ fn validate_applications(
         validate_application(id, application)?;
         for host in &application.hosts {
             if !application_hosts.insert(host) {
-                bail!("applications hosts must belong to exactly one application");
+                bail!("backend-apps hosts must belong to exactly one application");
             }
         }
     }
@@ -1729,7 +1721,7 @@ fn validate_application(id: &str, application: &ApplicationProperties) -> anyhow
             .bytes()
             .all(|value| value.is_ascii_lowercase() || value.is_ascii_digit() || value == b'-')
     {
-        bail!("applications keys must be lowercase application IDs");
+        bail!("backend-apps keys must be lowercase application IDs");
     }
     let logo_is_valid = application.logo.is_empty()
         || (application.logo.starts_with("/auth/assets/")
@@ -1742,11 +1734,11 @@ fn validate_application(id: &str, application: &ApplicationProperties) -> anyhow
         || !logo_is_valid
         || application.return_uris.is_empty()
     {
-        bail!("applications.{id} requires hosts, display_name, an optional /auth/assets/ logo, and return_uris");
+        bail!("backend-apps.{id} requires hosts, display_name, an optional /auth/assets/ logo, and return_uris");
     }
     for host in &application.hosts {
         if !is_application_host(host) {
-            bail!("applications.{id}.hosts contains an invalid DNS host");
+            bail!("backend-apps.{id}.hosts contains an invalid DNS host");
         }
     }
     if let Some(theme) = &application.theme {
@@ -1765,18 +1757,18 @@ fn validate_application(id: &str, application: &ApplicationProperties) -> anyhow
             || theme.stylesheet.bytes().any(|value| value.is_ascii_control())
         {
             bail!(
-                "applications.{id}.theme requires a lowercase ID and a same-origin /auth/assets/themes/*.css stylesheet"
+                "backend-apps.{id}.theme requires a lowercase ID and a same-origin /auth/assets/themes/*.css stylesheet"
             );
         }
     }
     for return_uri in &application.return_uris {
         let is_wildcard = return_uri.ends_with("/**");
         if return_uri.contains('*') && !is_wildcard {
-            bail!("applications.{id}.return_uris supports a wildcard only as a trailing /**");
+            bail!("backend-apps.{id}.return_uris supports a wildcard only as a trailing /**");
         }
         let wildcard = return_uri.strip_suffix("/**").unwrap_or(return_uri);
         let parsed = reqwest::Url::parse(wildcard)
-            .with_context(|| format!("applications.{id}.return_uris must contain absolute URLs"))?;
+            .with_context(|| format!("backend-apps.{id}.return_uris must contain absolute URLs"))?;
         if parsed.scheme() != "https"
             || parsed.username() != ""
             || parsed.password().is_some()
@@ -1784,7 +1776,7 @@ fn validate_application(id: &str, application: &ApplicationProperties) -> anyhow
             || parsed.fragment().is_some()
             || !application.hosts.contains(parsed.host_str().unwrap_or_default())
         {
-            bail!("applications.{id}.return_uris must be HTTPS URLs for a configured host, optionally ending in /**");
+            bail!("backend-apps.{id}.return_uris must be HTTPS URLs for a configured host, optionally ending in /**");
         }
     }
     Ok(())
@@ -1968,10 +1960,11 @@ fn normalized_property_name(value: &str) -> String {
 /// # Errors
 ///
 /// Returns an error when the configured file cannot be read.
-pub fn read_secret_env_file(path: Option<&str>) -> anyhow::Result<HashMap<String, String>> {
+pub fn read_secret_env_file(path: Option<&Path>) -> anyhow::Result<HashMap<String, String>> {
     let mut values = HashMap::new();
     if let Some(path) = path {
-        let content = std::fs::read_to_string(Path::new(path))?;
+        let content = std::fs::read_to_string(path)
+            .with_context(|| format!("read AuthGuard env file {}", path.display()))?;
         for line in content.lines() {
             let Some((key, value)) = line.split_once('=') else { continue };
             values.insert(key.trim().to_string(), value.trim_end().to_string());
@@ -2096,8 +2089,13 @@ fn expand_yaml_env_refs(
     Ok(())
 }
 
-fn projected_secret_env_file() -> Option<String> {
-    std::env::var(CONFIG_ENV_FILE_ENV).ok().filter(|path| !path.trim().is_empty())
+fn projected_secret_env_file() -> Option<PathBuf> {
+    APP_ENV_FILE.get().cloned().or_else(|| {
+        std::env::var(CONFIG_ENV_FILE_ENV)
+            .ok()
+            .filter(|path| !path.trim().is_empty())
+            .map(PathBuf::from)
+    })
 }
 
 impl AppConfigProperties {
@@ -2116,7 +2114,7 @@ impl AppConfigProperties {
         expand_authz_owned_env_refs(&mut value, &env_values)?;
         let mut config: Self =
             serde_yaml::from_value(value).context("decode AuthGuard configuration")?;
-        config.resolve_entitlement_path(path);
+        config.resolve_system_manifest(path);
         config.validate()?;
         config.validate_deployment()?;
         Ok(config)
@@ -2134,7 +2132,7 @@ impl AppConfigProperties {
         validate_server(&config.server)?;
         validate_management(&config.mgmt)?;
         validate_storage(&config.storage)?;
-        validate_applications(&config.applications)?;
+        validate_applications(&config.backend_apps)?;
         validate_authn(&config.authn, &config.cache)?;
         config.validate_deployment()?;
         Ok(config)
@@ -2150,19 +2148,19 @@ impl AppConfigProperties {
             .add_source(File::from(path.as_ref()).required(true))
             .build()?
             .try_deserialize::<Self>()?;
-        config.resolve_entitlement_path(path.as_ref());
+        config.resolve_system_manifest(path.as_ref());
         config.validate()?;
         Ok(config)
     }
 
-    fn resolve_entitlement_path(&mut self, configuration: &Path) {
-        let parent = configuration.parent().unwrap_or_else(|| Path::new("."));
-        for path in
-            [&mut self.authz.entitlement.schema_file, &mut self.authz.entitlement.definitions_file]
+    fn resolve_system_manifest(&mut self, configuration: &Path) {
+        for manifest in [&mut self.authz.system_manifest, &mut self.authz.system_binding_manifest]
+            .into_iter()
+            .flatten()
         {
-            let relative = Path::new(path.as_str());
-            if relative.is_relative() {
-                *path = parent.join(relative).to_string_lossy().into_owned();
+            if Path::new(manifest).is_relative() {
+                let directory = configuration.parent().unwrap_or_else(|| Path::new("."));
+                *manifest = directory.join(&*manifest).to_string_lossy().into_owned();
             }
         }
     }

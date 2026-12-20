@@ -1,6 +1,6 @@
-use std::{future::Future, sync::Arc, time::Duration};
+use std::sync::Arc;
 
-use anyhow::{anyhow, Context as _};
+use anyhow::Context as _;
 use axum::http::StatusCode;
 use axum::{middleware, Router};
 use tonic::transport::Server;
@@ -12,6 +12,7 @@ use tower_http::timeout::TimeoutLayer;
 use crate::cache::{self, IAuthorizationCache};
 use crate::config::{AppConfig, AppConfigProperties};
 use crate::handler::authorization::ResignSigner;
+use crate::handler::policy_access::PolicyAccess;
 use crate::handler::{DefaultAuthorizationHandler, PolicyHandler, PrincipalHandler};
 use crate::model::AccessContextSigner;
 use crate::principal::PrincipalDiscoveryComponent;
@@ -22,12 +23,10 @@ use authguard_common::apm::propagate_http_trace_context;
 use authguard_common::apm::{init_telemetry, TelemetryConfig};
 use authguard_common::route::management::{self, ManagementState, ReadinessProbe};
 use authguard_common::utils::jwt as resign;
+use authguard_common::utils::shutdown::ServerSupervisor;
 use authguard_common::utils::tls::TlsServer;
 
-#[derive(Default)]
-pub struct AuthguardServer;
-
-struct RuntimeComponents {
+pub struct AuthzServer {
     policy: PolicyHandler,
     principals: PrincipalHandler,
     authorization: DefaultAuthorizationHandler,
@@ -42,30 +41,13 @@ struct AuthzReadiness {
     policy: PolicyHandler,
 }
 
-struct ServerSupervisor {
-    servers: tokio::task::JoinSet<anyhow::Result<()>>,
-    shutdown_tx: tokio::sync::watch::Sender<bool>,
-    shutdown_timeout: Duration,
-}
-
-struct ServiceShutdown {
-    receiver: tokio::sync::watch::Receiver<bool>,
-}
-
-struct ProcessShutdownSignal;
-
-impl AuthguardServer {
-    #[must_use]
-    pub const fn new() -> Self {
-        Self
-    }
-
+impl AuthzServer {
     /// Opens runtime dependencies and serves the data and management planes.
     ///
     /// # Errors
     ///
     /// Returns an error when telemetry, storage, cache, listener binding, or serving fails.
-    pub async fn run(self) -> anyhow::Result<()> {
+    pub async fn run() -> anyhow::Result<()> {
         TlsServer::init_crypto();
         let config = AppConfig::get();
         let telemetry = init_telemetry(&TelemetryConfig::from_settings(
@@ -82,7 +64,7 @@ impl AuthguardServer {
             authguard.management.enabled = config.mgmt.enabled,
             "starting Authguard runtime"
         );
-        let runtime = RuntimeComponents::init(metrics).await?;
+        let runtime = Self::init(metrics).await?;
         if config.server.authz.api_http_bind.is_some() && config.server.authz.api_key.is_empty() {
             tracing::warn!(
                 "AuthGuard API requests are disabled because server.authz.api_key is empty"
@@ -283,110 +265,7 @@ impl ReadinessProbe for AuthzReadiness {
     }
 }
 
-impl ServerSupervisor {
-    fn new(shutdown_timeout: Duration) -> Self {
-        let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
-        Self { servers: tokio::task::JoinSet::new(), shutdown_tx, shutdown_timeout }
-    }
-
-    fn spawn<F>(&mut self, server: F)
-    where
-        F: Future<Output = anyhow::Result<()>> + Send + 'static,
-    {
-        self.servers.spawn(server);
-    }
-
-    fn shutdown_signal(&self) -> ServiceShutdown {
-        ServiceShutdown { receiver: self.shutdown_tx.subscribe() }
-    }
-
-    async fn run(mut self) -> anyhow::Result<()> {
-        let first_error = tokio::select! {
-            () = ProcessShutdownSignal::wait() => {
-                tracing::info!("shutdown signal received");
-                None
-            },
-            result = self.servers.join_next() => {
-                Some(match result {
-                    Some(Ok(Ok(()))) => anyhow!("server exited before shutdown signal"),
-                    Some(Ok(Err(error))) => error,
-                    Some(Err(error)) => anyhow!("server task failed: {error}"),
-                    None => anyhow!("no server task was started"),
-                })
-            },
-        };
-        tracing::info!(
-            server.graceful_shutdown_timeout_ms = self.shutdown_timeout.as_millis(),
-            "coordinating Authguard service shutdown"
-        );
-        let _ = self.shutdown_tx.send(true);
-        let graceful_shutdown = async {
-            let mut error = first_error;
-            while let Some(result) = self.servers.join_next().await {
-                let result =
-                    result.unwrap_or_else(|error| Err(anyhow!("server task failed: {error}")));
-                if error.is_none() {
-                    error = result.err();
-                }
-            }
-            error
-        };
-        let Ok(server_error) = tokio::time::timeout(self.shutdown_timeout, graceful_shutdown).await
-        else {
-            self.servers.abort_all();
-            tracing::error!(
-                server.graceful_shutdown_timeout_ms = self.shutdown_timeout.as_millis(),
-                "Authguard graceful shutdown timed out; remaining tasks were aborted"
-            );
-            return Err(anyhow!(
-                "graceful shutdown exceeded {} seconds",
-                self.shutdown_timeout.as_secs_f64()
-            ));
-        };
-        server_error.map_or(Ok(()), Err)
-    }
-}
-
-impl ServiceShutdown {
-    async fn wait(mut self) {
-        while !self.requested().await {}
-    }
-
-    async fn requested(&mut self) -> bool {
-        if *self.receiver.borrow() {
-            return true;
-        }
-        self.receiver.changed().await.is_err() || *self.receiver.borrow()
-    }
-}
-
-impl ProcessShutdownSignal {
-    async fn wait() {
-        let ctrl_c = async {
-            if let Err(error) = tokio::signal::ctrl_c().await {
-                tracing::error!(%error, "failed to install Ctrl+C handler");
-            }
-        };
-        #[cfg(unix)]
-        let terminate = async {
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                Ok(mut signal) => {
-                    let _ = signal.recv().await;
-                }
-                Err(error) => tracing::error!(%error, "failed to install SIGTERM handler"),
-            }
-        };
-        #[cfg(not(unix))]
-        let terminate = std::future::pending::<()>();
-
-        tokio::select! {
-            () = ctrl_c => {},
-            () = terminate => {},
-        }
-    }
-}
-
-impl RuntimeComponents {
+impl AuthzServer {
     /// Opens the runtime dependencies from their config sub-objects.
     ///
     /// Each component package owns its own startup: storage and cache open
@@ -400,10 +279,61 @@ impl RuntimeComponents {
             authguard.cache.provider = %config.cache.provider,
             "authorization scope cache is ready"
         );
-        let (policy_repository, principal_repository, entitlement_repository): (
+        let (policy, principals, policy_access) =
+            Self::open_administration(&config, &metrics).await?;
+        PolicyHandler::reconcile_system_manifest(
+            config.authz.system_manifest.as_deref(),
+            policy_access.repository.as_ref(),
+        )
+        .await?;
+        if let Some(path) = config.authz.system_binding_manifest.as_deref() {
+            policy.import_system_bindings(path).await?;
+        }
+        let employee_apis = config
+            .authz
+            .policy
+            .enabled
+            .then(|| crate::router::PolicyAccessRoutes::router(policy_access, &config))
+            .transpose()?;
+        metrics.set_policy_revision(policy.revision().await?);
+        tracing::info!("authorization policy runtime is ready");
+        let resign = Self::open_resign_signer(
+            &config.authn.resign,
+            &config.authn.canonical.token.audience,
+            &config.backend_apps,
+        )?;
+        let authorization = DefaultAuthorizationHandler::new(
+            policy.clone(),
+            principals.clone(),
+            cache.clone(),
+            metrics.clone(),
+            config.authz.scope_delivery.clone(),
+            AccessContextSigner::new(&config.authz.scope_delivery.direct_context_hmac_key)
+                .context("configure direct access-context signing key")?,
+            resign,
+        )
+        .with_backend_apps(&config.backend_apps);
+        Ok(Self { policy, principals, authorization, cache, metrics, employee_apis })
+    }
+
+    /// Opens the in-process console router with the `AuthZ` role's storage credentials.
+    ///
+    /// # Errors
+    /// Returns an error when the administration repositories cannot be opened.
+    pub async fn console_router(config: &AppConfigProperties) -> anyhow::Result<Router> {
+        let (policy, principals, _) =
+            Self::open_administration(config, &AuthzMetrics::default()).await?;
+        Ok(ApiRoutes::local_administration(policy, principals))
+    }
+
+    async fn open_administration(
+        config: &AppConfigProperties,
+        metrics: &AuthzMetrics,
+    ) -> anyhow::Result<(PolicyHandler, PrincipalHandler, Arc<PolicyAccess>)> {
+        let (policy_repository, principal_repository, access_repository): (
             Arc<dyn storage::PolicyRepository>,
             Arc<dyn storage::PrincipalRepository>,
-            Arc<dyn storage::EntitlementRepository>,
+            Arc<dyn storage::PolicyAccessRepository>,
         ) = match config.storage.provider.to_ascii_lowercase().as_str() {
             "sqlite" => {
                 let repository = Arc::new(
@@ -424,50 +354,15 @@ impl RuntimeComponents {
             "authorization storage is ready"
         );
         let principals = PrincipalDiscoveryComponent::new(principal_repository.clone())?.handler();
-        let entitlement = crate::handler::entitlement::Entitlement::init(
-            &config.authz.entitlement,
-            entitlement_repository,
+        let policy_access = PolicyAccess::init(
+            &config.authz.policy,
+            access_repository,
             principal_repository.clone(),
-            cache.clone(),
-        )
-        .await?;
-        let employee_apis = entitlement
-            .clone()
-            .map(|service| crate::router::EntitlementRoutes::router(service, &config))
-            .transpose()?;
-        let policy = PolicyHandler::init(
-            policy_repository,
-            principal_repository,
-            metrics.clone(),
-            config.storage.bootstrap_policy.clone(),
-        )
-        .await?;
-        let authorization_catalog = policy.catalog();
-        tracing::info!(
-            authguard.policy.revision = authorization_catalog.revision,
-            authguard.policy.action_count = authorization_catalog.actions.len(),
-            authguard.policy.role_count = authorization_catalog.roles.len(),
-            authguard.policy.role_binding_count = authorization_catalog.role_bindings.len(),
-            "authorization policy runtime is ready"
-        );
-        let resign = Self::open_resign_signer(
-            &config.authn.resign,
-            &config.authn.canonical.token.audience,
-            &config.applications,
         )?;
-        let authorization = DefaultAuthorizationHandler::new(
-            policy.clone(),
-            principals.clone(),
-            cache.clone(),
-            metrics.clone(),
-            config.authz.identity.clone(),
-            config.authz.scope_delivery.clone(),
-            AccessContextSigner::new(&config.authz.scope_delivery.direct_context_hmac_key)
-                .context("configure direct access-context signing key")?,
-            resign,
-        )
-        .with_entitlement(entitlement);
-        Ok(Self { policy, principals, authorization, cache, metrics, employee_apis })
+        let policy = PolicyHandler::init(policy_repository, principal_repository, metrics.clone())
+            .await?
+            .with_policy_access(policy_access.clone());
+        Ok((policy, principals, policy_access))
     }
 
     /// Opens the RS256 resign-JWT signing key from its base64 key.

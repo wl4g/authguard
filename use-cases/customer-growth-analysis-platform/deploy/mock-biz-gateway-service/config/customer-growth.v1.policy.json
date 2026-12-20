@@ -1,0 +1,61 @@
+{
+  "schemaVersion": "v1",
+  "kind": "Policy",
+  "policyVersion": "v1",
+  "metadata": {
+    "name": "customer-growth-policy-v1",
+    "description": "E2E fixture policies for customer-growth."
+  },
+  "data": {
+    "policies": [
+      {
+        "scope": "customer-growth.job.get",
+        "urn": "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/{jobId}",
+        "method": "GET",
+        "conditions": {
+          "environment": [
+            "prod"
+          ]
+        },
+        "resource_filter": {
+          "selector": "jobs",
+          "key_map": {
+            "jobId": "job_id"
+          }
+        }
+      },
+      {
+        "scope": "customer-growth.job.run.list",
+        "urn": "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/{jobId}/runs",
+        "method": "GET",
+        "conditions": {
+          "environment": [
+            "prod"
+          ]
+        },
+        "resource_filter": {
+          "selector": "job_runs",
+          "key_map": {
+            "jobId": "job_id"
+          }
+        }
+      },
+      {
+        "scope": "customer-growth.job.delete",
+        "urn": "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/*",
+        "method": "DELETE",
+        "conditions": {
+          "environment": [
+            "prod"
+          ]
+        },
+        "resource_filter": {
+          "selector": "jobs",
+          "key_map": {
+            "job": "job_id"
+          }
+        }
+      }
+    ]
+  }
+}

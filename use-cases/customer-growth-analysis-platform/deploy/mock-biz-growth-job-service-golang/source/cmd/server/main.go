@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,8 @@ import (
 	"github.com/jmoiron/sqlx"
 	_ "modernc.org/sqlite"
 )
+
+var jobKey = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$`)
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -66,8 +69,12 @@ func main() {
 		response.WriteHeader(http.StatusOK)
 		_, _ = response.Write([]byte("ok"))
 	})
-	mux.Handle("/customer-growth/jobs", authorized)
 	mux.Handle("/customer-growth/jobs/", authorized)
+	mux.Handle("GET /customer-growth/workspace/{workspace}/project/{project}/jobs", authorized)
+	mux.Handle("POST /customer-growth/workspace/{workspace}/project/{project}/jobs", authorized)
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		mux.Handle(method+" /customer-growth/workspace/{workspace}/project/{project}/jobs/{job}", authorized)
+	}
 
 	server := &http.Server{
 		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12},
@@ -120,47 +127,76 @@ func newJobHandler(controller *controller.CustomerGrowthJobController, analysis 
 			writeJSONResult(response, receipt, nil)
 			return
 		}
+		if workspace := request.PathValue("workspace"); workspace != "" {
+			project := request.PathValue("project")
+			if key := request.PathValue("job"); key != "" {
+				job, err := controller.ScopedJob(request.Context(), request.Method, workspace, project, key)
+				if err != nil {
+					writeServiceError(response, err)
+					return
+				}
+				switch request.Method {
+				case http.MethodPut:
+					var input dto.UpdateCustomerGrowthJobRequest
+					if decodeJSON(response, request, &input) {
+						job, err := controller.UpdateJob(request.Context(), job.ID, input)
+						writeJSONResult(response, job, err)
+					}
+				case http.MethodDelete:
+					if err := controller.DeleteJob(request.Context(), job.ID); err != nil {
+						writeServiceError(response, err)
+						return
+					}
+					response.WriteHeader(http.StatusNoContent)
+				default:
+					writeJSONResult(response, job, nil)
+				}
+				return
+			}
+			if request.Method == http.MethodGet || request.Method == http.MethodHead {
+				query := request.URL.Query()
+				if (query.Has("workspace_id") && query.Get("workspace_id") != workspace) ||
+					(query.Has("project_id") && query.Get("project_id") != project) {
+					writeJSONResult(response, []dto.CustomerGrowthJobDTO{}, nil)
+					return
+				}
+				jobs, err := controller.ListVisibleJobs(request.Context(), dto.CustomerGrowthJobSearchRequest{
+					WorkspaceID: workspace,
+					ProjectID:   project,
+					Status:      query.Get("status"),
+					OwnerUserID: query.Get("owner_user_id"),
+				})
+				writeJSONResult(response, jobs, err)
+				return
+			}
+			var input dto.CreateCustomerGrowthJobRequest
+			if !decodeJSON(response, request, &input) {
+				return
+			}
+			if input.WorkspaceID != workspace || input.ProjectID != project {
+				writeError(response, http.StatusForbidden, errors.New("job scope must match the request path"))
+				return
+			}
+			if !jobKey.MatchString(input.JobID) {
+				writeError(response, http.StatusBadRequest, errors.New("job_id must be a valid path key"))
+				return
+			}
+			job, err := controller.CreateJob(request.Context(), input)
+			writeJSONResult(response, job, err)
+			return
+		}
 		id, hasID, err := pathID(request.URL.Path)
 		if err != nil {
 			writeError(response, http.StatusBadRequest, err)
 			return
 		}
 		switch {
-		case request.Method == http.MethodGet && !hasID:
-			jobs, err := controller.ListVisibleJobs(request.Context(), dto.CustomerGrowthJobSearchRequest{
-				WorkspaceID: request.URL.Query().Get("workspace_id"),
-				ProjectID:   request.URL.Query().Get("project_id"),
-				Status:      request.URL.Query().Get("status"),
-				OwnerUserID: request.URL.Query().Get("owner_user_id"),
-			})
-			writeJSONResult(response, jobs, err)
 		case request.Method == http.MethodGet && hasID:
 			job, found, err := controller.GetJob(request.Context(), id)
 			if err == nil && !found {
 				err = repository.ErrCustomerGrowthJobNotFound
 			}
 			writeJSONResult(response, job, err)
-		case request.Method == http.MethodPost && !hasID:
-			var input dto.CreateCustomerGrowthJobRequest
-			if !decodeJSON(response, request, &input) {
-				return
-			}
-			job, err := controller.CreateJob(request.Context(), input)
-			writeJSONResult(response, job, err)
-		case request.Method == http.MethodPut && hasID:
-			var input dto.UpdateCustomerGrowthJobRequest
-			if !decodeJSON(response, request, &input) {
-				return
-			}
-			job, err := controller.UpdateJob(request.Context(), id, input)
-			writeJSONResult(response, job, err)
-		case request.Method == http.MethodDelete && hasID:
-			err := controller.DeleteJob(request.Context(), id)
-			if err != nil {
-				writeServiceError(response, err)
-				return
-			}
-			response.WriteHeader(http.StatusNoContent)
 		default:
 			writeError(response, http.StatusMethodNotAllowed, errors.New("unsupported operation"))
 		}

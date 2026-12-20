@@ -13,7 +13,7 @@ class E2ES18LdapLoginVerifier(AuthnProtocolVerifier):
         login = {"login": "ldap-retention-analyst", "password": "ldap-retention-password"}
         source_id = self.context.state["ldap_external_id"]
         principal = self.postgres_scalar(
-            f"SELECT principal_id FROM iam_principal_identity WHERE provider='ldap' AND subject='{source_id}';"
+            f"SELECT principal_id FROM iam_authn_principal_link WHERE provider='ldap' AND subject='{source_id}';"
         )
         assert (
             principal
@@ -51,7 +51,7 @@ class E2ES18LdapLoginVerifier(AuthnProtocolVerifier):
             )
         assert (
             self.postgres_scalar(
-                f"SELECT count(*) FROM iam_credential WHERE principal_id='{principal}' AND kind='password';"
+                f"SELECT count(*) FROM iam_authn_credential WHERE principal_id='{principal}' AND kind='password';"
             )
             == "0"
         )

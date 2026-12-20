@@ -8,6 +8,7 @@ import java.util.List;
 public final class CustomerGrowthJobResourceMappings {
   public static final String ACTION_CREATE = "customer-growth.job.create";
   public static final String ACTION_READ = "customer-growth.job.read";
+  public static final String ACTION_LIST = "customer-growth.job.list";
   public static final String ACTION_UPDATE = "customer-growth.job.update";
   public static final String ACTION_DELETE = "customer-growth.job.delete";
 

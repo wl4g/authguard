@@ -7,25 +7,30 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use thiserror::Error;
 
-pub const ACCESS_CONTEXT_VERSION: u8 = 4;
+pub const ACCESS_CONTEXT_VERSION: u8 = 5;
 
 /// Declarative row-filter override returned by the gateway.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceFilter {
-    pub table: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
     #[serde(default)]
-    pub field_map: BTreeMap<String, String>,
+    pub key_map: BTreeMap<String, String>,
 }
 
-/// One granted entitlement policy record delivered in the access context.
+/// One effective policy record delivered in the access context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EntitlementAccessRecord {
+pub struct PolicyAccessRecord {
     pub urn: String,
     pub scope: String,
     #[serde(default)]
     pub method: Option<String>,
     #[serde(default)]
     pub resource_filter: Option<ResourceFilter>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub path_parameters: BTreeMap<String, usize>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub row_constraints: BTreeMap<String, String>,
 }
 pub const ACCESS_CONTEXT_SIGNING_KEY_ENV: &str =
     "AUTHGUARD__AUTHZ__SCOPE_DELIVERY__DIRECT_CONTEXT_HMAC_KEY";
@@ -39,7 +44,7 @@ pub struct AccessContextInput {
     pub resource_urn: String,
     pub allow_resource_urns: Vec<String>,
     pub deny_resource_urns: Vec<String>,
-    pub entitlement: Vec<super::EntitlementAccessRecord>,
+    pub policies: Vec<super::PolicyAccessRecord>,
     pub policy_revision: u64,
 }
 
@@ -52,7 +57,7 @@ pub struct AccessContext {
     pub allow_resource_urns: Vec<String>,
     pub deny_resource_urns: Vec<String>,
     #[serde(default)]
-    pub entitlement: Vec<super::EntitlementAccessRecord>,
+    pub policies: Vec<super::PolicyAccessRecord>,
     pub policy_revision: u64,
     pub issued_at_epoch_seconds: u64,
     pub expires_at_epoch_seconds: u64,
@@ -183,7 +188,7 @@ impl AccessContext {
             resource_urn: input.resource_urn,
             allow_resource_urns: input.allow_resource_urns,
             deny_resource_urns: input.deny_resource_urns,
-            entitlement: input.entitlement,
+            policies: input.policies,
             policy_revision: input.policy_revision,
             issued_at_epoch_seconds,
             expires_at_epoch_seconds: issued_at_epoch_seconds.saturating_add(ttl.as_secs()),

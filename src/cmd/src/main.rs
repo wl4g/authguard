@@ -26,6 +26,10 @@ struct Cli {
     )]
     config: PathBuf,
 
+    /// Read a literal KEY=VALUE credential bundle before loading the configuration.
+    #[arg(short = 'E', long, global = true, value_name = "FILE")]
+    env_file: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -42,6 +46,9 @@ enum Command {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    if let Some(path) = cli.env_file {
+        AppConfig::set_env_file(path)?;
+    }
 
     match cli.command {
         Command::Authn => run_authn(&cli.config),
@@ -62,7 +69,7 @@ fn run_authn(config_file: &std::path::Path) -> anyhow::Result<()> {
 fn run_authz(config_file: &std::path::Path) -> anyhow::Result<()> {
     let config = AppConfig::load(config_file)?;
     runtime(config.server.performance.worker_threads)?
-        .block_on(authguard_authz::server::AuthguardServer::new().run())
+        .block_on(authguard_authz::server::AuthzServer::run())
 }
 
 fn runtime(worker_threads: usize) -> anyhow::Result<tokio::runtime::Runtime> {

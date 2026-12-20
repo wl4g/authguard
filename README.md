@@ -114,21 +114,22 @@ build, publish, and pull-verification entry point.
 
 ### Install with Helm
 
-Create the one `authguard-secrets` payload before installing. The placeholder
-file and cloud-provider variants are documented in the
-[Helm chart guide](deploy/helm/authguard/README.md#2-initialise-the-secret-source).
+Prepare separate AuthN and AuthZ credential files before installing. The
+examples and provider options are documented in the
+[Helm chart guide](deploy/helm/authguard/README.md#2-initialise-credential-sources).
 
 ```bash
 export AUTHGUARD_NAMESPACE=authguard
+kubectl create namespace "$AUTHGUARD_NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
 for AUTHGUARD_COMPONENT in authn authz; do
   cp "deploy/helm/authguard/bootstrap/authguard-${AUTHGUARD_COMPONENT}.env.example" \
     "authguard-${AUTHGUARD_COMPONENT}.env"
 done
 # Fill each role's secret file, then bootstrap its credential Secret.
 for AUTHGUARD_COMPONENT in authn authz; do
-  deploy/helm/authguard/bootstrap/setup-secret-k8s.sh \
-    --component "$AUTHGUARD_COMPONENT" --namespace "$AUTHGUARD_NAMESPACE" \
-    --secret-file "$PWD/authguard-${AUTHGUARD_COMPONENT}.env"
+  deploy/helm/authguard/bootstrap/secret-setup.sh \
+    --component "$AUTHGUARD_COMPONENT" --env-file "$PWD/authguard-${AUTHGUARD_COMPONENT}.env" \
+    kubernetes --namespace "$AUTHGUARD_NAMESPACE" | kubectl apply --server-side -f -
 done
 ```
 
@@ -171,8 +172,8 @@ may also be overridden with `AUTHGUARD__...` environment variables.
 
 Runtime configuration uses snake_case: `server.authn` / `server.authz` own listeners;
 `authn` groups `canonical`, `resign`, `standalone`, and `federation`; `authz` groups
-`principal_discovery`, `identity`, and `scope_delivery`. Certificate/key material uses
-`*_base64` or `*_file`, with base64 taking precedence. Automatic nested overrides use
+`principal_discovery`, `policy`, and `scope_delivery`. Certificate and key material
+uses `*_base64` from the owning service’s secret bundle. Automatic nested overrides use
 `AUTHGUARD__...`; explicit `${AG_<MODULE>_<DOMAIN>_...}` placeholders select short secret keys.
 
 Credentials use separate AuthN/AuthZ Secrets through `secrets.<provider>.authnSecretName`
@@ -184,11 +185,11 @@ options are in the [Helm guide](deploy/helm/authguard/README.md).
 
 ### Pre-authorize Principals and policy
 
-Manage Principals and resource policy through the Dashboard or console. The console derives its HTTPS target from `server.authz.api_http_bind` and reads `server.authz.api_key`; AuthN uses `server.authn.api_http_bind`. AuthZ also exposes `ext_auth_grpc_bind` and `scope_grpc_bind`. `--config` / `-c` is the sole configuration argument:
+Manage Principals and resource policy through the Dashboard or console. Run the console in the AuthZ pod with its role configuration. Commands call the administration handlers in-process using the pod's storage credentials. AuthZ also exposes `ext_auth_grpc_bind` and `scope_grpc_bind`. `--config` / `-c` is the sole configuration argument:
 
 ```bash
 agctl() {
-  authguard --config etc/authguard.yaml console "$@"
+  kubectl exec -n <namespace> deploy/<authz-deployment> -- authguard --config /etc/authguard/authguard.yaml console "$@"
 }
 
 # Discover and materialize a federated identity before assigning policy.
@@ -236,7 +237,7 @@ Configure application hosts and branding using the
 See the [Web guide](web/README.md) for local development and theme settings.
 Repository-aware agents can use the
 [`authguard-integrator` skill](.agents/skills/authguard-integrator/SKILL.md) to integrate the
-Chart, React management UI, OIDC user/workload identity and resource entitlements.
+Chart, React management UI, OIDC user/workload identity and resource policies.
 
 ## Documentation
 

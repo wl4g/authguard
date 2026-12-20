@@ -45,6 +45,7 @@ opentelemetry-http = "0.32"
 opentelemetry-otlp = { version = "0.32", default-features = false, features = ["grpc-tonic", "trace", "tls-provider-agnostic", "tls-roots"] }
 opentelemetry_sdk = { version = "0.32", features = ["rt-tokio"] }
 openidconnect = "4.0.1"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
 prometheus-client = "0.25"
 prost = "0.14"
 rand = "0.9"

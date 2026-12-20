@@ -67,7 +67,7 @@ SUPPORT_PROJECTS = {
 }
 AUTHGUARD_REQUIRED_PATHS = (
     "src/common/src/route/management.rs",
-    "src/common/src/utils/http_matcher.rs",
+    "src/common/src/utils/policy_urn.rs",
     "src/common/src/apm/pprof.rs",
     "src/common/src/apm/telemetry.rs",
     "src/common/src/apm/metrics.rs",
@@ -75,8 +75,13 @@ AUTHGUARD_REQUIRED_PATHS = (
     "src/common/src/storage/base_postgres.rs",
     "src/common/src/storage/authn/credential_sqlite.rs",
     "src/common/src/storage/authn/credential_postgres.rs",
-    "src/common/src/storage/principal_sqlite.rs",
-    "src/common/src/storage/principal_postgres.rs",
+    "src/common/src/storage/migration/postgres.rs",
+    "src/common/src/storage/migration/sqlite.rs",
+    "src/common/src/storage/authn/principal_sqlite.rs",
+    "src/common/src/storage/authn/principal_postgres.rs",
+    "src/common/src/storage/authz/principal_sqlite.rs",
+    "src/common/src/storage/authz/principal_postgres.rs",
+    "src/common/src/utils/shutdown.rs",
     "src/common/src/storage/authz/role_sqlite.rs",
     "src/common/src/storage/authz/role_postgres.rs",
     "src/common/src/config/constants.rs",
@@ -154,7 +159,7 @@ AUTHGUARD_REQUIRED_PATHS = (
     "use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/helm/files/authguard-theme/customer-growth.css",
     "deploy/helm/authguard/bootstrap/authguard-authn.env.example",
     "deploy/helm/authguard/bootstrap/authguard-authz.env.example",
-    "deploy/helm/authguard/bootstrap/setup-secret-common.sh",
+    "deploy/helm/authguard/bootstrap/secret-setup.sh",
     "deploy/docker/authn.env.example",
     "deploy/docker/authz.env.example",
     ".agents/skills/authguard-integrator/SKILL.md",
@@ -352,7 +357,7 @@ class E2ES01StructureVerifier(BaseVerifier):
         )
         source_files = (
             source_chart / "values.yaml",
-            source_chart / "files/entitlement/entitlement.base.yaml",
+            *(source_chart / "files/manifest").glob("*.yaml"),
             *(source_chart / "templates").rglob("*.yaml"),
             *(source_chart / "templates").rglob("*.tpl"),
         )
@@ -521,6 +526,21 @@ class E2ES01StructureVerifier(BaseVerifier):
     def _verify_image_sources(errors: list[str]) -> None:
         from unittest.mock import patch
         from urllib import error
+
+        prune = (
+            "image",
+            "prune",
+            "--force",
+            "--filter",
+            "label=com.wl4g.e2e.project=e2e-authguard-customer-growth",
+        )
+        for host, context in (("Darwin", ("--context", "colima")), ("Linux", ())):
+            with patch.object(E2EImagesDefinitions, "host_system", return_value=host):
+                command = E2EImagesDefinitions.dirty_storage_cleanup_command()
+            if command != ("docker", *context, *prune):
+                errors.append(
+                    f"{host}: image cleanup must target only this project's dangling images"
+                )
 
         for environment, source in (
             ({"IS_GFW": "true"}, "aliyun"),
@@ -1218,7 +1238,9 @@ class E2ES01StructureVerifier(BaseVerifier):
             "web/hosted-login-route.yaml": (
                 "value: /auth/login",
                 "value: /auth/account/security",
+                "value: /auth/profile",
                 "value: /auth/assets/",
+                "value: /auth/management/api",
             ),
             "web/dashboard-route.yaml": ("value: /api/", "value: /"),
             "gateway/protected-route.yaml": ('authguard.io/protected: "true"',),
@@ -1293,7 +1315,7 @@ class E2ES01StructureVerifier(BaseVerifier):
                 errors.append(
                     f"authguard.{role} must own its certificate, DNS and service-account settings"
                 )
-            for provider in ("kubernetes", "gcp", "aws", "vault"):
+            for provider in ("kubernetes", "gcp", "aws", "azure", "alicloud", "vault"):
                 if role + "SecretName" not in chart_values["secrets"][provider]:
                     errors.append(f"secrets.{provider} is missing {role}SecretName")
         if (
@@ -1309,7 +1331,7 @@ class E2ES01StructureVerifier(BaseVerifier):
             "/usr/share/nginx/html/assets/themes/custom",
             "global.authguard.themeConfigMap",
             "existingConfigMap",
-            'set $parsedConfig "applications" $applications',
+            'set $parsedConfig "backend-apps" $applications',
         )
         theme_config_map_sources = (
             helm_web_source
@@ -1475,6 +1497,38 @@ class E2ES01StructureVerifier(BaseVerifier):
                 if marker not in envoy_source
             ]:
                 errors.append(f"Docker Envoy PEP is incomplete: {missing}")
+            routes = next(
+                host["routes"]
+                for listener in yaml.safe_load(envoy_source)["static_resources"]["listeners"]
+                for chain in listener["filter_chains"]
+                for entry in chain["filters"]
+                for host in entry["typed_config"].get("route_config", {}).get("virtual_hosts", [])
+                if host["name"] == "public"
+            )
+            authn_fallback = next(
+                (index for index, route in enumerate(routes) if route["match"] == {"prefix": "/auth/"}),
+                0,
+            )
+            before_fallback = routes[:authn_fallback]
+            profile_match = {
+                "path": "/auth/profile",
+                "headers": [{"name": ":method", "string_match": {"exact": "GET"}}],
+            }
+            if not any(
+                route["match"] == profile_match and route["route"] == {"cluster": "web"}
+                for route in before_fallback
+            ):
+                errors.append(
+                    "Docker Envoy must route GET /auth/profile to Web before the AuthN fallback"
+                )
+            if not any(
+                route["match"] == {"prefix": "/auth/management/api/"}
+                and route["route"] == {"cluster": "authz_api", "prefix_rewrite": "/api/"}
+                for route in before_fallback
+            ):
+                errors.append(
+                    "Docker Envoy must rewrite the hosted management API prefix to the AuthZ API"
+                )
         telemetry_contracts = {
             "Helm workloads": (
                 E2EOtherDefinitions.USE_CASE_DIR / "util/helm/templates/_workloads.tpl",

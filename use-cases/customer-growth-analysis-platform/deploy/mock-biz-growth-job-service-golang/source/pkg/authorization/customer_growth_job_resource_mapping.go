@@ -5,6 +5,7 @@ import "authguard/sdk/golang/pkg/sdk/authz/model"
 const (
 	ActionCreate = "customer-growth.job.create"
 	ActionRead   = "customer-growth.job.read"
+	ActionList   = "customer-growth.job.list"
 	ActionUpdate = "customer-growth.job.update"
 	ActionDelete = "customer-growth.job.delete"
 )

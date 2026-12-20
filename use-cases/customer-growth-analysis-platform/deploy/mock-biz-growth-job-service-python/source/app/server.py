@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict
 import logging
 import os
+import re
 import sys
 from typing import Any, Callable
 
@@ -110,15 +111,21 @@ def create_app() -> Flask:
             app.logger.warning("event=customer_growth.notification.failed")
             return jsonify({"error": "notification failed"}), 502
 
-    @app.get("/customer-growth/jobs")
-    def list_jobs() -> Response:
-        query = CustomerGrowthJobSearchRequest(
-            workspace_id=request.args.get("workspace_id"),
-            project_id=request.args.get("project_id"),
-            status=request.args.get("status"),
-            owner_user_id=request.args.get("owner_user_id"),
-        )
-        return _with_controller(engine, lambda controller: controller.list_visible_jobs(query))
+    @app.get("/customer-growth/workspace/<workspace>/project/<project>/jobs")
+    def list_jobs(workspace: str, project: str) -> Response:
+        def operation(controller: CustomerGrowthJobController) -> Any:
+            if request.args.get("workspace_id", workspace) != workspace or request.args.get(
+                "project_id", project
+            ) != project:
+                return []
+            return controller.list_visible_jobs(CustomerGrowthJobSearchRequest(
+                workspace_id=workspace,
+                project_id=project,
+                status=request.args.get("status"),
+                owner_user_id=request.args.get("owner_user_id"),
+            ))
+
+        return _with_controller(engine, operation)
 
     @app.get("/customer-growth/jobs/<int:job_id>")
     def get_job(job_id: int) -> Response:
@@ -130,28 +137,30 @@ def create_app() -> Flask:
 
         return _with_controller(engine, operation)
 
-    @app.post("/customer-growth/jobs")
-    def create_job() -> Response:
-        payload = _json_payload()
-        return _with_controller(
-            engine,
-            lambda controller: controller.create_job(CreateCustomerGrowthJobRequest(**payload)),
-        )
+    @app.post("/customer-growth/workspace/<workspace>/project/<project>/jobs")
+    def create_job(workspace: str, project: str) -> Response:
+        job = CreateCustomerGrowthJobRequest(**_json_payload())
+        if not isinstance(job.job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}", job.job_id):
+            return jsonify({"error": "job_id must be a valid path key"}), 400
+        if job.workspace_id != workspace or job.project_id != project:
+            raise PermissionError("job scope must match the request path")
+        return _with_controller(engine, lambda controller: controller.create_job(job))
 
-    @app.put("/customer-growth/jobs/<int:job_id>")
-    def update_job(job_id: int) -> Response:
-        payload = _json_payload()
-        return _with_controller(
-            engine,
-            lambda controller: controller.update_job(
-                job_id, UpdateCustomerGrowthJobRequest(**payload)
-            ),
-        )
+    @app.route("/customer-growth/workspace/<workspace>/project/<project>/jobs/<job>",
+               methods=["GET", "PUT", "DELETE"])
+    def scoped_job(workspace: str, project: str, job: str) -> Response:
+        method = "GET" if request.method == "HEAD" else request.method
 
-    @app.delete("/customer-growth/jobs/<int:job_id>")
-    def delete_job(job_id: int) -> Response:
-        _with_controller(engine, lambda controller: controller.delete_job(job_id))
-        return Response(status=204)
+        def operation(controller: CustomerGrowthJobController) -> Any:
+            selected = controller.scoped_job(method, workspace, project, job)
+            if method == "GET":
+                return selected
+            if method == "PUT":
+                return controller.update_job(selected.id, UpdateCustomerGrowthJobRequest(**_json_payload()))
+            controller.delete_job(selected.id)
+            return None
+
+        return _with_controller(engine, operation)
 
     @app.errorhandler(LookupError)
     def not_found(error: LookupError) -> tuple[str, int]:

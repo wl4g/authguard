@@ -1,59 +1,57 @@
 use serde::{Deserialize, Serialize};
 
-use super::{AuthorizationConditionSpec, EvaluationContext};
+use super::EvaluationContext;
 use crate::ResourceUrn;
 
-// Implementation of PIP(Policy Information Point)
-
-/// HTTP tuple to canonical resource mapping owned by an action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HttpRouteMatcher {
-    pub id: String,
-    #[serde(default)]
-    pub methods: Vec<String>,
-    #[serde(default)]
-    pub hosts: Vec<String>,
-    pub path: String,
-    pub resource_urn: String,
-    #[serde(default)]
-    pub parent_urns: Vec<String>,
-}
-
-/// An operation persisted in `iam_action`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IamActionInfo {
-    pub identifier: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub route_matchers: Vec<HttpRouteMatcher>,
-}
-
-/// A role persisted in `iam_role` with its action identifiers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IamRoleInfo {
-    #[serde(default = "crate::utils::new_id", deserialize_with = "crate::utils::deserialize_id")]
-    pub id: String,
+#[serde(deny_unknown_fields)]
+pub struct RoleDefinition {
     pub name: String,
+    #[serde(default = "first_version")]
+    pub version: u32,
+    #[serde(default = "default_active")]
+    pub active: bool,
     #[serde(default)]
     pub description: String,
+    pub policy_ids: Vec<String>,
     #[serde(default)]
-    pub action_ids: Vec<String>,
+    pub request_config: super::policy::PolicyRequestConfig,
 }
 
-/// IamPrincipalInfo-to-role assignment persisted in `iam_role_binding`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IamRoleBindingInfo {
-    #[serde(default = "crate::utils::new_id", deserialize_with = "crate::utils::deserialize_id")]
+pub struct PublishedRole {
     pub id: String,
-    #[serde(deserialize_with = "crate::utils::deserialize_id")]
+    #[serde(flatten)]
+    pub definition: RoleDefinition,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleGrantInput {
     pub principal_id: String,
-    #[serde(deserialize_with = "crate::utils::deserialize_id")]
     pub role_id: String,
-    pub effect: Effect,
-    pub resource_urn: String,
+    pub resource_urn: Option<String>,
     #[serde(default)]
-    pub conditions: AuthorizationConditionSpec,
+    pub conditions: super::PolicyConditions,
+    pub valid_from: Option<i64>,
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublishedRoleBinding {
+    pub id: String,
+    #[serde(flatten)]
+    pub grant: RoleGrantInput,
+    pub granted_by: String,
+    pub granted_at: i64,
+}
+
+const fn first_version() -> u32 {
+    1
+}
+
+const fn default_active() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,7 +79,7 @@ pub struct AuthorizationScope {
     pub allow_resource_urns: Vec<String>,
     pub deny_resource_urns: Vec<String>,
     #[serde(default)]
-    pub entitlement: Vec<crate::model::EntitlementAccessRecord>,
+    pub policies: Vec<crate::model::PolicyAccessRecord>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

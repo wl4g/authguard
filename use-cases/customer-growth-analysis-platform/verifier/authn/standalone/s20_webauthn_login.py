@@ -262,7 +262,7 @@ class E2ES20WebauthnLoginVerifier(AuthnProtocolVerifier):
         )
         self.expect_error(replay_status, replay, 400, "invalid_request")
         row = self.postgres_scalar(
-            f"SELECT kind || '|' || credential_key || '|' || COALESCE(secret_data, '<null>') || '|' || jsonb_extract_path_text(credential_data::jsonb, 'cred', 'counter') FROM iam_credential WHERE kind='webauthn' AND credential_key='{authenticator.credential_key}';"
+            f"SELECT kind || '|' || credential_key || '|' || COALESCE(secret_data, '<null>') || '|' || jsonb_extract_path_text(credential_data::jsonb, 'cred', 'counter') FROM iam_authn_credential WHERE kind='webauthn' AND credential_key='{authenticator.credential_key}';"
         )
         if row != f"webauthn|{authenticator.credential_key}|<null>|0":
             raise RuntimeError(f"WebAuthn credential persistence is invalid: {row}")
@@ -387,7 +387,7 @@ class E2ES20WebauthnLoginVerifier(AuthnProtocolVerifier):
         authenticator: VirtualWebAuthnAuthenticator,
     ) -> None:
         changed = self.postgres_scalar(
-            f"WITH changed AS (UPDATE iam_credential SET revoked_at=CURRENT_TIMESTAMP WHERE kind='webauthn' AND credential_key='{authenticator.credential_key}' RETURNING 1) SELECT COUNT(*) FROM changed;"
+            f"WITH changed AS (UPDATE iam_authn_credential SET revoked_at=(floor(extract(epoch FROM CURRENT_TIMESTAMP) * 1000)::BIGINT) WHERE kind='webauthn' AND credential_key='{authenticator.credential_key}' RETURNING 1) SELECT COUNT(*) FROM changed;"
         )
         if changed != "1":
             raise RuntimeError(
@@ -419,7 +419,7 @@ class E2ES20WebauthnLoginVerifier(AuthnProtocolVerifier):
         self.expect_error(status, payload, 401, "authentication_failed")
         if (
             self.postgres_scalar(
-                "SELECT COUNT(*) FROM iam_credential WHERE kind NOT IN ('password','totp','webauthn');"
+                "SELECT COUNT(*) FROM iam_authn_credential WHERE kind NOT IN ('password','totp','webauthn');"
             )
             != "0"
         ):
@@ -429,7 +429,7 @@ class E2ES20WebauthnLoginVerifier(AuthnProtocolVerifier):
 
     def _stored_counter(self, authenticator: VirtualWebAuthnAuthenticator) -> int:
         value = self.postgres_scalar(
-            f"SELECT jsonb_extract_path_text(credential_data::jsonb, 'cred', 'counter') FROM iam_credential WHERE kind='webauthn' AND credential_key='{authenticator.credential_key}';"
+            f"SELECT jsonb_extract_path_text(credential_data::jsonb, 'cred', 'counter') FROM iam_authn_credential WHERE kind='webauthn' AND credential_key='{authenticator.credential_key}';"
         )
         return int(value)
 

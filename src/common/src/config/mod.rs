@@ -4,9 +4,9 @@
 mod config;
 pub mod constants;
 mod discovery;
-mod entitlement;
 mod mobile;
 mod oidc;
+mod policy_access;
 mod registration;
 mod request;
 mod saml2;
@@ -15,9 +15,9 @@ mod tls;
 pub use config::*;
 pub use constants::*;
 pub use discovery::*;
-pub use entitlement::EntitlementProperties;
 pub use mobile::MobileAuthnProperties;
 pub use oidc::*;
+pub use policy_access::PolicyAccessProperties;
 pub use registration::*;
 pub use request::TrustedProxy;
 

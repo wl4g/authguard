@@ -4,9 +4,17 @@ from __future__ import annotations
 from util.postgres import E2EPostgresChecker
 from util.constant import E2EOtherDefinitions
 import json
+import time
 from urllib import parse
 from verifier.context import VerificationContext, VerificationResult, BaseVerifier
 from verifier.otel.otel_contract import E2ETrace, ApiJaegerTraceVerifier
+
+CREATE_SCOPE = "customer-growth.job.create"
+LIST_SCOPE = E2EOtherDefinitions.JOB_LIST_SCOPE
+URN_PREFIX = E2EOtherDefinitions.CUSTOMER_GROWTH_URN
+RETENTION = E2EOtherDefinitions.RETENTION_JOBS
+FORECAST = E2EOtherDefinitions.FORECAST_JOBS
+CREATE_URN = URN_PREFIX + RETENTION[1:]
 
 
 class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
@@ -99,30 +107,91 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
             self._verify_direct_ldap_principal_discovery(port)
             self._verify_scim_push_provisioning(port, canonical_principals)
             self._required_group_principal_ids(port)
-            status, body = self._api_http(port, "/api/v1/policy")
-            self._expect_status("read bootstrap policy", status, 200)
-            revision = json.loads(body)["revision"]
-            replacement = self._authorization_policy(
-                revision=revision,
-                user_principal_ids={
-                    username: principal["id"]
-                    for username, principal in canonical_principals["users"].items()
-                },
+            self._publish_job_policies(port, canonical_principals["users"])
+            self.details.append(
+                "administrator pre-authorization bound federated Principals before business login and published project-scoped job policies"
             )
+
+    def _publish_job_policies(self, port: int, users: dict) -> None:
+        item = URN_PREFIX + "customer-growth/workspace/*/project/*/jobs/*"
+        collection = item[:-1] + "**"
+        mapping = {"selector": "jobs", "key_map": {
+            "workspace": "workspace_id", "project": "project_id", "jobs": "job_id",
+        }}
+        policies = [
+            {"scope": CREATE_SCOPE, "urn": CREATE_URN, "method": "POST",
+             "resource_filter": {"selector": "jobs", "key_map": {
+                 "workspace": "workspace_id", "project": "project_id",
+             }}},
+            {"scope": LIST_SCOPE, "urn": collection, "method": "GET", "resource_filter": mapping},
+            {"scope": LIST_SCOPE, "urn": collection, "method": "GET", "resource_filter": mapping,
+             "version": 2, "statements": [{"effect": "DENY"}]},
+            {"scope": "customer-growth.job.update", "urn": item, "method": "PUT", "resource_filter": mapping},
+            {"scope": "customer-growth.job.delete", "urn": item, "method": "DELETE", "resource_filter": mapping},
+        ]
+        status, _ = self._api_http(
+            port, "/api/v1/policy", method="PUT", json_body=self.policy_manifest(policies),
+        )
+        self._expect_status("publish the job policies", status, 200)
+        status, body = self._api_http(port, "/api/v1/policy?published=true")
+        self._expect_status("resolve the published job policy IDs", status, 200)
+        ids = {
+            (policy["scope"], policy["version"]): policy["id"]
+            for policy in json.loads(body)["policies"]
+            if policy["urn"].startswith(URN_PREFIX)
+        }
+        roles = {}
+        for key, name, policies in (
+            (CREATE_SCOPE, "Customer Growth Collection Creator", [(CREATE_SCOPE, 1)]),
+            (LIST_SCOPE, E2EOtherDefinitions.JOB_LIST_ROLE, [(LIST_SCOPE, 1)]),
+            ("list-deny", "Customer Growth Restricted Jobs", [(LIST_SCOPE, 2)]),
+            ("editor", "Customer Growth Job Editor",
+             [("customer-growth.job.update", 1), ("customer-growth.job.delete", 1)]),
+        ):
             status, body = self._api_http(
                 port,
-                "/api/v1/policy",
-                method="PUT",
-                headers={"If-Match": str(revision)},
-                json_body=replacement,
+                "/api/v1/roles",
+                method="POST",
+                json_body={
+                    "name": name,
+                    "policy_ids": [ids[policy] for policy in policies],
+                },
             )
-            self._expect_status("bind projected principals atomically", status, 200)
-            persisted = json.loads(body)
-            if persisted.get("revision", 0) <= revision:
-                raise RuntimeError("policy replacement did not advance its revision")
-            self.details.append(
-                "administrator pre-authorization bound federated canonical user/workload Principals in one revision-checked policy replacement before business login"
+            self._expect_status(f"publish the role for {key}", status, 201)
+            roles[key] = json.loads(body)["id"]
+        editor = users["token-editor"]["id"]
+        reader = users["direct-reader"]["id"]
+        workload = "01a23497-772c-7dd0-a2a5-12f6db3daf22"
+        grants = [
+            (editor, CREATE_SCOPE, RETENTION),
+            (editor, "editor", RETENTION + "/*"),
+            (editor, "list-deny", RETENTION + "/vip-retention-risk-audit"),
+            (reader, LIST_SCOPE, RETENTION + "/**"),
+            (reader, LIST_SCOPE, FORECAST + "/**"),
+            (workload, LIST_SCOPE, RETENTION + "/**"),
+            (editor, LIST_SCOPE, FORECAST + "/daily-customer-lifetime-value-forecast"),
+            *(
+                (editor, LIST_SCOPE, f"{RETENTION}/{job}")
+                for job in (
+                    "daily-churn-risk-score",
+                    "weekly-retention-cohort-report",
+                    "monthly-retention-review",
+                )
+            ),
+        ]
+        for principal, scope, path in grants:
+            status, _ = self._api_http(
+                port,
+                "/api/v1/role-bindings",
+                method="POST",
+                json_body={
+                    "principal_id": principal,
+                    "role_id": roles[scope],
+                    "resource_urn": URN_PREFIX + path[1:],
+                    "conditions": {"tenant_id": "example-corp"},
+                },
             )
+            self._expect_status(f"grant {scope} within the collection resource", status, 201)
 
     def _materialize_scenario_principals(
         self, api_port: int
@@ -175,13 +244,13 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
         issuer = reference["issuer"].replace("'", "''")
         subject = reference["external_id"].replace("'", "''")
         self.postgresql_query(
-            "INSERT INTO iam_principal_identity(id,principal_id,provider,issuer,subject) "
+            "INSERT INTO iam_authn_principal_link(id,principal_id,provider,issuer,subject) "
             f"VALUES(uuidv7(),'{principal_id}','oidc','{issuer}','{subject}') "
             "ON CONFLICT(provider,issuer,subject) DO NOTHING;"
         )
         bound = E2EPostgresChecker.scalar(
             self.postgresql_query,
-            "SELECT principal_id FROM iam_principal_identity "
+            "SELECT principal_id FROM iam_authn_principal_link "
             f"WHERE provider='oidc' AND issuer='{issuer}' AND subject='{subject}';",
         )
         assert bound == principal_id
@@ -342,22 +411,30 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
         expected_issuer: str,
         expected_external_id: str | None = None,
     ) -> dict:
-        status, body = self._api_http(
-            port,
-            "/api/v1/principal-discovery/search",
-            method="POST",
-            timeout=45,
-            json_body={
-                "text": identity["username"],
-                "kinds": [identity["expected_kind"]],
-                "provider_ids": [provider_id],
-                "per_provider_limit": 20,
-                "cursors": {},
-            },
-        )
-        self._expect_status(
-            f"federated Principal search via {provider_id}", status, 200
-        )
+        query = {
+            "text": identity["username"],
+            "kinds": [identity["expected_kind"]],
+            "provider_ids": [provider_id],
+            "per_provider_limit": 20,
+            "cursors": {},
+        }
+        for attempt in range(2):
+            status, body = self._api_http(
+                port,
+                "/api/v1/principal-discovery/search",
+                method="POST",
+                timeout=45,
+                json_body=query,
+            )
+            transient_transport = "token endpoint unavailable" in body or (
+                provider_id == "scim" and "SCIM transport failed" in body
+            )
+            if attempt != 0 or status != 502 or not transient_transport:
+                break
+            self.details.append(f"Retried read-only {provider_id} discovery after an upstream transport error")
+            # AuthZ caches token endpoint failures for one second.
+            time.sleep(1)
+        self._expect_status(f"federated Principal search via {provider_id}", status, 200)
         candidates = []
         lookup_name = identity["username"]
         for candidate in json.loads(body).get("principals", []):
@@ -492,140 +569,6 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
                 )
         return dict(E2EOtherDefinitions.GROUP_PRINCIPAL_IDS)
 
-    def _authorization_policy(
-        self, *, revision: int, user_principal_ids: dict[str, str] | None = None
-    ) -> dict:
-        route_specs = (
-            ("job-list", "GET", "customer-growth.job.read", "/customer-growth/jobs"),
-            (
-                "job-read",
-                "GET",
-                "customer-growth.job.read",
-                "/customer-growth/jobs/{id}",
-            ),
-            (
-                "job-create",
-                "POST",
-                "customer-growth.job.create",
-                "/customer-growth/jobs",
-            ),
-            (
-                "job-update",
-                "PUT",
-                "customer-growth.job.update",
-                "/customer-growth/jobs/{id}",
-            ),
-            (
-                "job-delete",
-                "DELETE",
-                "customer-growth.job.delete",
-                "/customer-growth/jobs/{id}",
-            ),
-        )
-        routes_by_action: dict[str, list[dict]] = {}
-        for route_id, method, action, path in route_specs:
-            routes_by_action.setdefault(action, []).append(
-                {
-                    "id": route_id,
-                    "methods": [method],
-                    "hosts": list(E2EOtherDefinitions.WORKLOAD_HOSTS.values()),
-                    "path": path,
-                    "resource_urn": "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics",
-                    "parent_urns": [],
-                }
-            )
-        action_ids = (
-            "customer-growth.job.read",
-            "customer-growth.job.create",
-            "customer-growth.job.update",
-            "customer-growth.job.delete",
-        )
-        policy = {
-            "id": "default",
-            "revision": revision,
-            "name": "E2E customer growth authorization policy",
-            "description": "Canonical Principal team access for five isolated workloads",
-            "actions": [
-                {
-                    "identifier": action,
-                    "description": f"Authorize {action.rsplit('.', 1)[-1]} operations",
-                    "route_matchers": routes_by_action[action],
-                }
-                for action in action_ids
-            ],
-            "roles": [
-                {
-                    "id": "01a23497-772c-74d0-afb9-5189a2527494",
-                    "name": "Customer growth job reader",
-                    "description": "Read customer growth jobs within an assigned URN scope",
-                    "action_ids": ["customer-growth.job.read"],
-                },
-                {
-                    "id": "01a23497-772c-7ca5-ab9d-2b3a675a2f31",
-                    "name": "Customer growth job editor",
-                    "description": "Create, read, update, and delete assigned jobs",
-                    "action_ids": list(action_ids),
-                },
-            ],
-            "role_bindings": [],
-        }
-        if user_principal_ids is None:
-            return policy
-        workspace = "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights"
-        retention = f"{workspace}/project/retention-analytics"
-        forecast = f"{workspace}/project/lifetime-value-forecasting/job/daily-customer-lifetime-value-forecast"
-        policy["role_bindings"] = [
-            {
-                "id": "01a23497-772c-7b71-8da7-a0aa622d42e1",
-                "principal_id": user_principal_ids["direct-reader"],
-                "role_id": "01a23497-772c-74d0-afb9-5189a2527494",
-                "effect": "ALLOW",
-                "resource_urn": f"{workspace}/**",
-                "conditions": {},
-            },
-            {
-                "id": "01a23497-772c-73df-bd99-6d079e4909e9",
-                "principal_id": user_principal_ids["token-editor"],
-                "role_id": "01a23497-772c-7ca5-ab9d-2b3a675a2f31",
-                "effect": "ALLOW",
-                "resource_urn": f"{retention}/**",
-                "conditions": {},
-            },
-            {
-                "id": "01a23497-772c-78b2-a353-9a88bfcd1d91",
-                "principal_id": user_principal_ids["token-editor"],
-                "role_id": "01a23497-772c-74d0-afb9-5189a2527494",
-                "effect": "ALLOW",
-                "resource_urn": forecast,
-                "conditions": {},
-            },
-            {
-                "id": "01a23497-772c-76cd-9fb1-d920c3ed7dd3",
-                "principal_id": user_principal_ids["token-editor"],
-                "role_id": "01a23497-772c-74d0-afb9-5189a2527494",
-                "effect": "DENY",
-                "resource_urn": f"{retention}/job/vip-retention-risk-audit",
-                "conditions": {},
-            },
-            {
-                "id": "01a23497-772c-7531-bdde-7c41cd4a0426",
-                "principal_id": "01a23497-772c-7dd0-a2a5-12f6db3daf22",
-                "role_id": "01a23497-772c-74d0-afb9-5189a2527494",
-                "effect": "ALLOW",
-                "resource_urn": f"{retention}/**",
-                "conditions": {},
-            },
-            {
-                "id": "01a23497-772c-7122-bea8-b7b44348acec",
-                "principal_id": user_principal_ids["no-data-reader"],
-                "role_id": "01a23497-772c-74d0-afb9-5189a2527494",
-                "effect": "ALLOW",
-                "resource_urn": retention,
-                "conditions": {},
-            },
-        ]
-        return policy
-
     def _verify_persisted_policy(self) -> None:
         values = E2EPostgresChecker.check_counts(
             self.infrastructure.postgresql_query,
@@ -635,12 +578,28 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
                     6,
                     6,
                 ),
-                "role_count": ("(SELECT count(*) FROM authguard.iam_role)", 2, 2),
-                "action_count": ("(SELECT count(*) FROM authguard.iam_action)", 4, 4),
+                "role_count": ("(SELECT count(*) FROM authguard.iam_authz_role)", 4, 4),
                 "role_binding_count": (
-                    "(SELECT count(*) FROM authguard.iam_role_binding)",
-                    6,
-                    6,
+                    "(SELECT count(*) FROM authguard.iam_authz_binding WHERE role_id IS NOT NULL)",
+                    10,
+                    10,
+                ),
+                "create_policy_binding": (
+                    "(SELECT count(*) FROM authguard.iam_authz_binding b "
+                    "JOIN authguard.iam_authz_role_policy rp ON rp.role_id = b.role_id "
+                    "JOIN authguard.iam_authz_policy p ON p.id = rp.policy_id "
+                    f"WHERE p.scope = '{CREATE_SCOPE}' AND p.urn = '{CREATE_URN}' "
+                    "AND p.method = 'POST' AND b.revoked_at IS NULL)",
+                    1,
+                    1,
+                ),
+                "project_list_bindings": (
+                    "(SELECT count(*) FROM authguard.iam_authz_binding b "
+                    "JOIN authguard.iam_authz_role_policy rp ON rp.role_id = b.role_id "
+                    "JOIN authguard.iam_authz_policy p ON p.id = rp.policy_id "
+                    f"WHERE p.scope = '{LIST_SCOPE}' AND p.version = 1 AND b.revoked_at IS NULL)",
+                    7,
+                    7,
                 ),
             },
         )

@@ -1,0 +1,17 @@
+schemaVersion: v1
+kind: Binding
+metadata:
+  name: customer-growth-binding-v1
+  description: "E2E fixture bindings for customer-growth."
+data:
+  bindings:
+    - members:
+        - account:growth-job-sa@my-project.iam.agserviceaccount.com
+        - group:data-analysts@my-corporate.com
+      policy: customer-growth.job.get
+      conditions:
+        environment: ["prod"]
+        ip_range: ["10.0.0.0/8"]
+        project_id: my-project
+        tenant_id: tenant-acme
+        region: cn-north-1

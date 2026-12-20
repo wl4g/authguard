@@ -9,7 +9,7 @@ from sdk.authz.access import AccessContextUnavailable
 from sdk.authz.model import (
     AccessContext,
     AccessGrantSet,
-    EntitlementAccessRecord,
+    PolicyAccessRecord,
     PathMap,
     ResourceFilter,
     ResourceSqlMapping,
@@ -17,7 +17,7 @@ from sdk.authz.model import (
     SqlScope,
 )
 from sdk.authz.util import (
-    compile_entitlement_scope,
+    compile_policy_scope,
     current_scope,
     current_scope_for_action,
     decode_access_context,
@@ -26,8 +26,8 @@ from sdk.authz.util import (
 )
 
 
-EXACT_JOB = "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
-JOB_WILDCARD = "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
+EXACT_JOB = "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
+JOB_WILDCARD = "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/*"
 
 
 class PythonAdapterUtilTest(unittest.TestCase):
@@ -39,8 +39,8 @@ class PythonAdapterUtilTest(unittest.TestCase):
 
         self.assert_scope(
             scope,
-            "tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ? AND job_id = ?",
-            ("example-corp", "global", "customer-insights", "retention-analytics", "daily-churn-risk-score"),
+            "workspace_id = ? AND project_id = ? AND job_id = ?",
+            ("customer-insights", "retention-analytics", "daily-churn-risk-score"),
         )
 
     def test_compiles_single_segment_job_wildcard_without_job_predicate(self) -> None:
@@ -48,38 +48,35 @@ class PythonAdapterUtilTest(unittest.TestCase):
 
         self.assert_scope(
             scope,
-            "tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?",
-            ("example-corp", "global", "customer-insights", "retention-analytics"),
+            "workspace_id = ? AND project_id = ?",
+            ("customer-insights", "retention-analytics"),
         )
 
     def test_combines_multiple_allow_scopes_before_explicit_deny(self) -> None:
         scope = customer_growth_job_mapping().compile_scope(
             [
                 JOB_WILDCARD,
-                "urn:iam:global:global:customer-growth:example-corp:workspace/campaign-analytics/project/campaign-attribution/job/daily-channel-attribution",
+                "urn:iam:default:customer-growth:job:workspace/campaign-analytics/project/campaign-attribution/job/daily-channel-attribution",
             ],
             [
-                "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"
+                "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"
             ],
         )
 
         self.assert_scope(
             scope,
-            "((tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?) OR "
-            "(tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ? AND job_id = ?)) "
-            "AND NOT (tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ? AND job_id = ?)",
+            "((workspace_id = ? AND project_id = ?) OR "
+            "(workspace_id = ? AND project_id = ? AND job_id = ?)) "
+            "AND NOT (workspace_id = ? AND project_id = ? AND job_id = ?)",
             (
-                "example-corp",
-                "global",
+
                 "customer-insights",
                 "retention-analytics",
-                "example-corp",
-                "global",
+
                 "campaign-analytics",
                 "campaign-attribution",
                 "daily-channel-attribution",
-                "example-corp",
-                "global",
+
                 "customer-insights",
                 "retention-analytics",
                 "vip-retention-risk-audit",
@@ -89,27 +86,27 @@ class PythonAdapterUtilTest(unittest.TestCase):
     def test_returns_deny_all_when_allow_list_is_empty(self) -> None:
         scope = customer_growth_job_mapping().compile_scope(
             [],
-            ["urn:iam:global:global:customer-growth:example-corp:**"],
+            ["urn:iam:default:customer-growth:job:**"],
         )
 
         self.assert_scope(scope, "0=1", ())
 
     def test_compiles_object_key_globstar_to_boundary_safe_prefix(self) -> None:
         scope = object_mapping().compile_scope(
-            ["urn:iam:global:us-west-2:object-store:example-corp:bucket/audit-exports/object/2026/08/**"],
+            ["urn:iam:default:object-store:job:bucket/audit-exports/object/2026/08/**"],
             [],
         )
 
         self.assert_scope(
             scope,
-            "account_id = ? AND region = ? AND bucket = ? AND (object_key = ? OR object_key LIKE ?)",
-            ("example-corp", "us-west-2", "audit-exports", "2026/08", "2026/08/%"),
+            "bucket = ? AND (object_key = ? OR object_key LIKE ?)",
+            ("audit-exports", "2026/08", "2026/08/%"),
         )
 
     def test_rejects_single_segment_wildcard_inside_remainder_column(self) -> None:
         with self.assertRaisesRegex(ValueError, "remainder column"):
             object_mapping().compile_scope(
-                ["urn:iam:global:us-west-2:object-store:example-corp:bucket/audit-exports/object/*/report.json"],
+                ["urn:iam:default:object-store:job:bucket/audit-exports/object/*/report.json"],
                 [],
             )
 
@@ -121,10 +118,10 @@ class PythonAdapterUtilTest(unittest.TestCase):
         self.assertNotIn("=", encoded)
         self.assertEqual(expected, decode_access_context(encoded))
 
-    def test_access_context_codec_emits_v4_canonical_fields(self) -> None:
+    def test_access_context_codec_emits_v5_canonical_fields(self) -> None:
         payload = decode_encoded_payload(encode_access_context(sample_context()))
 
-        self.assertEqual(4, payload["version"])
+        self.assertEqual(5, payload["version"])
         self.assertEqual("revenue-analyst", payload["principal_id"])
         self.assertEqual(1, payload["policy_revision"])
         self.assertNotIn("subject_id", payload)
@@ -145,8 +142,8 @@ class PythonAdapterUtilTest(unittest.TestCase):
 
         self.assert_scope(
             scope,
-            "tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?",
-            ("example-corp", "global", "customer-insights", "retention-analytics"),
+            "workspace_id = ? AND project_id = ?",
+            ("customer-insights", "retention-analytics"),
         )
 
     def test_current_action_scope_compiles_for_matching_action(self) -> None:
@@ -164,8 +161,8 @@ class PythonAdapterUtilTest(unittest.TestCase):
 
         self.assert_scope(
             scope,
-            "tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?",
-            ("example-corp", "global", "customer-insights", "retention-analytics"),
+            "workspace_id = ? AND project_id = ?",
+            ("customer-insights", "retention-analytics"),
         )
 
     def test_current_action_scope_rejects_action_mismatch(self) -> None:
@@ -177,10 +174,9 @@ class PythonAdapterUtilTest(unittest.TestCase):
     def test_parses_descriptive_resource_urn_components(self) -> None:
         pattern = parse_urn_pattern(EXACT_JOB)
 
-        self.assertEqual("global", pattern.partition)
-        self.assertEqual("global", pattern.region)
+        self.assertEqual("default", pattern.partition)
         self.assertEqual("customer-growth", pattern.service)
-        self.assertEqual("example-corp", pattern.tenant)
+        self.assertEqual("job", pattern.resource_type)
         self.assertEqual(
             ("workspace", "customer-insights", "project", "retention-analytics", "job", "daily-churn-risk-score"),
             pattern.path,
@@ -188,34 +184,34 @@ class PythonAdapterUtilTest(unittest.TestCase):
 
     def test_rejects_legacy_service_first_urn_order(self) -> None:
         self.assert_parse_fails(
-            "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/job/1"
+            "urn:iam:customer-growth:example-corp:global:default:workspace/customer-insights/job/1"
         )
 
     def test_rejects_non_iam_urn_namespace(self) -> None:
         self.assert_parse_fails("urn:other:prod:customer-growth:global:example-corp:workspace/customer-insights")
 
     def test_rejects_urn_without_resource_path(self) -> None:
-        self.assert_parse_fails("urn:iam:global:global:customer-growth:example-corp:")
+        self.assert_parse_fails("urn:iam:default:customer-growth:job:")
 
     def test_rejects_empty_resource_path_segment(self) -> None:
         self.assert_parse_fails(
-            "urn:iam:global:global:customer-growth:example-corp:workspace//project/retention-analytics"
+            "urn:iam:default:customer-growth:job:workspace//project/retention-analytics"
         )
 
     def test_rejects_partial_segment_wildcard(self) -> None:
         self.assert_parse_fails(
-            "urn:iam:global:global:customer-growth:example-corp:workspace/revenue-*/project/retention-analytics"
+            "urn:iam:default:customer-growth:job:workspace/revenue-*/project/retention-analytics"
         )
 
     def test_rejects_non_terminal_globstar(self) -> None:
         self.assert_parse_fails(
-            "urn:iam:global:global:customer-growth:example-corp:workspace/**/job/daily-churn-risk-score"
+            "urn:iam:default:customer-growth:job:workspace/**/job/daily-churn-risk-score"
         )
 
     def test_ignores_allow_for_different_service(self) -> None:
         scope = customer_growth_job_mapping().compile_scope(
             [
-                "urn:iam:global:global:billing:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
+                "urn:iam:default:billing:job:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
             ],
             [],
         )
@@ -225,37 +221,37 @@ class PythonAdapterUtilTest(unittest.TestCase):
     def test_ignores_deny_for_different_service(self) -> None:
         scope = customer_growth_job_mapping().compile_scope(
             [EXACT_JOB],
-            ["urn:iam:global:global:billing:example-corp:**"],
+            ["urn:iam:default:billing:job:**"],
         )
 
         self.assert_scope(
             scope,
-            "tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ? AND job_id = ?",
-            ("example-corp", "global", "customer-insights", "retention-analytics", "daily-churn-risk-score"),
+            "workspace_id = ? AND project_id = ? AND job_id = ?",
+            ("customer-insights", "retention-analytics", "daily-churn-risk-score"),
         )
 
     def test_compiles_all_segment_wildcards_to_allow_all(self) -> None:
-        scope = customer_growth_job_mapping().compile_scope(["urn:iam:global:*:*:*:**"], [])
+        scope = customer_growth_job_mapping().compile_scope(["urn:iam:default:*:job:**"], [])
 
         self.assert_scope(scope, "1=1", ())
 
     def test_global_deny_wildcard_collapses_scope_to_deny_all(self) -> None:
-        scope = customer_growth_job_mapping().compile_scope([EXACT_JOB], ["urn:iam:global:*:*:*:**"])
+        scope = customer_growth_job_mapping().compile_scope([EXACT_JOB], ["urn:iam:default:*:job:**"])
 
         self.assert_scope(scope, "0=1", ())
 
     def test_compiles_exact_object_key_into_single_equality(self) -> None:
         scope = object_mapping().compile_scope(
             [
-                "urn:iam:global:us-west-2:object-store:example-corp:bucket/audit-exports/object/2026/08/report.json"
+                "urn:iam:default:object-store:job:bucket/audit-exports/object/2026/08/report.json"
             ],
             [],
         )
 
         self.assert_scope(
             scope,
-            "account_id = ? AND region = ? AND bucket = ? AND object_key = ?",
-            ("example-corp", "us-west-2", "audit-exports", "2026/08/report.json"),
+            "bucket = ? AND object_key = ?",
+            ("audit-exports", "2026/08/report.json"),
         )
 
     def test_current_scope_without_access_context_fails_closed(self) -> None:
@@ -280,7 +276,7 @@ def sample_context() -> AccessContext:
         EXACT_JOB,
         (JOB_WILDCARD,),
         (
-            "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit",
+            "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit",
         ),
     )
 
@@ -330,37 +326,26 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class EntitlementScopeTest(unittest.TestCase):
-    def test_compiles_entitlement_records_into_parameterized_row_filters(self) -> None:
-        record = EntitlementAccessRecord(
-            urn="urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*",
-            scope="job.get",
+class PolicyScopeTest(unittest.TestCase):
+    def test_compiles_policy_records_into_parameterized_row_filters(self) -> None:
+        record = PolicyAccessRecord(
+            urn="urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/daily/runs",
+            scope="job.run.list",
             method="GET",
-            resource_filter=ResourceFilter(
-                table="jobs",
-                field_map={
-                    "workspace": "workspace_id",
-                    "project": "project_id",
-                    "job": "job_id",
-                },
-            ),
+            path_parameters={"jobId": 5},
+            row_constraints={"tenant_id": "example-corp", "region": "global"},
+            resource_filter=ResourceFilter(selector="job_runs", key_map={"jobId": "job_id"}),
         )
-        scope = compile_entitlement_scope((record,), "jobs", customer_growth_job_mapping())
-        self.assertEqual(
-            "tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?",
-            scope.where,
-        )
-        self.assertEqual(
-            ("example-corp", "global", "customer-insights", "retention-analytics"),
-            scope.args,
-        )
-        self.assertEqual("0=1", compile_entitlement_scope((record,), "runs", customer_growth_job_mapping()).where)
-        unsafe = EntitlementAccessRecord(
-            urn="urn:iam:global:global:customer-growth:example-corp:job/1",
+        scope = compile_policy_scope((record,), "job_runs", customer_growth_job_mapping())
+        self.assertEqual("tenant_id = ? AND region = ? AND job_id = ?", scope.where)
+        self.assertEqual(("example-corp", "global", "daily"), scope.args)
+        self.assertEqual("0=1", compile_policy_scope((record,), "jobs", customer_growth_job_mapping()).where)
+        unsafe = PolicyAccessRecord(
+            urn="urn:iam:default:customer-growth:job:job/1",
             scope="job.unsafe",
             resource_filter=ResourceFilter(
-                table="jobs", field_map={"job": "job_id = 'x'"}
+                selector="jobs", key_map={"job": "job_id = 'x'"}
             ),
         )
         with self.assertRaises(ValueError):
-            compile_entitlement_scope((unsafe,), "jobs", customer_growth_job_mapping())
+            compile_policy_scope((unsafe,), "jobs", customer_growth_job_mapping())

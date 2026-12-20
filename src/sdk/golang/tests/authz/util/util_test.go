@@ -11,8 +11,8 @@ import (
 	"authguard/sdk/golang/pkg/sdk/authz/util"
 )
 
-const exactJob = "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
-const jobWildcard = "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
+const exactJob = "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"
+const jobWildcard = "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/*"
 
 func TestCompilesExactJobResourceToSQLScope(t *testing.T) {
 	scope, err := util.CompileScope(customerGrowthJobMapping(), []string{exactJob}, nil)
@@ -20,8 +20,8 @@ func TestCompilesExactJobResourceToSQLScope(t *testing.T) {
 	assertScope(
 		t,
 		scope,
-		"tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ? AND job_id = ?",
-		[]any{"example-corp", "global", "customer-insights", "retention-analytics", "daily-churn-risk-score"},
+		"workspace_id = ? AND project_id = ? AND job_id = ?",
+		[]any{"customer-insights", "retention-analytics", "daily-churn-risk-score"},
 	)
 }
 
@@ -31,8 +31,8 @@ func TestCompilesSingleSegmentJobWildcardWithoutJobPredicate(t *testing.T) {
 	assertScope(
 		t,
 		scope,
-		"tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?",
-		[]any{"example-corp", "global", "customer-insights", "retention-analytics"},
+		"workspace_id = ? AND project_id = ?",
+		[]any{"customer-insights", "retention-analytics"},
 	)
 }
 
@@ -41,21 +41,21 @@ func TestCombinesMultipleAllowScopesBeforeExplicitDeny(t *testing.T) {
 		customerGrowthJobMapping(),
 		[]string{
 			jobWildcard,
-			"urn:iam:global:global:customer-growth:example-corp:workspace/campaign-analytics/project/campaign-attribution/job/daily-channel-attribution",
+			"urn:iam:default:customer-growth:job:workspace/campaign-analytics/project/campaign-attribution/job/daily-channel-attribution",
 		},
-		[]string{"urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"},
+		[]string{"urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"},
 	)
 	assertNoError(t, err)
 	assertScope(
 		t,
 		scope,
-		"((tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?) OR "+
-			"(tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ? AND job_id = ?)) "+
-			"AND NOT (tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ? AND job_id = ?)",
+		"((workspace_id = ? AND project_id = ?) OR "+
+			"(workspace_id = ? AND project_id = ? AND job_id = ?)) "+
+			"AND NOT (workspace_id = ? AND project_id = ? AND job_id = ?)",
 		[]any{
-			"example-corp", "global", "customer-insights", "retention-analytics",
-			"example-corp", "global", "campaign-analytics", "campaign-attribution", "daily-channel-attribution",
-			"example-corp", "global", "customer-insights", "retention-analytics", "vip-retention-risk-audit",
+			"customer-insights", "retention-analytics",
+			"campaign-analytics", "campaign-attribution", "daily-channel-attribution",
+			"customer-insights", "retention-analytics", "vip-retention-risk-audit",
 		},
 	)
 }
@@ -64,7 +64,7 @@ func TestReturnsDenyAllWhenAllowListIsEmpty(t *testing.T) {
 	scope, err := util.CompileScope(
 		customerGrowthJobMapping(),
 		nil,
-		[]string{"urn:iam:global:global:customer-growth:example-corp:**"},
+		[]string{"urn:iam:default:customer-growth:job:**"},
 	)
 	assertNoError(t, err)
 	assertScope(t, scope, "0=1", nil)
@@ -73,22 +73,22 @@ func TestReturnsDenyAllWhenAllowListIsEmpty(t *testing.T) {
 func TestCompilesObjectKeyGlobstarToBoundarySafePrefix(t *testing.T) {
 	scope, err := util.CompileScope(
 		objectMapping(),
-		[]string{"urn:iam:global:us-west-2:object-store:example-corp:bucket/audit-exports/object/2026/08/**"},
+		[]string{"urn:iam:default:object-store:job:bucket/audit-exports/object/2026/08/**"},
 		nil,
 	)
 	assertNoError(t, err)
 	assertScope(
 		t,
 		scope,
-		"account_id = ? AND region = ? AND bucket = ? AND (object_key = ? OR object_key LIKE ?)",
-		[]any{"example-corp", "us-west-2", "audit-exports", "2026/08", "2026/08/%"},
+		"bucket = ? AND (object_key = ? OR object_key LIKE ?)",
+		[]any{"audit-exports", "2026/08", "2026/08/%"},
 	)
 }
 
 func TestRejectsSingleSegmentWildcardInsideRemainderColumn(t *testing.T) {
 	_, err := util.CompileScope(
 		objectMapping(),
-		[]string{"urn:iam:global:us-west-2:object-store:example-corp:bucket/audit-exports/object/*/report.json"},
+		[]string{"urn:iam:default:object-store:job:bucket/audit-exports/object/*/report.json"},
 		nil,
 	)
 	if err == nil {
@@ -148,8 +148,8 @@ func TestParsesDescriptiveResourceURNComponents(t *testing.T) {
 	pattern, err := util.ParseURNPattern(exactJob)
 	assertNoError(t, err)
 
-	if pattern.Partition != "global" || pattern.Region != "global" ||
-		pattern.Service != "customer-growth" || pattern.Tenant != "example-corp" {
+	if pattern.Partition != "default" ||
+		pattern.Service != "customer-growth" || pattern.ResourceType != "job" {
 		t.Fatalf("unexpected URN components: %#v", pattern)
 	}
 	expectedPath := []string{
@@ -161,7 +161,7 @@ func TestParsesDescriptiveResourceURNComponents(t *testing.T) {
 }
 
 func TestRejectsLegacyServiceFirstURNOrder(t *testing.T) {
-	assertParseFails(t, "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/job/1")
+	assertParseFails(t, "urn:iam:customer-growth:example-corp:global:default:workspace/customer-insights/job/1")
 }
 
 func TestRejectsNonIamUrnNamespace(t *testing.T) {
@@ -169,25 +169,25 @@ func TestRejectsNonIamUrnNamespace(t *testing.T) {
 }
 
 func TestRejectsURNWithoutResourcePath(t *testing.T) {
-	assertParseFails(t, "urn:iam:global:global:customer-growth:example-corp:")
+	assertParseFails(t, "urn:iam:default:customer-growth:job:")
 }
 
 func TestRejectsEmptyResourcePathSegment(t *testing.T) {
-	assertParseFails(t, "urn:iam:global:global:customer-growth:example-corp:workspace//project/retention-analytics")
+	assertParseFails(t, "urn:iam:default:customer-growth:job:workspace//project/retention-analytics")
 }
 
 func TestRejectsPartialSegmentWildcard(t *testing.T) {
-	assertParseFails(t, "urn:iam:global:global:customer-growth:example-corp:workspace/revenue-*/project/retention-analytics")
+	assertParseFails(t, "urn:iam:default:customer-growth:job:workspace/revenue-*/project/retention-analytics")
 }
 
 func TestRejectsNonTerminalGlobstar(t *testing.T) {
-	assertParseFails(t, "urn:iam:global:global:customer-growth:example-corp:workspace/**/job/daily-churn-risk-score")
+	assertParseFails(t, "urn:iam:default:customer-growth:job:workspace/**/job/daily-churn-risk-score")
 }
 
 func TestIgnoresAllowForDifferentService(t *testing.T) {
 	scope, err := util.CompileScope(
 		customerGrowthJobMapping(),
-		[]string{"urn:iam:global:global:billing:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"},
+		[]string{"urn:iam:default:billing:job:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"},
 		nil,
 	)
 	assertNoError(t, err)
@@ -198,19 +198,19 @@ func TestIgnoresDenyForDifferentService(t *testing.T) {
 	scope, err := util.CompileScope(
 		customerGrowthJobMapping(),
 		[]string{exactJob},
-		[]string{"urn:iam:global:global:billing:example-corp:**"},
+		[]string{"urn:iam:default:billing:job:**"},
 	)
 	assertNoError(t, err)
 	assertScope(
 		t,
 		scope,
-		"tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ? AND job_id = ?",
-		[]any{"example-corp", "global", "customer-insights", "retention-analytics", "daily-churn-risk-score"},
+		"workspace_id = ? AND project_id = ? AND job_id = ?",
+		[]any{"customer-insights", "retention-analytics", "daily-churn-risk-score"},
 	)
 }
 
 func TestCompilesAllSegmentWildcardsToAllowAll(t *testing.T) {
-	scope, err := util.CompileScope(customerGrowthJobMapping(), []string{"urn:iam:global:*:*:*:**"}, nil)
+	scope, err := util.CompileScope(customerGrowthJobMapping(), []string{"urn:iam:default:*:job:**"}, nil)
 	assertNoError(t, err)
 	assertScope(t, scope, "1=1", nil)
 }
@@ -219,7 +219,7 @@ func TestGlobalDenyWildcardCollapsesScopeToDenyAll(t *testing.T) {
 	scope, err := util.CompileScope(
 		customerGrowthJobMapping(),
 		[]string{exactJob},
-		[]string{"urn:iam:global:*:*:*:**"},
+		[]string{"urn:iam:default:*:job:**"},
 	)
 	assertNoError(t, err)
 	assertScope(t, scope, "0=1", nil)
@@ -228,15 +228,15 @@ func TestGlobalDenyWildcardCollapsesScopeToDenyAll(t *testing.T) {
 func TestCompilesExactObjectKeyIntoSingleEquality(t *testing.T) {
 	scope, err := util.CompileScope(
 		objectMapping(),
-		[]string{"urn:iam:global:us-west-2:object-store:example-corp:bucket/audit-exports/object/2026/08/report.json"},
+		[]string{"urn:iam:default:object-store:job:bucket/audit-exports/object/2026/08/report.json"},
 		nil,
 	)
 	assertNoError(t, err)
 	assertScope(
 		t,
 		scope,
-		"account_id = ? AND region = ? AND bucket = ? AND object_key = ?",
-		[]any{"example-corp", "us-west-2", "audit-exports", "2026/08/report.json"},
+		"bucket = ? AND object_key = ?",
+		[]any{"audit-exports", "2026/08/report.json"},
 	)
 }
 
@@ -247,7 +247,7 @@ func sampleAccessContext() model.AccessContext {
 		exactJob,
 		[]string{jobWildcard},
 		[]string{
-			"urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit",
+			"urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit",
 		},
 		1,
 		30*time.Second,
@@ -320,43 +320,36 @@ func decodeEncodedPayload(t *testing.T, encoded string) map[string]any {
 	return payload
 }
 
-func TestCompilesEntitlementRecordsIntoParameterizedRowFilters(t *testing.T) {
-	records := []model.EntitlementAccessRecord{{
-		URN:   "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*",
-		Scope: "job.get",
+func TestCompilesPolicyRecordsIntoParameterizedRowFilters(t *testing.T) {
+	records := []model.PolicyAccessRecord{{
+		URN:            "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/daily/runs",
+		Scope:          "job.run.list",
+		PathParameters: map[string]int{"jobId": 5},
+		RowConstraints: map[string]string{"tenant_id": "example-corp", "region": "global"},
 		ResourceFilter: &model.ResourceFilter{
-			Table: "jobs",
-			FieldMap: map[string]string{
-				"workspace": "workspace_id",
-				"project":   "project_id",
-				"job":       "job_id",
-			},
+			Selector: "job_runs",
+			KeyMap:   map[string]string{"jobId": "job_id"},
 		},
 	}}
-	scope, err := util.CompileEntitlementScope(records, "jobs", customerGrowthJobMapping())
+	scope, err := util.CompilePolicyScope(records, "job_runs", customerGrowthJobMapping())
 	assertNoError(t, err)
-	assertScope(
-		t,
-		scope,
-		"tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?",
-		[]any{"example-corp", "global", "customer-insights", "retention-analytics"},
-	)
+	assertScope(t, scope, "tenant_id = ? AND region = ? AND job_id = ?", []any{"example-corp", "global", "daily"})
 
-	scope, err = util.CompileEntitlementScope(records, "runs", customerGrowthJobMapping())
+	scope, err = util.CompilePolicyScope(records, "jobs", customerGrowthJobMapping())
 	assertNoError(t, err)
 	if scope.Where != "0=1" {
 		t.Fatalf("wrong-table scope: %#v", scope)
 	}
 
-	unsafe := []model.EntitlementAccessRecord{{
-		URN:   "urn:iam:global:global:customer-growth:example-corp:job/1",
+	unsafe := []model.PolicyAccessRecord{{
+		URN:   "urn:iam:default:customer-growth:job:job/1",
 		Scope: "job.unsafe",
 		ResourceFilter: &model.ResourceFilter{
-			Table:    "jobs",
-			FieldMap: map[string]string{"job": "job_id = 'x'"},
+			Selector: "jobs",
+			KeyMap:   map[string]string{"job": "job_id = 'x'"},
 		},
 	}}
-	if _, err := util.CompileEntitlementScope(unsafe, "jobs", customerGrowthJobMapping()); err == nil {
+	if _, err := util.CompilePolicyScope(unsafe, "jobs", customerGrowthJobMapping()); err == nil {
 		t.Fatal("unsafe column identifier must be rejected")
 	}
 }

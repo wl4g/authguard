@@ -39,7 +39,6 @@ fn projects_only_protocol_neutral_authorization_context() {
         partitions: Vec::new(),
         tenants: Vec::new(),
         regions: Vec::new(),
-        scopes: Vec::new(),
     };
 
     OidcIssuer::project_authorization_context(&mut principal, &authentication);

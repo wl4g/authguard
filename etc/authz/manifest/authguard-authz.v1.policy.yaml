@@ -1,0 +1,336 @@
+# System policy manifest for AuthGuard's AuthN and AuthZ HTTP APIs.
+# URN resource paths are relative to the service routers. A * matches one route parameter.
+schemaVersion: v1
+kind: Policy
+policyVersion: v1
+metadata:
+  name: authguard-authz-policy-v1
+  description: "This manifest defines AuthGuard AuthZ policy definitions."
+data:
+  policies:
+    # AuthN product APIs
+    - scope: authn.metadata.get
+      urn: urn:iam:default:authguard:authz:.well-known/authn.json
+      method: GET
+    - scope: authn.federation.discover
+      urn: urn:iam:default:authguard:authz:auth/federation/discover
+      method: POST
+    - scope: authn.session.get
+      urn: urn:iam:default:authguard:authz:auth/session
+      method: GET
+    - scope: authn.session.logout
+      urn: urn:iam:default:authguard:authz:auth/logout
+      method: POST
+    - scope: authn.account.listBindings
+      urn: urn:iam:default:authguard:authz:auth/account/bindings
+      method: GET
+
+    - scope: authn.password.register
+      urn: urn:iam:default:authguard:authz:auth/password/register
+      method: POST
+    - scope: authn.password.link
+      urn: urn:iam:default:authguard:authz:auth/password/link
+      method: POST
+    - scope: authn.password.activationInfo
+      urn: urn:iam:default:authguard:authz:auth/password/activation/info
+      method: POST
+    - scope: authn.password.activationChallenge
+      urn: urn:iam:default:authguard:authz:auth/password/activation/challenge
+      method: POST
+    - scope: authn.password.activationVerify
+      urn: urn:iam:default:authguard:authz:auth/password/activation/verify
+      method: POST
+    - scope: authn.password.verify
+      urn: urn:iam:default:authguard:authz:auth/password/verify
+      method: POST
+    - scope: authn.totp.enrollmentChallenge
+      urn: urn:iam:default:authguard:authz:auth/totp/enroll/challenge
+      method: POST
+    - scope: authn.totp.enrollmentVerify
+      urn: urn:iam:default:authguard:authz:auth/totp/enroll/verify
+      method: POST
+    - scope: authn.webauthn.registrationChallenge
+      urn: urn:iam:default:authguard:authz:auth/webauthn/register/challenge
+      method: POST
+    - scope: authn.webauthn.registrationVerify
+      urn: urn:iam:default:authguard:authz:auth/webauthn/register/verify
+      method: POST
+    - scope: authn.webauthn.authenticationChallenge
+      urn: urn:iam:default:authguard:authz:auth/webauthn/authenticate/challenge
+      method: POST
+    - scope: authn.webauthn.authenticationVerify
+      urn: urn:iam:default:authguard:authz:auth/webauthn/authenticate/verify
+      method: POST
+    - scope: authn.mobile.linkChallenge
+      urn: urn:iam:default:authguard:authz:auth/mobile/link/challenge
+      method: POST
+    - scope: authn.mobile.linkVerify
+      urn: urn:iam:default:authguard:authz:auth/mobile/link/verify
+      method: POST
+    - scope: authn.wallet.challenge
+      urn: urn:iam:default:authguard:authz:auth/wallet/challenge
+      method: POST
+    - scope: authn.wallet.verify
+      urn: urn:iam:default:authguard:authz:auth/wallet/verify
+      method: POST
+    - scope: authn.wallet.link
+      urn: urn:iam:default:authguard:authz:auth/wallet/link
+      method: POST
+
+    - scope: authn.oidc.discovery
+      urn: urn:iam:default:authguard:authz:.well-known/openid-configuration
+      method: GET
+    - scope: authn.oidc.authorize
+      urn: urn:iam:default:authguard:authz:auth/oidc/authorize
+      method: GET
+    - scope: authn.oidc.token
+      urn: urn:iam:default:authguard:authz:auth/oidc/token
+      method: POST
+    - scope: authn.oidc.jwks
+      urn: urn:iam:default:authguard:authz:auth/oidc/jwks
+      method: GET
+    - scope: authn.oidc.getUserinfo
+      urn: urn:iam:default:authguard:authz:auth/oidc/userinfo
+      method: GET
+    - scope: authn.oidc.postUserinfo
+      urn: urn:iam:default:authguard:authz:auth/oidc/userinfo
+      method: POST
+
+    - scope: authn.federation.ldap.verify
+      urn: urn:iam:default:authguard:authz:auth/federation/ldap/verify
+      method: POST
+    - scope: authn.federation.ldap.link
+      urn: urn:iam:default:authguard:authz:auth/federation/ldap/link
+      method: POST
+    - scope: authn.federation.oauth2.connect
+      urn: urn:iam:default:authguard:authz:auth/federation/oauth2/*/connect
+      method: GET
+    - scope: authn.federation.oauth2.callback
+      urn: urn:iam:default:authguard:authz:auth/federation/oauth2/*/callback
+      method: GET
+    - scope: authn.federation.oauth2.link
+      urn: urn:iam:default:authguard:authz:auth/federation/oauth2/*/link
+      method: POST
+    - scope: authn.federation.oauth2.tokenExchange
+      urn: urn:iam:default:authguard:authz:auth/federation/oauth2/*/token-exchange
+      method: POST
+    - scope: authn.federation.oidc.connect
+      urn: urn:iam:default:authguard:authz:auth/federation/oidc/*/connect
+      method: GET
+    - scope: authn.federation.oidc.callback
+      urn: urn:iam:default:authguard:authz:auth/federation/oidc/*/callback
+      method: GET
+    - scope: authn.federation.oidc.link
+      urn: urn:iam:default:authguard:authz:auth/federation/oidc/*/link
+      method: POST
+    - scope: authn.federation.oidc.tokenExchange
+      urn: urn:iam:default:authguard:authz:auth/federation/oidc/*/token-exchange
+      method: POST
+    - scope: authn.federation.saml2.metadata
+      urn: urn:iam:default:authguard:authz:auth/federation/saml2/*/metadata
+      method: GET
+    - scope: authn.federation.saml2.connect
+      urn: urn:iam:default:authguard:authz:auth/federation/saml2/*/connect
+      method: GET
+    - scope: authn.federation.saml2.link
+      urn: urn:iam:default:authguard:authz:auth/federation/saml2/*/link
+      method: POST
+    - scope: authn.federation.saml2.callback
+      urn: urn:iam:default:authguard:authz:auth/federation/saml2/*/callback
+      method: POST
+
+    # AuthN federation provider administration
+    - scope: authz.providers.list
+      urn: urn:iam:default:authguard:authz:api/federation/providers
+      method: GET
+    - scope: authn.federation.createProvider
+      urn: urn:iam:default:authguard:authz:api/federation/providers
+      method: POST
+    - scope: authn.federation.getProvider
+      urn: urn:iam:default:authguard:authz:api/federation/providers/*
+      method: GET
+    - scope: authn.federation.updateProvider
+      urn: urn:iam:default:authguard:authz:api/federation/providers/*
+      method: PUT
+    - scope: authn.federation.deleteProvider
+      urn: urn:iam:default:authguard:authz:api/federation/providers/*
+      method: DELETE
+    - scope: authn.federation.refreshProvider
+      urn: urn:iam:default:authguard:authz:api/federation/providers/*/refresh
+      method: POST
+
+    # AuthZ policies and decisions
+    - scope: authz.policy.get
+      urn: urn:iam:default:authguard:authz:api/v1/policy
+      method: GET
+    - scope: authz.policy.replace
+      urn: urn:iam:default:authguard:authz:api/v1/policy
+      method: PUT
+    - scope: authz.bindings.import
+      urn: urn:iam:default:authguard:authz:api/v1/bindings
+      method: PUT
+    - scope: authz.policy.reset
+      urn: urn:iam:default:authguard:authz:api/v1/policy
+      method: DELETE
+    - scope: authz.action.list
+      urn: urn:iam:default:authguard:authz:api/v1/actions
+      method: GET
+    - scope: authz.action.create
+      urn: urn:iam:default:authguard:authz:api/v1/actions
+      method: POST
+    - scope: authz.action.get
+      urn: urn:iam:default:authguard:authz:api/v1/actions/*
+      method: GET
+    - scope: authz.action.update
+      urn: urn:iam:default:authguard:authz:api/v1/actions/*
+      method: PUT
+    - scope: authz.action.delete
+      urn: urn:iam:default:authguard:authz:api/v1/actions/*
+      method: DELETE
+    - scope: authz.role.list
+      urn: urn:iam:default:authguard:authz:api/v1/roles
+      method: GET
+    - scope: authz.role.create
+      urn: urn:iam:default:authguard:authz:api/v1/roles
+      method: POST
+    - scope: authz.role.get
+      urn: urn:iam:default:authguard:authz:api/v1/roles/*
+      method: GET
+    - scope: authz.role.update
+      urn: urn:iam:default:authguard:authz:api/v1/roles/*
+      method: PUT
+    - scope: authz.role.delete
+      urn: urn:iam:default:authguard:authz:api/v1/roles/*
+      method: DELETE
+    - scope: authz.roleBinding.list
+      urn: urn:iam:default:authguard:authz:api/v1/role-bindings
+      method: GET
+    - scope: authz.roleBinding.create
+      urn: urn:iam:default:authguard:authz:api/v1/role-bindings
+      method: POST
+    - scope: authz.roleBinding.get
+      urn: urn:iam:default:authguard:authz:api/v1/role-bindings/*
+      method: GET
+    - scope: authz.roleBinding.update
+      urn: urn:iam:default:authguard:authz:api/v1/role-bindings/*
+      method: PUT
+    - scope: authz.roleBinding.delete
+      urn: urn:iam:default:authguard:authz:api/v1/role-bindings/*
+      method: DELETE
+    - scope: authz.authorize
+      urn: urn:iam:default:authguard:authz:api/v1/authorize
+      method: POST
+    - scope: authz.status.get
+      urn: urn:iam:default:authguard:authz:api/v1/status
+      method: GET
+
+    # AuthZ principals and invitations
+    - scope: authz.principal.list
+      urn: urn:iam:default:authguard:authz:api/v1/principals
+      method: GET
+    - scope: authz.principal.get
+      urn: urn:iam:default:authguard:authz:api/v1/principals/*
+      method: GET
+    - scope: authz.principal.updateStatus
+      urn: urn:iam:default:authguard:authz:api/v1/principals/*
+      method: PATCH
+    - scope: authz.principal.delete
+      urn: urn:iam:default:authguard:authz:api/v1/principals/*
+      method: DELETE
+    - scope: authz.principalDiscovery.search
+      urn: urn:iam:default:authguard:authz:api/v1/principal-discovery/search
+      method: POST
+    - scope: authz.principalDiscovery.materialize
+      urn: urn:iam:default:authguard:authz:api/v1/principal-discovery/materialize
+      method: POST
+    - scope: authz.principalInvitation.issue
+      urn: urn:iam:default:authguard:authz:api/v1/principal-invitations
+      method: POST
+    - scope: authz.principalInvitation.revoke
+      urn: urn:iam:default:authguard:authz:api/v1/principal-invitations/*
+      method: DELETE
+
+    # AuthZ SCIM
+    - scope: authz.scim.listUsers
+      urn: urn:iam:default:authguard:authz:scim/v2/Users
+      method: GET
+    - scope: authz.scim.createUser
+      urn: urn:iam:default:authguard:authz:scim/v2/Users
+      method: POST
+    - scope: authz.scim.getUser
+      urn: urn:iam:default:authguard:authz:scim/v2/Users/*
+      method: GET
+    - scope: authz.scim.replaceUser
+      urn: urn:iam:default:authguard:authz:scim/v2/Users/*
+      method: PUT
+    - scope: authz.scim.patchUser
+      urn: urn:iam:default:authguard:authz:scim/v2/Users/*
+      method: PATCH
+    - scope: authz.scim.deleteUser
+      urn: urn:iam:default:authguard:authz:scim/v2/Users/*
+      method: DELETE
+    - scope: authz.scim.listGroups
+      urn: urn:iam:default:authguard:authz:scim/v2/Groups
+      method: GET
+    - scope: authz.scim.createGroup
+      urn: urn:iam:default:authguard:authz:scim/v2/Groups
+      method: POST
+    - scope: authz.scim.getGroup
+      urn: urn:iam:default:authguard:authz:scim/v2/Groups/*
+      method: GET
+    - scope: authz.scim.replaceGroup
+      urn: urn:iam:default:authguard:authz:scim/v2/Groups/*
+      method: PUT
+    - scope: authz.scim.patchGroup
+      urn: urn:iam:default:authguard:authz:scim/v2/Groups/*
+      method: PATCH
+    - scope: authz.scim.deleteGroup
+      urn: urn:iam:default:authguard:authz:scim/v2/Groups/*
+      method: DELETE
+
+    # AuthZ employee access and approval administration
+    - scope: authz.policy.getProfile
+      urn: urn:iam:default:authguard:authz:api/v1/policy/me
+      method: GET
+    - scope: authz.policy.getCatalog
+      urn: urn:iam:default:authguard:authz:api/v1/policy/catalog
+      method: GET
+    - scope: authz.policy.listRequests
+      urn: urn:iam:default:authguard:authz:api/v1/policy/requests
+      method: GET
+    - scope: authz.policy.apply
+      urn: urn:iam:default:authguard:authz:api/v1/policy/requests
+      method: POST
+    - scope: authz.policy.getRequest
+      urn: urn:iam:default:authguard:authz:api/v1/policy/requests/*
+      method: GET
+    - scope: authz.policy.cancel
+      urn: urn:iam:default:authguard:authz:api/v1/policy/requests/*
+      method: DELETE
+    - scope: authz.policy.decide
+      urn: urn:iam:default:authguard:authz:api/v1/policy/requests/*/decision
+      method: POST
+    - scope: authz.policy.listApprovals
+      urn: urn:iam:default:authguard:authz:api/v1/policy/approvals
+      method: GET
+    - scope: authz.policy.listGrants
+      urn: urn:iam:default:authguard:authz:api/v1/policy/grants
+      method: GET
+    - scope: authz.policy.grant
+      urn: urn:iam:default:authguard:authz:api/v1/policy/grants
+      method: POST
+    - scope: authz.policy.revoke
+      urn: urn:iam:default:authguard:authz:api/v1/policy/grants/*
+      method: DELETE
+    - scope: authz.policy.listManagedGrants
+      urn: urn:iam:default:authguard:authz:api/v1/policy/managed-grants
+      method: GET
+    - scope: authz.policy.listApprovers
+      urn: urn:iam:default:authguard:authz:api/v1/policy/approvers
+      method: GET
+    - scope: authz.policy.addApprover
+      urn: urn:iam:default:authguard:authz:api/v1/policy/approvers
+      method: POST
+    - scope: authz.policy.removeApprover
+      urn: urn:iam:default:authguard:authz:api/v1/policy/approvers/*
+      method: DELETE

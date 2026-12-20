@@ -99,8 +99,9 @@ func (r *CustomerGrowthJobRepository) IsCandidateVisible(scope model.SqlScope, j
 
 func (r *CustomerGrowthJobRepository) FindVisibleJobs(scope model.SqlScope, criteria entity.CustomerGrowthJobQueryCriteria) ([]entity.CustomerGrowthJobEntity, error) {
 	var jobs []entity.CustomerGrowthJobEntity
-	clauses := []string{scope.Where}
+	clauses := []string{"(" + scope.Where + ")"}
 	args := append([]any{}, scope.Args...)
+	addEquals(&clauses, &args, "job_id", criteria.JobID)
 	addEquals(&clauses, &args, "workspace_id", criteria.WorkspaceID)
 	addEquals(&clauses, &args, "project_id", criteria.ProjectID)
 	addEquals(&clauses, &args, "status", criteria.Status)

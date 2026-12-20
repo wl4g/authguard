@@ -119,11 +119,11 @@ class E2ES06CertificateContractsVerifier(BaseVerifier):
             "business-b": {"hosts": ["b.example.com"], "display_name": "Shared Business",
                            "return_uris": ["https://b.example.com/**"]},
         }
-        resources = self.resources({"authguard": {"applications": applications}})
+        resources = self.resources({"authguard": {"backend-apps": applications}})
         configmap = next(item for item in resources if "authguard.yaml" in item.get("data", {}))
         runtime = yaml.safe_load(configmap["data"]["authguard.yaml"])
-        assert runtime["applications"] == applications
-        assert "applications" not in runtime["authn"]["canonical"]
+        assert runtime["backend-apps"] == applications
+        assert "backend-apps" not in runtime["authn"]["canonical"]
         clients = runtime["authn"]["standalone"]["oidc_server"]["clients"]
         public_keys = {name: client["jwks"] for name, client in clients.items() if client.get("jwks")}
         assert public_keys and all(
@@ -238,6 +238,10 @@ class E2ES06CertificateContractsVerifier(BaseVerifier):
         )
 
     def secret_sources(self):
+        gcp_secrets = {
+            "authnSecretName": "projects/test/secrets/login/versions/latest",
+            "authzSecretName": "projects/test/secrets/policy/versions/latest",
+        }
         providers = (
             (
                 "kubernetes",
@@ -246,13 +250,8 @@ class E2ES06CertificateContractsVerifier(BaseVerifier):
                     "authzSecretName": "policy-credentials",
                 },
             ),
-            (
-                "gcp",
-                {
-                    "authnSecretName": "projects/test/secrets/login/versions/latest",
-                    "authzSecretName": "projects/test/secrets/policy/versions/latest",
-                },
-            ),
+            ("gcp", gcp_secrets),
+            ("gcp", {**gcp_secrets, "providerName": "gke"}),
             (
                 "aws",
                 {
@@ -262,12 +261,32 @@ class E2ES06CertificateContractsVerifier(BaseVerifier):
                 },
             ),
             (
+                "azure",
+                {
+                    "vaultName": "identity-test",
+                    "tenantId": "00000000-0000-0000-0000-000000000001",
+                    "authnClientId": "login-identity",
+                    "authzClientId": "policy-identity",
+                    "authnSecretName": "login",
+                    "authzSecretName": "policy",
+                },
+            ),
+            (
+                "alicloud",
+                {
+                    "kmsInstanceId": "kst-fixture",
+                    "authnSecretName": "login",
+                    "authzSecretName": "policy",
+                },
+            ),
+            (
                 "vault",
                 {
                     "authnSecretName": "secret/data/login",
-                    "authzSecretName": "secret/data/policy",
+                    "authzSecretName": "secret/policy",
                     "authnRole": "login",
                     "authzRole": "policy",
+                    "authzKvVersion": 1,
                 },
             ),
         )
@@ -304,10 +323,11 @@ class E2ES06CertificateContractsVerifier(BaseVerifier):
                 )
                 assert mounts["credentials"]["mountPath"] == "/run/secret/authguard"
                 environment = {item["name"]: item.get("value") for item in app["env"]}
-                assert (
-                    environment["AG_RUNTIME_CONFIG_ENV_FILE"]
-                    == "/run/secret/authguard/" + role + ".env"
-                )
+                assert "AG_RUNTIME_CONFIG_ENV_FILE" not in environment
+                assert app["args"] == [
+                    "--config", "/etc/authguard/authguard.yaml", "--env-file",
+                    f"/run/secret/authguard/{role}.env", role,
+                ]
                 assert environment["SSL_CERT_FILE"] == "/tmp/authguard-ca.crt"
                 projection = next(
                     item
@@ -339,14 +359,47 @@ class E2ES06CertificateContractsVerifier(BaseVerifier):
                         annotations["vault.hashicorp.com/agent-inject-containers"]
                         == "project-credentials"
                     )
+                    assert (
+                        ".Data.data.env" if role == "authn" else ".Data.env"
+                    ) in annotations["vault.hashicorp.com/agent-inject-template-env"]
                 else:
                     assert source["readOnly"] is True
-                secret_refs = {
-                    entry["valueFrom"]["secretKeyRef"]["key"]
-                    for entry in projection["env"]
-                    if "valueFrom" in entry
-                }
-                assert {"tls.crt", "tls.key", "ca.crt"} <= secret_refs
+                if provider not in ("kubernetes", "vault"):
+                    volume = next(
+                        item for item in spec["volumes"] if item["name"] == "credential-source"
+                    )
+                    csi = volume["csi"]
+                    gke = provider == "gcp" and settings.get("providerName") == "gke"
+                    expected_driver = (
+                        "secrets-store-gke.csi.k8s.io" if gke else "secrets-store.csi.k8s.io"
+                    )
+                    assert csi["driver"] == expected_driver and csi["readOnly"]
+                    spc = next(
+                        item for item in resources if item["kind"] == "SecretProviderClass"
+                        and item["metadata"]["name"] == csi["volumeAttributes"]["secretProviderClass"]
+                    )
+                    expected_provider = "gke" if gke else {"alicloud": "alibabacloud"}.get(provider, provider)
+                    assert spc["spec"]["provider"] == expected_provider
+                    parameters = spc["spec"]["parameters"]
+                    assert settings[role + "SecretName"] in str(parameters)
+                    assert "secretObjects" not in spc["spec"]
+                    if provider == "gcp":
+                        assert yaml.safe_load(parameters["secrets"]) == [
+                            {"resourceName": settings[role + "SecretName"], "path": "env"}
+                        ]
+                    if provider == "azure":
+                        assert parameters["clientID"] == settings[role + "ClientId"]
+                    if provider == "alicloud":
+                        assert yaml.safe_load(parameters["objects"])[0]["kmsEndpoint"] == (
+                            settings["kmsInstanceId"] + ".cryptoservice.kms.aliyuncs.com"
+                        )
+                if provider == "azure":
+                    assert pod["spec"]["template"]["metadata"]["labels"]["azure.workload.identity/use"] == "true"
+                assert "env" not in projection and "envFrom" not in projection
+                assert all("secretKeyRef" not in entry.get("valueFrom", {}) for entry in app["env"])
+                inputs = next(item for item in spec["volumes"] if item["name"] == "credential-inputs")
+                tls_items = inputs["projected"]["sources"][0]["secret"]["items"]
+                assert {item["key"] for item in tls_items} == {"tls.crt", "tls.key", "ca.crt"}
                 assert "AG_RUNTIME_TLS_CERTIFICATE_BASE64" in projection["args"][0]
                 assert "AG_RUNTIME_TLS_PRIVATE_KEY_BASE64" in projection["args"][0]
             assert len(accounts) == 2
@@ -375,6 +428,7 @@ class E2ES06CertificateContractsVerifier(BaseVerifier):
             ) as directory:
                 root = Path(directory)
                 (root / "input").mkdir()
+                (root / "managed").mkdir()
                 (root / "output").mkdir()
                 (root / "tmp").mkdir()
                 payload = (
@@ -387,21 +441,17 @@ class E2ES06CertificateContractsVerifier(BaseVerifier):
                     projection["args"][0]
                     .replace("/run/secret/authguard", str(root / "output"))
                     .replace("/run/authguard-source", str(root / "input"))
+                    .replace("/run/authguard-input", str(root / "managed"))
                     .replace("/tmp/authguard-ca.crt", str(root / "tmp/ca.crt"))
                 )
                 certificate = "fixture-certificate\n" * 100
                 private_key = "fixture-private-key\n" * 100
-                self._run(
-                    (
-                        "env",
-                        "TLS_CERTIFICATE=" + certificate,
-                        "TLS_PRIVATE_KEY=" + private_key,
-                        "TLS_CA=fixture-authority",
-                        "/bin/sh",
-                        "-ec",
-                        script,
-                    )
-                )
+                (root / "managed/tls.crt").write_text(certificate)
+                (root / "managed/tls.key").write_text(private_key)
+                (root / "managed/ca.crt").write_text("fixture-authority")
+                (root / "managed/postgres-password").write_text("fixture-postgres")
+                (root / "managed/redis-password").write_text("fixture-redis")
+                self._run(("/bin/sh", "-ec", script))
                 result = root / "output" / (role + ".env")
                 values = dict(
                     line.split("=", 1)
@@ -409,6 +459,8 @@ class E2ES06CertificateContractsVerifier(BaseVerifier):
                     if "=" in line
                 )
                 assert values["AG_TEST_LITERAL"] == "literal$(do-not-execute)$value"
+                assert values["AUTHGUARD__STORAGE__POSTGRES__PASSWORD"] == "fixture-postgres"
+                assert values["AUTHGUARD__CACHE__REDIS__PASSWORD"] == "fixture-redis"
                 assert values["AG_" + role.upper() + "_LDAP_TLS_CA"] == "operator-ca"
                 domains = (
                     (

@@ -48,3 +48,5 @@ AuthN 与 AuthZ 读取同一份 `authguard.yaml`，共享 canonical IAM 持久�
 凭据和 custom DSP Adapter 组装仍有重要缺口。详见
 [源码审查](Authguard-AuthN-AuthZ-Whitepaper_ZH.md#reference-implementation)与
 [符合性用例](Authguard-AuthN-AuthZ-Whitepaper_ZH.md#test-cases)。
+
+面向 Agent 暴露业务 API 时，可查看生成 MCP Server 的能力图及原生、虚拟工具规范。[MCPFather README](https://github.com/flowgent-labs/mcpfather#readme)

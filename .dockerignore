@@ -18,6 +18,6 @@ use-cases/customer-growth-analysis-platform/reports
 
 use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/jwt-keys
 
-.authguard-oidc-e2e-*
+**/.authguard-oidc-e2e-*
 src/sdk/python/build
 **/*.egg-info

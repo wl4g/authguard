@@ -1,412 +1,368 @@
-//! Policy, action, role, and role-binding management routes.
+//! Policy and role administration over the published IAM records.
 
-#![allow(clippy::unused_async, clippy::unused_async_trait_impl)] // Axum handlers must return futures.
-
-use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value};
 
-use crate::handler::{AuthorizeRequest, PolicyHandler, PolicyHandlerError, ResourceItem};
-use crate::model::{IamActionInfo, IamPolicyInfo, IamRoleBindingInfo, IamRoleInfo};
+use crate::handler::{AuthorizeRequest, PolicyHandler, PolicyHandlerError};
+use authguard_common::model::policy::{PolicyManifest, PublishedPolicy};
+use authguard_common::model::role::{PublishedRole, RoleDefinition, RoleGrantInput};
 
 use super::ApiError;
 
-#[derive(Clone)]
-struct PolicyRouteState {
-    handler: PolicyHandler,
-}
+pub struct PolicyRoutes(PolicyHandler);
 
-// Implementation of PAP(Policy Administration Point)
-pub struct PolicyRoutes {
-    state: PolicyRouteState,
+#[derive(Default, Deserialize)]
+struct CatalogQuery {
+    #[serde(default)]
+    published: bool,
+    service: Option<String>,
 }
 
 impl PolicyRoutes {
     #[must_use]
     pub fn new(handler: PolicyHandler) -> Self {
-        Self { state: PolicyRouteState { handler } }
+        Self(handler)
     }
 
     pub fn router(self) -> Router {
         Router::new()
             .route(
                 "/api/v1/policy",
-                get(Self::get_policy).put(Self::replace_policy).delete(Self::reset_policy),
+                get(Self::policies).put(Self::import).delete(Self::disable_policies),
             )
-            .route("/api/v1/actions", get(Self::list_actions).post(Self::create_action))
+            .route("/api/v1/bindings", axum::routing::put(Self::import_bindings))
+            .route("/api/v1/actions", get(Self::actions).post(Self::create_action))
             .route(
-                "/api/v1/actions/{action_id}",
-                get(Self::get_action).put(Self::update_action).delete(Self::delete_action),
+                "/api/v1/actions/{id}",
+                get(Self::action).put(Self::edit_action).delete(Self::disable_action),
             )
-            .route("/api/v1/roles", get(Self::list_roles).post(Self::create_role))
+            .route("/api/v1/roles", get(Self::roles).post(Self::publish_role))
             .route(
-                "/api/v1/roles/{role_id}",
-                get(Self::get_role).put(Self::update_role).delete(Self::delete_role),
+                "/api/v1/roles/{id}",
+                get(Self::role).put(Self::edit_role).delete(Self::disable_role),
             )
+            .route("/api/v1/role-bindings", get(Self::bindings).post(Self::grant_role))
             .route(
-                "/api/v1/role-bindings",
-                get(Self::list_role_bindings).post(Self::create_role_binding),
-            )
-            .route(
-                "/api/v1/role-bindings/{binding_id}",
-                get(Self::get_role_binding)
-                    .put(Self::update_role_binding)
-                    .delete(Self::delete_role_binding),
+                "/api/v1/role-bindings/{id}",
+                get(Self::binding).put(Self::replace_binding).delete(Self::revoke_role),
             )
             .route("/api/v1/authorize", post(Self::authorize))
             .route("/api/v1/status", get(Self::status))
-            .with_state(self.state)
+            .with_state(self.0)
     }
 
-    async fn get_policy(State(state): State<PolicyRouteState>) -> Response {
-        let policy = state.handler.catalog();
-        let revision = policy.revision;
-        Self::revisioned(Json(policy).into_response(), revision)
-    }
-
-    async fn replace_policy(
-        State(state): State<PolicyRouteState>,
-        headers: HeaderMap,
-        Json(policy): Json<IamPolicyInfo>,
-    ) -> Response {
-        let expected = match Self::require_if_match(&headers) {
-            Ok(expected) => expected,
-            Err(error) => return error.into_response(),
-        };
-        match state.handler.replace(expected, policy).await {
-            Ok(policy) => {
-                let revision = policy.revision;
-                Self::revisioned(Json(policy).into_response(), revision)
-            }
-            Err(error) => Self::handler_error(&error),
+    async fn policies(
+        State(handler): State<PolicyHandler>,
+        Query(view): Query<CatalogQuery>,
+    ) -> Result<Json<Value>, ApiFailure> {
+        let policies = handler.published_definitions().await?;
+        if view.published {
+            return Ok(Json(json!({"policies": policies})));
         }
+        let actions: Vec<_> = policies.iter().map(action_view).collect();
+        Ok(Json(json!({
+            "revision": handler.revision().await?,
+            "policies": policies,
+            "actions": actions,
+            "roles": handler.published_roles().await?,
+            "role_bindings": handler.published_role_bindings().await?
+        })))
     }
 
-    async fn reset_policy(State(state): State<PolicyRouteState>, headers: HeaderMap) -> Response {
-        let expected = match Self::require_if_match(&headers) {
-            Ok(expected) => expected,
-            Err(error) => return error.into_response(),
+    async fn import(
+        State(handler): State<PolicyHandler>,
+        Json(body): Json<Value>,
+    ) -> Result<Json<PolicyManifest>, ApiFailure> {
+        let manifest = decode_manifest(body)?;
+        handler.import_policies(&manifest).await?;
+        Ok(Json(manifest))
+    }
+
+    async fn import_bindings(
+        State(handler): State<PolicyHandler>,
+        Query(query): Query<CatalogQuery>,
+        Json(body): Json<Value>,
+    ) -> Result<StatusCode, ApiFailure> {
+        let service =
+            query.service.as_deref().ok_or_else(|| invalid("binding service is required"))?;
+        handler.import_bindings(service, body).await?;
+        Ok(StatusCode::NO_CONTENT)
+    }
+
+    async fn disable_policies(
+        State(handler): State<PolicyHandler>,
+        Query(query): Query<CatalogQuery>,
+    ) -> Result<StatusCode, ApiFailure> {
+        let Some(service) = query.service.as_deref() else {
+            return Err(invalid("service is required to disable a policy catalog"));
         };
-        Self::deleted(state.handler.reset(expected).await)
+        if service == "authguard" {
+            return Err(invalid("the system policy catalog is managed by its manifest"));
+        }
+        let entries = handler.published_definitions().await?;
+        let policies = entries
+            .into_iter()
+            .filter_map(|entry| {
+                let mut definition = entry.definition;
+                let route = definition.route().ok()?;
+                if !definition.active || route.service != service {
+                    return None;
+                }
+                definition.active = false;
+                Some(definition)
+            })
+            .collect::<Vec<_>>();
+        if !policies.is_empty() {
+            handler.import_policies(&PolicyManifest { policies }).await?;
+        }
+        Ok(StatusCode::NO_CONTENT)
     }
 
-    async fn list_actions(State(state): State<PolicyRouteState>) -> Response {
-        let actions = state.handler.actions();
-        Self::revisioned(Json(&actions).into_response(), actions.policy_revision)
+    async fn actions(State(handler): State<PolicyHandler>) -> Result<Json<Value>, ApiFailure> {
+        let items =
+            handler.published_definitions().await?.iter().map(action_view).collect::<Vec<_>>();
+        Ok(Json(
+            json!({"policy_revision": handler.revision().await?, "total": items.len(), "items": items}),
+        ))
+    }
+
+    async fn action(
+        State(handler): State<PolicyHandler>,
+        Path(id): Path<String>,
+    ) -> Result<Json<Value>, ApiFailure> {
+        let record = find_policy(&handler, &id).await?;
+        Ok(Json(
+            json!({"policy_revision": handler.revision().await?, "resource": action_view(&record)}),
+        ))
     }
 
     async fn create_action(
-        State(state): State<PolicyRouteState>,
-        headers: HeaderMap,
-        Json(action): Json<IamActionInfo>,
-    ) -> Response {
-        let expected = match Self::require_if_match(&headers) {
-            Ok(expected) => expected,
-            Err(error) => return error.into_response(),
-        };
-        Self::created(state.handler.create_action(expected, action).await)
+        State(handler): State<PolicyHandler>,
+        Json(body): Json<Value>,
+    ) -> Result<impl IntoResponse, ApiFailure> {
+        let definition =
+            serde_json::from_value(body).map_err(|error| invalid(error.to_string()))?;
+        let manifest = PolicyManifest { policies: vec![definition] };
+        handler.import_policies(&manifest).await?;
+        Ok((StatusCode::CREATED, Json(manifest)))
     }
 
-    async fn get_action(
-        State(state): State<PolicyRouteState>,
-        Path(action_id): Path<String>,
-    ) -> Response {
-        Self::item(state.handler.action_item(&action_id))
+    async fn edit_action(
+        State(handler): State<PolicyHandler>,
+        Path(id): Path<String>,
+        Json(body): Json<Value>,
+    ) -> Result<Json<PolicyManifest>, ApiFailure> {
+        let previous = find_policy(&handler, &id).await?.definition;
+        let definition =
+            serde_json::from_value(body).map_err(|error| invalid(error.to_string()))?;
+        let manifest = PolicyManifest { policies: vec![definition] };
+        let revised = &manifest.policies[0];
+        if revised.scope != previous.scope
+            || revised.urn != previous.urn
+            || revised.method != previous.method
+        {
+            return Err(invalid("a policy revision must retain its scope, URN and method"));
+        }
+        handler.import_policies(&manifest).await?;
+        Ok(Json(manifest))
     }
 
-    async fn update_action(
-        State(state): State<PolicyRouteState>,
-        Path(action_id): Path<String>,
-        headers: HeaderMap,
-        Json(action): Json<IamActionInfo>,
-    ) -> Response {
-        let expected = match Self::require_if_match(&headers) {
-            Ok(expected) => expected,
-            Err(error) => return error.into_response(),
-        };
-        Self::updated(state.handler.update_action(expected, &action_id, action).await)
+    async fn disable_action(
+        State(handler): State<PolicyHandler>,
+        Path(id): Path<String>,
+    ) -> Result<StatusCode, ApiFailure> {
+        let mut definition = find_policy(&handler, &id).await?.definition;
+        definition.active = false;
+        handler.import_policies(&PolicyManifest { policies: vec![definition] }).await?;
+        Ok(StatusCode::NO_CONTENT)
     }
 
-    async fn delete_action(
-        State(state): State<PolicyRouteState>,
-        Path(action_id): Path<String>,
-        headers: HeaderMap,
-    ) -> Response {
-        let expected = match Self::require_if_match(&headers) {
-            Ok(expected) => expected,
-            Err(error) => return error.into_response(),
-        };
-        Self::deleted(state.handler.delete_action(expected, &action_id).await)
+    async fn roles(
+        State(handler): State<PolicyHandler>,
+        Query(view): Query<CatalogQuery>,
+    ) -> Result<Json<Value>, ApiFailure> {
+        let roles = handler.published_roles().await?;
+        if view.published {
+            return Ok(Json(json!({"roles": roles})));
+        }
+        Ok(Json(
+            json!({"policy_revision": handler.revision().await?, "total": roles.len(), "items": roles}),
+        ))
     }
 
-    async fn list_roles(State(state): State<PolicyRouteState>) -> Response {
-        let roles = state.handler.roles();
-        Self::revisioned(Json(&roles).into_response(), roles.policy_revision)
+    async fn publish_role(
+        State(handler): State<PolicyHandler>,
+        Json(body): Json<RoleDefinition>,
+    ) -> Result<(StatusCode, Json<PublishedRole>), ApiFailure> {
+        Ok((StatusCode::CREATED, Json(handler.publish_role(&body).await?)))
     }
 
-    async fn create_role(
-        State(state): State<PolicyRouteState>,
-        headers: HeaderMap,
-        Json(role): Json<IamRoleInfo>,
-    ) -> Response {
-        let expected = match Self::require_if_match(&headers) {
-            Ok(expected) => expected,
-            Err(error) => return error.into_response(),
-        };
-        Self::created(state.handler.create_role(expected, role).await)
+    async fn role(
+        State(handler): State<PolicyHandler>,
+        Path(id): Path<String>,
+    ) -> Result<Json<Value>, ApiFailure> {
+        Ok(Json(
+            json!({"policy_revision": handler.revision().await?, "resource": find_role(&handler, &id).await?}),
+        ))
     }
 
-    async fn get_role(
-        State(state): State<PolicyRouteState>,
-        Path(role_id): Path<String>,
-    ) -> Response {
-        Self::item(state.handler.role_item(&role_id))
+    async fn edit_role(
+        State(handler): State<PolicyHandler>,
+        Path(id): Path<String>,
+        Json(body): Json<RoleDefinition>,
+    ) -> Result<Json<PublishedRole>, ApiFailure> {
+        let previous = find_role(&handler, &id).await?.definition;
+        if previous.name != body.name {
+            return Err(invalid("a role revision must retain its name"));
+        }
+        Ok(Json(handler.publish_role(&body).await?))
     }
 
-    async fn update_role(
-        State(state): State<PolicyRouteState>,
-        Path(role_id): Path<String>,
-        headers: HeaderMap,
-        Json(role): Json<IamRoleInfo>,
-    ) -> Response {
-        let expected = match Self::require_if_match(&headers) {
-            Ok(expected) => expected,
-            Err(error) => return error.into_response(),
-        };
-        Self::updated(state.handler.update_role(expected, &role_id, role).await)
+    async fn disable_role(
+        State(handler): State<PolicyHandler>,
+        Path(id): Path<String>,
+    ) -> Result<StatusCode, ApiFailure> {
+        let mut definition = find_role(&handler, &id).await?.definition;
+        definition.active = false;
+        handler.publish_role(&definition).await?;
+        Ok(StatusCode::NO_CONTENT)
     }
 
-    async fn delete_role(
-        State(state): State<PolicyRouteState>,
-        Path(role_id): Path<String>,
-        headers: HeaderMap,
-    ) -> Response {
-        let expected = match Self::require_if_match(&headers) {
-            Ok(expected) => expected,
-            Err(error) => return error.into_response(),
-        };
-        Self::deleted(state.handler.delete_role(expected, &role_id).await)
+    async fn bindings(
+        State(handler): State<PolicyHandler>,
+        Query(view): Query<CatalogQuery>,
+    ) -> Result<Json<Value>, ApiFailure> {
+        let bindings = handler.published_role_bindings().await?;
+        if view.published {
+            return Ok(Json(json!({"role_bindings": bindings})));
+        }
+        Ok(Json(
+            json!({"policy_revision": handler.revision().await?, "total": bindings.len(), "items": bindings}),
+        ))
     }
 
-    async fn list_role_bindings(State(state): State<PolicyRouteState>) -> Response {
-        let bindings = state.handler.role_bindings();
-        Self::revisioned(Json(&bindings).into_response(), bindings.policy_revision)
+    async fn grant_role(
+        State(handler): State<PolicyHandler>,
+        Json(body): Json<RoleGrantInput>,
+    ) -> Result<impl IntoResponse, ApiFailure> {
+        Ok((StatusCode::CREATED, Json(handler.grant_role(body).await?)))
     }
 
-    async fn create_role_binding(
-        State(state): State<PolicyRouteState>,
-        headers: HeaderMap,
-        Json(binding): Json<IamRoleBindingInfo>,
-    ) -> Response {
-        let expected = match Self::require_if_match(&headers) {
-            Ok(expected) => expected,
-            Err(error) => return error.into_response(),
-        };
-        Self::created(state.handler.create_role_binding(expected, binding).await)
+    async fn binding(
+        State(handler): State<PolicyHandler>,
+        Path(id): Path<String>,
+    ) -> Result<Json<Value>, ApiFailure> {
+        let binding = handler
+            .published_role_bindings()
+            .await?
+            .into_iter()
+            .find(|entry| entry.id == id)
+            .ok_or_else(|| not_found("role binding", &id))?;
+        Ok(Json(json!({"policy_revision": handler.revision().await?, "resource": binding})))
     }
 
-    async fn get_role_binding(
-        State(state): State<PolicyRouteState>,
-        Path(binding_id): Path<String>,
-    ) -> Response {
-        Self::item(state.handler.role_binding_item(&binding_id))
+    async fn replace_binding(
+        State(handler): State<PolicyHandler>,
+        Path(id): Path<String>,
+        Json(body): Json<RoleGrantInput>,
+    ) -> Result<Json<impl serde::Serialize>, ApiFailure> {
+        Ok(Json(handler.replace_binding(&id, body).await?))
     }
 
-    async fn update_role_binding(
-        State(state): State<PolicyRouteState>,
-        Path(binding_id): Path<String>,
-        headers: HeaderMap,
-        Json(binding): Json<IamRoleBindingInfo>,
-    ) -> Response {
-        let expected = match Self::require_if_match(&headers) {
-            Ok(expected) => expected,
-            Err(error) => return error.into_response(),
-        };
-        Self::updated(state.handler.update_role_binding(expected, &binding_id, binding).await)
-    }
-
-    async fn delete_role_binding(
-        State(state): State<PolicyRouteState>,
-        Path(binding_id): Path<String>,
-        headers: HeaderMap,
-    ) -> Response {
-        let expected = match Self::require_if_match(&headers) {
-            Ok(expected) => expected,
-            Err(error) => return error.into_response(),
-        };
-        Self::deleted(state.handler.delete_role_binding(expected, &binding_id).await)
+    async fn revoke_role(
+        State(handler): State<PolicyHandler>,
+        Path(id): Path<String>,
+    ) -> Result<StatusCode, ApiFailure> {
+        handler.revoke_role(&id).await?;
+        Ok(StatusCode::NO_CONTENT)
     }
 
     async fn authorize(
-        State(state): State<PolicyRouteState>,
-        Json(request): Json<AuthorizeRequest>,
-    ) -> Response {
-        match state.handler.authorize_request(request).await {
-            Ok(decision) => {
-                let status = if decision.allowed { StatusCode::OK } else { StatusCode::FORBIDDEN };
-                (status, Json(decision)).into_response()
-            }
-            Err(error) => Self::handler_error(&error),
-        }
+        State(handler): State<PolicyHandler>,
+        Json(body): Json<AuthorizeRequest>,
+    ) -> Result<impl IntoResponse, ApiFailure> {
+        let decision = handler.authorize_request(body).await?;
+        let status = if decision.allowed { StatusCode::OK } else { StatusCode::FORBIDDEN };
+        Ok((status, Json(decision)))
     }
 
-    async fn status(State(state): State<PolicyRouteState>) -> Response {
-        let status = state.handler.status();
-        Self::revisioned(Json(&status).into_response(), status.policy_revision)
+    async fn status(
+        State(handler): State<PolicyHandler>,
+    ) -> Result<Json<impl serde::Serialize>, ApiFailure> {
+        Ok(Json(handler.status().await?))
     }
 }
 
-impl PolicyRoutes {
-    fn parse_if_match(headers: &HeaderMap) -> Result<Option<u64>, ()> {
-        let Some(value) = headers.get("if-match") else {
-            return Ok(None);
-        };
-        let value = value.to_str().map_err(|_| ())?.trim_matches('"');
-        value.parse().map(Some).map_err(|_| ())
+fn decode_manifest(body: Value) -> Result<PolicyManifest, ApiFailure> {
+    PolicyHandler::parse_manifest(body).map_err(|error| invalid(error.to_string()))
+}
+
+async fn find_policy(handler: &PolicyHandler, id: &str) -> Result<PublishedPolicy, ApiFailure> {
+    let mut records = handler.published_definitions().await?.into_iter();
+    if authguard_common::utils::parse_id(id).is_ok() {
+        return records.find(|entry| entry.id == id).ok_or_else(|| not_found("policy", id));
+    }
+    let mut candidates = records.filter(|entry| entry.definition.scope == id);
+    let first = candidates.next().ok_or_else(|| not_found("policy", id))?;
+    if candidates.next().is_some() {
+        return Err(invalid("this scope has multiple published policies; supply the policy ID"));
+    }
+    Ok(first)
+}
+
+async fn find_role(handler: &PolicyHandler, id: &str) -> Result<PublishedRole, ApiFailure> {
+    handler
+        .published_roles()
+        .await?
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .ok_or_else(|| not_found("role", id))
+}
+
+fn action_view(policy: &PublishedPolicy) -> Value {
+    json!({"identifier": policy.definition.scope, "id": policy.id,
+           "description": policy.definition.description, "definition": policy.definition})
+}
+
+struct ApiFailure(PolicyHandlerError);
+
+impl From<PolicyHandlerError> for ApiFailure {
+    fn from(error: PolicyHandlerError) -> Self {
+        Self(error)
     }
 }
 
-#[derive(Clone, Copy)]
-enum IfMatchError {
-    Missing,
-    Invalid,
-}
-
-impl IfMatchError {
+impl IntoResponse for ApiFailure {
     fn into_response(self) -> Response {
-        match self {
-            Self::Missing => (
-                StatusCode::PRECONDITION_REQUIRED,
-                Json(ApiError::new(
-                    "if_match_required",
-                    "If-Match with the current policy ETag is required",
-                )),
-            )
-                .into_response(),
-            Self::Invalid => (
-                StatusCode::BAD_REQUEST,
-                Json(ApiError::new(
-                    "invalid_if_match",
-                    "If-Match must contain one policy revision",
-                )),
-            )
-                .into_response(),
-        }
-    }
-}
-
-impl PolicyRoutes {
-    fn require_if_match(headers: &HeaderMap) -> Result<u64, IfMatchError> {
-        match Self::parse_if_match(headers) {
-            Ok(Some(revision)) => Ok(revision),
-            Ok(None) => Err(IfMatchError::Missing),
-            Err(()) => Err(IfMatchError::Invalid),
-        }
-    }
-
-    fn item<T: serde::Serialize>(result: Result<ResourceItem<T>, PolicyHandlerError>) -> Response {
-        result.map_or_else(
-            |error| Self::handler_error(&error),
-            |item| {
-                let revision = item.policy_revision;
-                Self::revisioned(Json(item).into_response(), revision)
-            },
-        )
-    }
-
-    fn created<T: serde::Serialize>(result: Result<(u64, T), PolicyHandlerError>) -> Response {
-        result.map_or_else(
-            |error| Self::handler_error(&error),
-            |(policy_revision, resource)| {
-                Self::revisioned(
-                    (StatusCode::CREATED, Json(ResourceItem { policy_revision, resource }))
-                        .into_response(),
-                    policy_revision,
-                )
-            },
-        )
-    }
-
-    fn updated<T: serde::Serialize>(result: Result<(u64, T), PolicyHandlerError>) -> Response {
-        result.map_or_else(
-            |error| Self::handler_error(&error),
-            |(policy_revision, resource)| {
-                Self::revisioned(
-                    Json(ResourceItem { policy_revision, resource }).into_response(),
-                    policy_revision,
-                )
-            },
-        )
-    }
-
-    fn deleted(result: Result<u64, PolicyHandlerError>) -> Response {
-        result.map_or_else(
-            |error| Self::handler_error(&error),
-            |revision| {
-                let response = StatusCode::NO_CONTENT.into_response();
-                Self::revisioned(response, revision)
-            },
-        )
-    }
-
-    fn handler_error(error: &PolicyHandlerError) -> Response {
-        let (status, code) = match error {
-            PolicyHandlerError::AlreadyExists { .. } => {
-                (StatusCode::CONFLICT, "resource_already_exists")
-            }
+        let (status, code) = match self.0 {
             PolicyHandlerError::NotFound { .. } => (StatusCode::NOT_FOUND, "resource_not_found"),
-            PolicyHandlerError::IdMismatch { .. } => {
-                (StatusCode::BAD_REQUEST, "resource_id_mismatch")
-            }
-            PolicyHandlerError::PrincipalDisabled(_) => {
-                (StatusCode::CONFLICT, "principal_disabled")
-            }
-            PolicyHandlerError::Referenced { .. } => {
-                (StatusCode::CONFLICT, "resource_still_referenced")
-            }
-            PolicyHandlerError::RevisionConflict { .. } => {
-                (StatusCode::PRECONDITION_FAILED, "policy_revision_conflict")
-            }
-            PolicyHandlerError::InvalidRequest(_) => (StatusCode::BAD_REQUEST, "invalid_request"),
+            PolicyHandlerError::AlreadyExists { .. } => (StatusCode::CONFLICT, "resource_exists"),
             PolicyHandlerError::AuthorizationPrincipalInactive(_) => {
-                (StatusCode::FORBIDDEN, "principal_not_active")
-            }
-            PolicyHandlerError::InvalidPolicy(_) => {
-                (StatusCode::UNPROCESSABLE_ENTITY, "invalid_policy")
+                (StatusCode::FORBIDDEN, "principal_inactive")
             }
             PolicyHandlerError::Storage(_) => {
-                (StatusCode::SERVICE_UNAVAILABLE, "policy_storage_unavailable")
+                (StatusCode::SERVICE_UNAVAILABLE, "storage_unavailable")
             }
+            _ => (StatusCode::BAD_REQUEST, "invalid_policy_request"),
         };
-        if matches!(error, PolicyHandlerError::Storage(_)) {
-            tracing::error!(
-                authguard.policy.error_code = code,
-                %error,
-                "policy operation failed because storage is unavailable"
-            );
-        } else {
-            tracing::warn!(
-                authguard.policy.error_code = code,
-                %error,
-                "policy operation rejected"
-            );
+        if let PolicyHandlerError::Storage(error) = &self.0 {
+            tracing::error!(%error, "authorization catalog storage error");
+            return (status, Json(ApiError::new(code, "authorization storage unavailable")))
+                .into_response();
         }
-        (status, Json(ApiError::new(code, error.to_string()))).into_response()
+        (status, Json(ApiError::new(code, self.0.to_string()))).into_response()
     }
+}
 
-    fn revisioned(mut response: Response, revision: u64) -> Response {
-        response.headers_mut().insert(
-            header::ETAG,
-            HeaderValue::from_str(&format!("\"{revision}\""))
-                .expect("u64 policy revision is a valid strong ETag"),
-        );
-        response.headers_mut().insert(
-            "x-authguard-policy-revision",
-            HeaderValue::from_str(&revision.to_string())
-                .expect("u64 policy revision is a valid header value"),
-        );
-        response
-    }
+fn invalid(message: impl Into<String>) -> ApiFailure {
+    PolicyHandlerError::InvalidRequest(message.into()).into()
+}
+
+fn not_found(resource: &'static str, id: &str) -> ApiFailure {
+    PolicyHandlerError::NotFound { resource, id: id.to_owned() }.into()
 }

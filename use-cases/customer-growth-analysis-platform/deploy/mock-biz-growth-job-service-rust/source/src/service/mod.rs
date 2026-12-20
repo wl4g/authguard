@@ -1,6 +1,7 @@
 use crate::{
     authorization::{
-        customer_growth_job_mapping, ACTION_CREATE, ACTION_DELETE, ACTION_READ, ACTION_UPDATE,
+        customer_growth_job_mapping, ACTION_CREATE, ACTION_DELETE, ACTION_LIST, ACTION_READ,
+        ACTION_UPDATE,
     },
     dto::{
         CreateCustomerGrowthJobRequest, CustomerGrowthJobDto, CustomerGrowthJobSearchRequest,
@@ -87,6 +88,31 @@ impl CustomerGrowthJobService {
         self.repository.delete_by_id_visible(&scope, id).await
     }
 
+    /// Resolves a job by its full business key within the operation's scope.
+    ///
+    /// # Errors
+    /// Rejects invalid scopes or ambiguous job keys.
+    pub async fn scoped_job(
+        &self,
+        access: &RequestAccess,
+        action: &str,
+        workspace: String,
+        project: String,
+        job: String,
+    ) -> anyhow::Result<Option<CustomerGrowthJobDto>> {
+        let scope = scope_for_action(access, action)?;
+        let criteria = CustomerGrowthJobQueryCriteria {
+            workspace_id: Some(workspace),
+            project_id: Some(project),
+            job_id: Some(job),
+            status: None,
+            owner_user_id: None,
+        };
+        let mut rows = self.repository.find_visible_jobs(&scope, &criteria).await?;
+        anyhow::ensure!(rows.len() <= 1, "ambiguous customer growth job key");
+        Ok(rows.pop().map(to_dto))
+    }
+
     /// Compiles the user's Authguard Resource URNs into a SQL scope and queries
     /// the business repository.
     ///
@@ -98,8 +124,9 @@ impl CustomerGrowthJobService {
         access: &RequestAccess,
         request: &CustomerGrowthJobSearchRequest,
     ) -> anyhow::Result<Vec<CustomerGrowthJobDto>> {
-        let scope = scope_for_action(access, ACTION_READ)?;
+        let scope = scope_for_action(access, ACTION_LIST)?;
         let criteria = CustomerGrowthJobQueryCriteria {
+            job_id: None,
             workspace_id: request.workspace_id.clone(),
             project_id: request.project_id.clone(),
             status: request.status.clone(),

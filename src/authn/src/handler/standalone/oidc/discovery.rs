@@ -1,3 +1,4 @@
+use authguard_common::utils::jwt::client_assertion::SUPPORTED_SIGNING_ALGORITHMS;
 use axum::extract::State;
 use axum::Json;
 use serde_json::{json, Value};
@@ -23,7 +24,7 @@ impl OidcStandaloneHandler {
             "grant_types_supported":["authorization_code","client_credentials"],
             "subject_types_supported":["public"], "id_token_signing_alg_values_supported":["RS256"],
             "token_endpoint_auth_methods_supported":["none","private_key_jwt"],
-            "token_endpoint_auth_signing_alg_values_supported":["RS256"],
+            "token_endpoint_auth_signing_alg_values_supported":SUPPORTED_SIGNING_ALGORITHMS,
             "code_challenge_methods_supported":["S256"], "scopes_supported":["openid","profile","api"],
             "claims_supported":["sub","iss","aud","exp","iat","auth_time","nonce","acr","amr","name"],
         })))

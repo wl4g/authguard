@@ -23,13 +23,13 @@ impl CredentialRepository for AuthnSqliteRepository {
         let principal = self.activation_owner(activation, &mut transaction).await?;
         let principal_id = parse_id(&principal.id)?;
         let password_exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM iam_credential WHERE principal_id = ? AND kind = 'password' AND revoked_at IS NULL)"
+            "SELECT EXISTS(SELECT 1 FROM iam_authn_credential WHERE principal_id = ? AND kind = 'password' AND revoked_at IS NULL)"
         ).bind(principal_id).fetch_one(&mut *transaction).await.map_err(map_error)?;
         if password_exists {
             return Err(CredentialRepositoryError::KeyConflict);
         }
         let factors: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM iam_credential WHERE principal_id = ? AND kind = 'totp' AND revoked_at IS NULL"
+            "SELECT count(*) FROM iam_authn_credential WHERE principal_id = ? AND kind = 'totp' AND revoked_at IS NULL"
         ).bind(principal_id).fetch_one(&mut *transaction).await.map_err(map_error)?;
         if activation.totp.is_some() {
             if factors != 0 {
@@ -41,7 +41,7 @@ impl CredentialRepository for AuthnSqliteRepository {
                 .as_deref()
                 .ok_or(CredentialRepositoryError::ActivationRejected)?;
             let active: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM iam_credential WHERE id = ? AND principal_id = ? AND kind = 'totp' AND revoked_at IS NULL)"
+                "SELECT EXISTS(SELECT 1 FROM iam_authn_credential WHERE id = ? AND principal_id = ? AND kind = 'totp' AND revoked_at IS NULL)"
             ).bind(parse_id(factor)?).bind(principal_id).fetch_one(&mut *transaction).await.map_err(map_error)?;
             if !active {
                 return Err(CredentialRepositoryError::ActivationRejected);
@@ -49,11 +49,11 @@ impl CredentialRepository for AuthnSqliteRepository {
         }
         let claims = serde_json::to_string(&activation.identity.claims)
             .map_err(|error| CredentialRepositoryError::Backend(error.to_string()))?;
-        sqlx::query("INSERT INTO iam_principal_identity(id, principal_id, provider, issuer, subject, claims, last_authenticated_at) VALUES (?, ?, ?, ?, ?, JSON(?), CURRENT_TIMESTAMP)")
+        sqlx::query("INSERT INTO iam_authn_principal_link(id, principal_id, provider, issuer, subject, claims, last_authenticated_at) VALUES (?, ?, ?, ?, ?, JSON(?), (CAST(unixepoch('subsec') * 1000 AS INTEGER)))")
             .bind(crate::utils::new_uuid()).bind(principal_id)
             .bind(&activation.identity.provider).bind(&activation.identity.issuer).bind(&activation.identity.subject).bind(claims)
             .execute(&mut *transaction).await.map_err(map_error)?;
-        sqlx::query("INSERT INTO iam_credential(id, principal_id, identity_provider, identity_issuer, identity_subject, kind, credential_key, secret_data) VALUES (?, ?, ?, ?, ?, 'password', ?, ?)")
+        sqlx::query("INSERT INTO iam_authn_credential(id, principal_id, identity_provider, identity_issuer, identity_subject, kind, credential_key, secret_data) VALUES (?, ?, ?, ?, ?, 'password', ?, ?)")
             .bind(parse_id(&activation.password_id)?).bind(principal_id)
             .bind(&activation.identity.provider).bind(&activation.identity.issuer).bind(&activation.identity.subject)
             .bind(&activation.email).bind(&activation.password_hash)
@@ -62,7 +62,7 @@ impl CredentialRepository for AuthnSqliteRepository {
             let counter = i64::try_from(totp.counter)
                 .map_err(|_| CredentialRepositoryError::ActivationRejected)?;
             let data = serde_json::json!({"lastCounter": counter});
-            sqlx::query("INSERT INTO iam_credential(id, principal_id, kind, secret_data, credential_data) VALUES (?, ?, 'totp', ?, JSON(?))")
+            sqlx::query("INSERT INTO iam_authn_credential(id, principal_id, kind, secret_data, credential_data) VALUES (?, ?, 'totp', ?, JSON(?))")
                 .bind(parse_id(&totp.id)?).bind(principal_id).bind(&totp.encrypted_secret).bind(data.to_string())
                 .execute(&mut *transaction).await.map_err(map_error)?;
         }
@@ -80,8 +80,8 @@ impl CredentialRepository for AuthnSqliteRepository {
             "SELECT i.provider, i.issuer, i.subject, JSON(i.claims) AS claims, \
                     c.id, c.kind, c.credential_key, c.secret_data, \
                     JSON(c.credential_data) AS credential_data \
-             FROM iam_credential c \
-             JOIN iam_principal_identity i \
+             FROM iam_authn_credential c \
+             JOIN iam_authn_principal_link i \
                ON i.provider = c.identity_provider \
               AND i.issuer = c.identity_issuer \
               AND i.subject = c.identity_subject \
@@ -105,7 +105,7 @@ impl CredentialRepository for AuthnSqliteRepository {
         let rows = sqlx::query(
             "SELECT id, identity_provider, identity_issuer, identity_subject, kind, \
                     credential_key, secret_data, JSON(credential_data) AS credential_data \
-             FROM iam_credential \
+             FROM iam_authn_credential \
              WHERE identity_provider = ? AND identity_issuer = ? AND identity_subject = ? \
                AND kind = ? AND revoked_at IS NULL ORDER BY created_at, id",
         )
@@ -137,7 +137,7 @@ impl CredentialRepository for AuthnSqliteRepository {
             .transpose()
             .map_err(|error| CredentialRepositoryError::Backend(error.to_string()))?;
         sqlx::query(
-            "INSERT INTO iam_credential(\
+            "INSERT INTO iam_authn_credential(\
                 id, principal_id, identity_provider, identity_issuer, identity_subject, kind, \
                 credential_key, secret_data, credential_data\
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, JSON(?))",
@@ -168,8 +168,8 @@ impl CredentialRepository for AuthnSqliteRepository {
         let current = serde_json::to_string(current_data)
             .map_err(|error| CredentialRepositoryError::Backend(error.to_string()))?;
         let result = sqlx::query(
-            "UPDATE iam_credential \
-             SET credential_data = JSON(?), updated_at = CURRENT_TIMESTAMP \
+            "UPDATE iam_authn_credential \
+             SET credential_data = JSON(?), updated_at = (CAST(unixepoch('subsec') * 1000 AS INTEGER)) \
              WHERE id = ? AND revoked_at IS NULL \
                AND JSON(credential_data) = JSON(?)",
         )
@@ -191,9 +191,9 @@ impl CredentialRepository for AuthnSqliteRepository {
             CredentialRepositoryError::Backend("TOTP counter is out of range".into())
         })?;
         let result = sqlx::query(
-            "UPDATE iam_credential \
+            "UPDATE iam_authn_credential \
              SET credential_data = JSON_SET(COALESCE(credential_data, '{}'), '$.lastCounter', ?), \
-                 updated_at = CURRENT_TIMESTAMP \
+                 updated_at = (CAST(unixepoch('subsec') * 1000 AS INTEGER)) \
              WHERE id = ? AND kind = 'totp' AND revoked_at IS NULL \
                AND COALESCE(CAST(JSON_EXTRACT(credential_data, '$.lastCounter') AS INTEGER), -1) < ?",
         )
@@ -211,7 +211,7 @@ impl CredentialRepository for AuthnSqliteRepository {
         principal_id: &str,
     ) -> Result<Vec<TotpCredential>, CredentialRepositoryError> {
         sqlx::query_as(
-            "SELECT id, secret_data FROM iam_credential \
+            "SELECT id, secret_data FROM iam_authn_credential \
              WHERE kind = 'totp' AND principal_id = ? AND revoked_at IS NULL \
              ORDER BY created_at, id LIMIT 8",
         )
@@ -233,7 +233,7 @@ impl CredentialRepository for AuthnSqliteRepository {
         })?;
         let data = serde_json::json!({"lastCounter": counter});
         sqlx::query(
-            "INSERT INTO iam_credential(id, kind, principal_id, secret_data, credential_data) \
+            "INSERT INTO iam_authn_credential(id, kind, principal_id, secret_data, credential_data) \
              VALUES (?, 'totp', ?, ?, JSON(?))",
         )
         .bind(parse_id(id)?)

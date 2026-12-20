@@ -23,7 +23,7 @@ from threading import Thread
 import time
 from urllib import error, parse, request
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 import yaml
 from util.constant import E2EOtherDefinitions
 from util.tls import E2ETls
@@ -333,8 +333,8 @@ class OidcTopology:
         password_hash = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1).hash(self.password)
         statements = [
             ("INSERT INTO iam_principal(id,kind,display_name) VALUES (?,'USER',?)", [principal, display_name]),
-            ("INSERT INTO iam_principal_identity(id,principal_id,provider,issuer,subject) VALUES (?,?,'standalone','authguard:standalone',?)", [identity, principal, str(subject)]),
-            ("INSERT INTO iam_credential(id,principal_id,identity_provider,identity_issuer,identity_subject,kind,credential_key,secret_data) VALUES (?,?,'standalone','authguard:standalone',?,'password',?,?)", [credential, principal, str(subject), login, password_hash]),
+            ("INSERT INTO iam_authn_principal_link(id,principal_id,provider,issuer,subject) VALUES (?,?,'standalone','authguard:standalone',?)", [identity, principal, str(subject)]),
+            ("INSERT INTO iam_authn_credential(id,principal_id,identity_provider,identity_issuer,identity_subject,kind,credential_key,secret_data) VALUES (?,?,'standalone','authguard:standalone',?,'password',?,?)", [credential, principal, str(subject), login, password_hash]),
         ]
         if self.backend == "sqlite":
             with sqlite3.connect(self.database) as database:
@@ -359,12 +359,12 @@ class OidcTopology:
                     (uuid.UUID(principal).bytes,),
                 )
                 database.execute(
-                    "INSERT INTO iam_principal_identity(id,principal_id,provider,issuer,subject) VALUES (?,?,'workload','e2e','worker')",
+                    "INSERT INTO iam_authn_principal_link(id,principal_id,provider,issuer,subject) VALUES (?,?,'workload','e2e','worker')",
                     (uuid.UUID(identity).bytes, uuid.UUID(principal).bytes),
                 )
         else:
             self.pg_query(
-                f"INSERT INTO iam_principal(id,kind,display_name) VALUES ('{principal}','WORKLOAD','worker'); INSERT INTO iam_principal_identity(id,principal_id,provider,issuer,subject) VALUES ('{identity}','{principal}','workload','e2e','worker');"
+                f"INSERT INTO iam_principal(id,kind,display_name) VALUES ('{principal}','WORKLOAD','worker'); INSERT INTO iam_authn_principal_link(id,principal_id,provider,issuer,subject) VALUES ('{identity}','{principal}','workload','e2e','worker');"
             )
 
     def start_pdp(self, stack):
@@ -674,6 +674,8 @@ class OidcTopology:
         self.signing_key = rsa.generate_private_key(
             public_exponent=65537, key_size=2048
         )
+        self.es256_key = ec.generate_private_key(ec.SECP256R1())
+        self.ps256_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.key_file = self.directory / "workload.pem"
         self.write_key(self.signing_key)
         self.totp_key = base64.b64encode(secrets.token_bytes(32)).decode()
@@ -730,6 +732,13 @@ class OidcTopology:
         config["authz"]["scope_delivery"][
             "direct_context_hmac_key"
         ] = secrets.token_urlsafe(32)
+        config["authz"]["policy"].update(
+            enabled=True,
+            request_config={"max_duration_seconds": 3600},
+            public_key_base64=base64.b64encode(
+                (E2EOtherDefinitions.AUTHGUARD_JWT_KEYS_DIR / "resign-jwt-key.pub.pem").read_bytes()
+            ).decode(),
+        )
         config["cache"]["provider"] = "Memory"
         self.federation_management_port = self.free_port()
         config["mgmt"]["enabled"] = True
@@ -817,7 +826,13 @@ class OidcTopology:
                 "browser": {
                     "grant_types": ["client_credentials"],
                     "token_endpoint_auth_method": "private_key_jwt",
-                    "jwks": {"keys": [self.jwk(self.signing_key, "primary")]},
+                    "jwks": {
+                        "keys": [
+                            self.jwk(self.signing_key, "primary"),
+                            self.jwk(self.es256_key, "ecdsa", "ES256"),
+                            self.jwk(self.ps256_key, "rsa-pss", "PS256"),
+                        ]
+                    },
                     "principal_id": "019c3a51-0000-7000-8000-000000000001",
                     "audience": "authguard",
                     "token_ttl": "90s",
@@ -830,15 +845,23 @@ class OidcTopology:
                 },
             },
         )
-        config["applications"] = {
+        config["backend-apps"] = {
             "biz-app": {
-                "hosts": ["localhost"],
+                "hosts": ["localhost", "tenant-a.test"],
                 "display_name": "Authguard OIDC E2E",
+                "policy_service": "tenant-api",
                 "return_uris": [self.origin + "/**"],
             }
         }
         self.config_path = self.directory / "authguard.yaml"
         self.config_path.write_text(yaml.safe_dump(config))
+        self.authn_env_file = self.directory / "authn.env"
+        self.authn_env_file.write_text(
+            f"AG_AUTHN_FEDERATION_ADMIN_KEY={self.federation_admin_key}\n"
+            f"AG_AUTHN_OIDC_CLIENT_SECRET={self.idp_secret}\n"
+            f"AG_AUTHN_SAML2_PRIVATE_KEY_BASE64={base64.b64encode(self.saml_key).decode()}\n"
+        )
+        self.authn_env_file.chmod(0o600)
 
     def start(self, stack):
         self.log = stack.enter_context((self.directory / "server.log").open("a"))
@@ -851,14 +874,10 @@ class OidcTopology:
                 str(self.root / "target/debug/authguard"),
                 "--config",
                 str(self.config_path),
+                "-E",
+                str(self.authn_env_file),
                 "authn",
             ],
-            env={
-                **os.environ,
-                "AG_AUTHN_FEDERATION_ADMIN_KEY": self.federation_admin_key,
-                "AG_AUTHN_OIDC_CLIENT_SECRET": self.idp_secret,
-                "AG_AUTHN_SAML2_PRIVATE_KEY_BASE64": base64.b64encode(self.saml_key).decode(),
-            },
             cwd=self.root,
             stdout=self.log,
             stderr=subprocess.STDOUT,
@@ -899,7 +918,8 @@ class OidcTopology:
                 self.process.wait(timeout=5)
 
     def http(
-        self, path, json_body=None, form=None, headers=None, opener=None, method=None, origin=None
+        self, path, json_body=None, form=None, headers=None, opener=None, method=None,
+        origin=None, *, raw=False,
     ):
         headers = dict(headers or {})
         body = None
@@ -936,6 +956,8 @@ class OidcTopology:
                         "responseBodySha256": hashlib.sha256(body).hexdigest(),
                     }
                 )
+            if raw:
+                return response.status, body, response.headers
             return (
                 response.status,
                 (
@@ -960,22 +982,23 @@ class OidcTopology:
         self.key_file.chmod(0o600)
 
     @staticmethod
-    def jwk(key, kid):
+    def jwk(key, kid, algorithm="RS256"):
         numbers = key.public_key().public_numbers()
-        encode = (
-            lambda number: base64.urlsafe_b64encode(
-                number.to_bytes((number.bit_length() + 7) // 8, "big")
-            )
-            .decode()
-            .rstrip("=")
-        )
+
+        def encode(number, size):
+            return base64.urlsafe_b64encode(number.to_bytes(size, "big")).decode().rstrip("=")
+
+        common = {"kid": kid, "alg": algorithm, "use": "sig"}
+        if isinstance(numbers, ec.EllipticCurvePublicNumbers):
+            return {
+                **common, "kty": "EC", "crv": "P-256",
+                "x": encode(numbers.x, 32), "y": encode(numbers.y, 32),
+            }
         return {
-            "kid": kid,
+            **common,
             "kty": "RSA",
-            "alg": "RS256",
-            "use": "sig",
-            "n": encode(numbers.n),
-            "e": encode(numbers.e),
+            "n": encode(numbers.n, (numbers.n.bit_length() + 7) // 8),
+            "e": encode(numbers.e, (numbers.e.bit_length() + 7) // 8),
         }
 
     def assertion(self, key=None, kid="primary", **overrides):

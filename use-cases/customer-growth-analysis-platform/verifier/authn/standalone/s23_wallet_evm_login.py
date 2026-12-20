@@ -1,6 +1,7 @@
 """Protocol-specific wallet login through Envoy, AuthN, AuthZ and business SQL."""
 import time
 from verifier.authn.authn_protocol import AuthenticatedLogin
+from verifier.authn.federation.oauth2 import OAuth2LoginVerifier
 from verifier.authn.standalone.account import StandaloneAccount
 from verifier.authn.standalone.wallet import (
     WalletProtocolVerifier,
@@ -242,13 +243,15 @@ class E2ES23WalletEvmLoginVerifier(WalletProtocolVerifier):
             raise RuntimeError(
                 "linked wallet did not resolve to the canonical Principal"
             )
+        github = OAuth2LoginVerifier(self.context).fresh_login("github")
+        assert github.principal_id == self.context.state["github_login"].principal_id
         conflicting = self._challenge(port, evm.account_id)
         status, payload = self._verify(
             port,
             conflicting,
             evm.sign(conflicting["message"]),
             link=True,
-            bearer=self.context.state["github_login"].access_token,
+            bearer=github.access_token,
         )
         self.expect_error(status, payload, 409, "conflict")
 
@@ -266,7 +269,7 @@ class E2ES23WalletEvmLoginVerifier(WalletProtocolVerifier):
                 "explicitly linked CAIP identities did not retain their primary account"
             )
         rows = self.postgres_scalar(
-            "SELECT provider || '|' || issuer || '|' || subject || '|' || claims::text FROM iam_principal_identity WHERE provider='wallet' ORDER BY subject;"
+            "SELECT provider || '|' || issuer || '|' || subject || '|' || claims::text FROM iam_authn_principal_link WHERE provider='wallet' ORDER BY subject;"
         ).splitlines()
         if not rows or any((not row.startswith("wallet|caip-122|") for row in rows)):
             raise RuntimeError(
@@ -286,7 +289,7 @@ class E2ES23WalletEvmLoginVerifier(WalletProtocolVerifier):
             )
         if (
             self.postgres_scalar(
-                "SELECT COUNT(*) FROM iam_credential c JOIN iam_principal_identity i ON (i.provider,i.issuer,i.subject)=(c.identity_provider,c.identity_issuer,c.identity_subject) WHERE i.provider='wallet';"
+                "SELECT COUNT(*) FROM iam_authn_credential c JOIN iam_authn_principal_link i ON (i.provider,i.issuer,i.subject)=(c.identity_provider,c.identity_issuer,c.identity_subject) WHERE i.provider='wallet';"
             )
             != "0"
         ):

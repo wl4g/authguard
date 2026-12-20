@@ -64,11 +64,17 @@ public class CustomerGrowthJobService {
     repository.deleteByIdVisible(scopeForAction(CustomerGrowthJobResourceMappings.ACTION_DELETE), id);
   }
 
+  public Optional<CustomerGrowthJobDto> scopedJob(String action, String workspace, String project, String job) {
+    var criteria = new CustomerGrowthJobQueryCriteria(workspace, project, null, null, job);
+    var rows = repository.findVisibleJobs(scopeForAction(action), criteria);
+    return rows.size() == 1 ? Optional.of(toDto(rows.get(0))) : Optional.empty();
+  }
+
   public List<CustomerGrowthJobDto> listVisibleJobs(CustomerGrowthJobSearchRequest request) {
-    SqlScope scope = scopeForAction(CustomerGrowthJobResourceMappings.ACTION_READ);
+    SqlScope scope = scopeForAction(CustomerGrowthJobResourceMappings.ACTION_LIST);
     CustomerGrowthJobQueryCriteria criteria =
         new CustomerGrowthJobQueryCriteria(
-            request.workspaceId(), request.projectId(), request.status(), request.ownerUserId());
+            request.workspaceId(), request.projectId(), request.status(), request.ownerUserId(), null);
     return repository.findVisibleJobs(scope, criteria).stream().map(this::toDto).toList();
   }
 

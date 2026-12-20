@@ -14,6 +14,7 @@ impl OidcStandaloneRouter {
         let cors = OidcStandaloneHandler::cors_layer(&handler.oidc.config.standalone.oidc_server);
         Router::new()
             .route("/.well-known/openid-configuration", get(OidcStandaloneHandler::discovery))
+            .route("/.well-known/oauth-authorization-server", get(OidcStandaloneHandler::discovery))
             .route("/auth/oidc/{operation}", any(OidcStandaloneHandler::unsupported))
             .route(
                 "/auth/oidc/token",

@@ -17,7 +17,7 @@ All further development must follow this file and the existing architecture and 
 - `web/src/federation/` and `web/vite.config.ts`: standalone/embedded modes, page-level remotes, React singletons, and federation builds.
 - `deploy/helm/authguard` and `deploy/docker`: production deployment definitions; business use cases must reuse them without duplicating implementations.
 - `use-cases/customer-growth-analysis-platform/{deploy,verifier,util}`: business topology, vertical scenarios, and shared execution/reporting mechanisms.
-- `docs/architecture/`: architecture and protocol specifications; `.agents/skills/authguard-integrator/`: Chart, React, OIDC and entitlement integration contracts.
+- `docs/architecture/`: architecture and protocol specifications; `.agents/skills/authguard-integrator/`: Chart, React, OIDC and Policy and Binding integration contracts.
 
 ## Implementation Requirements
 - Follow entry/router -> handler -> provider/domain/storage; protocol files use their specific *Router/*Handler names. AuthnServer owns startup, AuthnRoutes owns composition. Shared layers must not depend on specific providers.
@@ -27,7 +27,7 @@ All further development must follow this file and the existing architecture and 
 - Federated modules must reuse existing feature pages, isolate styles and routing, and preserve the host header, environment synchronization, and return-to-workspace behavior.
 - Build plugins belong in `devDependencies`; directly used runtime libraries require direct dependencies. Static deployments must contain complete build artifacts.
 - Synchronize feature changes with configuration, documentation, translations, deployment templates, and affected integration skills; vendored Chart archives must match their source.
-- Runtime configuration keys are snake_case; root `applications` is shared by Web/AuthN/AuthZ: component binds live under `server.authn/authz`; AuthN groups canonical/resign/standalone/federation, AuthZ groups principal_discovery/identity/entitlement/scope_delivery. Cryptographic material uses only `*_base64: ${AG_...}`; each service consumes one role env bundle, and file fallbacks are forbidden; hardcoded short ENV uses `AG_<MODULE>_<DOMAIN>_...`, structural overrides use `AUTHGUARD__...`.
+- Runtime configuration keys are snake_case; root `backend-apps` is shared by Web/AuthN/AuthZ: component binds live under `server.authn/authz`; AuthN groups canonical/resign/standalone/federation, AuthZ groups principal_discovery/policy/scope_delivery. Cryptographic material uses only `*_base64: ${AG_...}`; each service consumes one role env bundle, and file fallbacks are forbidden; hardcoded short ENV uses `AG_<MODULE>_<DOMAIN>_...`, structural overrides use `AUTHGUARD__...`.
 
 ## Mandatory Vertical Scenarios and Unified E2E Entry Point
 - Every new or changed feature must have sufficient vertical scenario cases in `use-cases/customer-growth-analysis-platform/verifier/*/sNN_xx.py`.

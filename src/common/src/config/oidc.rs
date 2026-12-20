@@ -139,7 +139,7 @@ impl OidcAuthnProperties {
                     {
                         bail!("client JWKs must have distinct IDs and contain only public keys");
                     }
-                    crate::utils::jwt::public_key_from_jwk(key)?;
+                    crate::utils::jwt::client_assertion::validate_public_jwk(key)?;
                 }
             }
             if client.grants.contains(&OidcGrantType::AuthorizationCode)

@@ -173,6 +173,7 @@ spec:
   rules:
     - matches:
         - path: { type: PathPrefix, value: /customer-growth/jobs }
+        - path: { type: PathPrefix, value: /customer-growth/workspace/ }
       backendRefs:
         - name: {{ $name }}
           port: 8080

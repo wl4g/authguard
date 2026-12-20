@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 import json
+import time
 import uuid
 
 from util.constant import E2EOtherDefinitions
@@ -13,6 +14,7 @@ from verifier.context import BaseVerifier
 class E2ES32IdentityBindingsVerifier(BaseVerifier):
     scenario_id = "32"
     title = "Stable LDAP, Keycloak, native SCIM and custom directory identities"
+    DISCOVERY_TIMEOUT = 45
 
     def deploy(self, context):
         """Reuse the real directories and AuthZ deployed by scenario 00."""
@@ -88,23 +90,32 @@ class E2ES32IdentityBindingsVerifier(BaseVerifier):
                         credential="admin",
                     )
                     if canonical:
-                        self._api_http(
-                            self.authz_port,
-                            "/api/v1/principals/" + canonical["id"],
-                            method="DELETE",
-                        )
+                        self.retire_projection(canonical["id"])
         finally:
-            self._api_http(
+            status, body = self._api_http(
                 self.authz_port,
                 "/api/v1/principals/" + principal["id"],
-                method="DELETE",
             )
+            assert status == 200 and json.loads(body)["status"] == principal["status"]
+
+    def retire_projection(self, principal_id):
+        path = "/api/v1/principals/" + principal_id
+        status, body = self._api_http(self.authz_port, path, method="DELETE")
+        assert status == 409, (status, body)
+        assert json.loads(body)["code"] == "principal_still_referenced"
+        status, body = self._api_http(
+            self.authz_port, path, method="PATCH", json_body={"status": "DISABLED"}
+        )
+        assert status == 200, (status, body)
+        status, body = self._api_http(self.authz_port, path)
+        assert status == 200 and json.loads(body)["status"] == "DISABLED"
 
     def search(self, provider, text, kind="USER", *, limit=20, cursors=None):
         status, body = self._api_http(
             self.authz_port,
             "/api/v1/principal-discovery/search",
             method="POST",
+            timeout=self.DISCOVERY_TIMEOUT,
             json_body={
                 "text": text,
                 "kinds": [kind],
@@ -121,6 +132,7 @@ class E2ES32IdentityBindingsVerifier(BaseVerifier):
             self.authz_port,
             "/api/v1/principal-discovery/materialize",
             method="POST",
+            timeout=self.DISCOVERY_TIMEOUT,
             json_body={"reference": reference, "principal_id": principal_id},
         )
         assert status == 201, (status, body)
@@ -140,13 +152,19 @@ class E2ES32IdentityBindingsVerifier(BaseVerifier):
             assert self.materialize(reference)["id"] == principal_id
         # The SCIM resource id is immutable; externalId/email are not identity keys.
         assert uuid.UUID(right["external_id"]).version is not None
-        status, _ = self._api_http(
-            self.authz_port,
-            "/api/v1/principal-discovery/materialize",
-            method="POST",
-            json_body={"reference": {**right, "external_id": admin[0]["email"]}},
-        )
-        assert status == 404
+        for attempt in range(2):
+            status, body = self._api_http(
+                self.authz_port,
+                "/api/v1/principal-discovery/materialize",
+                method="POST",
+                timeout=self.DISCOVERY_TIMEOUT,
+                json_body={"reference": {**right, "external_id": admin[0]["email"]}},
+            )
+            if attempt != 0 or status != 502 or "SCIM transport failed" not in body:
+                break
+            self.details.append("Retrying the missing SCIM resource lookup after a transport error")
+            time.sleep(1)
+        assert status == 404, (status, body)
         self.details.append(
             "Real Keycloak Admin and its native SCIM API resolve distinct source keys; only an explicit principal_id crosswalk joins them."
         )
@@ -395,10 +413,7 @@ class E2ES32IdentityBindingsVerifier(BaseVerifier):
                     )
                 assert self.directory("user/" + identifier)[0] == 404
             for principal in projections:
-                status, _ = self._api_http(
-                    self.authz_port, "/api/v1/principals/" + principal, method="DELETE"
-                )
-                assert status in (200, 204)
+                self.retire_projection(principal)
         self.details.append(
-            "Real custom IdP APIs enforce read/write credentials, immutable generated IDs, parameterized searches, ETag conflicts and stable local UUIDv7 Principal mapping across mutable email/employee/username changes and disable/reactivation; subjects are cleaned through their owning APIs."
+            "Custom IdP APIs enforce read/write credentials, immutable IDs, ETags and stable canonical mappings across directory changes. External test subjects are removed through their owning APIs. Their canonical Principals are disabled and retained for audit."
         )

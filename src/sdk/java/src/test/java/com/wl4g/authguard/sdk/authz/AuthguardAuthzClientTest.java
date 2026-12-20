@@ -347,14 +347,14 @@ class AuthguardAuthzClientTest {
   private static AccessContext sampleContext() {
     long now = Instant.now().getEpochSecond();
     return new AccessContext(
-        4,
+        com.wl4g.authguard.sdk.authz.model.AuthguardTypes.ACCESS_CONTEXT_VERSION,
         "revenue-analyst",
         "customer-growth.job.read",
-        "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
+        "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
         List.of(
-            "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/*"),
+            "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/*"),
         List.of(
-            "urn:iam:global:global:customer-growth:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"),
+            "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"),
         1,
         now,
         now + 30);

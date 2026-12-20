@@ -202,7 +202,7 @@ class WalletProtocolVerifier(AuthnProtocolVerifier):
         """First login JIT-provisions a wallet account, then explicit linking merges it."""
         primary = self.context.state["standalone"]
         existing = self.postgres_scalar(
-            "SELECT COALESCE(MAX(principal_id::text),'') FROM iam_principal_identity "
+            "SELECT COALESCE(MAX(principal_id::text),'') FROM iam_authn_principal_link "
             f"WHERE provider='wallet' AND issuer='caip-122' AND subject='{self._sql(account_id)}';"
         )
         if existing == primary.principal_id:
@@ -226,7 +226,7 @@ class WalletProtocolVerifier(AuthnProtocolVerifier):
             expected_acr=WALLET_ACR, expected_principal_id=primary.principal_id,
         )
         bound = self.postgres_scalar(
-            "SELECT COALESCE(MAX(principal_id::text),'') FROM iam_principal_identity "
+            "SELECT COALESCE(MAX(principal_id::text),'') FROM iam_authn_principal_link "
             f"WHERE provider='wallet' AND issuer='caip-122' AND subject='{self._sql(account_id)}';"
         )
         assert bound == primary.principal_id, "explicit linking must merge the JIT wallet account"

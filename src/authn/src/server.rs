@@ -3,16 +3,14 @@
 use anyhow::Context as _;
 use authguard_common::apm::{init_telemetry, AuthnMetrics, TelemetryConfig};
 use authguard_common::config::AppConfig;
-use authguard_common::utils::tls::TlsServer;
+use authguard_common::utils::{shutdown::ServerSupervisor, tls::TlsServer};
 
 use crate::handler::standalone::oidc::OidcIssuer;
 use crate::provider::password::totp::TotpService;
 use crate::provider::principal::PrincipalProvider;
 use authguard_common::cache::ICache;
 use authguard_common::storage::authn::federation::FederationRepository;
-use authguard_common::storage::{
-    CredentialRepository, EntitlementRepository, IdentityBindingRepository,
-};
+use authguard_common::storage::{CredentialRepository, IdentityBindingRepository};
 use std::sync::Arc;
 
 pub struct AuthnServer {
@@ -57,42 +55,30 @@ impl AuthnServer {
         let listener =
             tokio::net::TcpListener::bind(bind).await.context("bind AuthN API listener")?;
         tracing::info!(%bind, "AuthGuard AuthN API listener started");
-        let result = if config.mgmt.enabled {
+        let mut supervisor = ServerSupervisor::new(config.server.shutdown_timeout);
+        let shutdown = supervisor.shutdown_signal();
+        let tls = config.server.tls.clone();
+        supervisor.spawn(async move {
+            TlsServer::serve(listener, app, &tls, shutdown.wait()).await.context("serve AuthN API")
+        });
+        if config.mgmt.enabled {
             let management_address = config.mgmt_addr();
-            let management_listener = tokio::net::TcpListener::bind(management_address)
+            let listener = tokio::net::TcpListener::bind(management_address)
                 .await
                 .with_context(|| format!("bind AuthN management listener {management_address}"))?;
-            let management = crate::router::AuthnRoutes::management(&server, metrics);
+            let app = crate::router::AuthnRoutes::management(&server, metrics);
             tracing::info!(server.address = %management_address, "AuthGuard AuthN management endpoints listening");
-            tokio::try_join!(
-                async {
-                    TlsServer::serve(listener, app, &config.server.tls, Self::shutdown_signal())
-                        .await
-                        .context("serve AuthN API")
-                },
-                async {
-                    TlsServer::serve(
-                        management_listener,
-                        management,
-                        &config.server.tls,
-                        Self::shutdown_signal(),
-                    )
+            let shutdown = supervisor.shutdown_signal();
+            let tls = config.server.tls.clone();
+            supervisor.spawn(async move {
+                TlsServer::serve(listener, app, &tls, shutdown.wait())
                     .await
                     .context("serve AuthN management endpoints")
-                }
-            )
-            .map(|_| ())
-        } else {
-            TlsServer::serve(listener, app, &config.server.tls, Self::shutdown_signal())
-                .await
-                .context("serve AuthN API")
-        };
+            });
+        }
+        let result = supervisor.run().await;
         telemetry.shutdown();
         result
-    }
-
-    async fn shutdown_signal() {
-        let _ = tokio::signal::ctrl_c().await;
     }
 
     pub(crate) async fn open_repositories(
@@ -100,7 +86,6 @@ impl AuthnServer {
     ) -> anyhow::Result<(
         Arc<dyn IdentityBindingRepository>,
         Arc<dyn CredentialRepository>,
-        Arc<dyn EntitlementRepository>,
         Arc<dyn FederationRepository>,
     )> {
         Ok(match storage.provider.to_ascii_lowercase().as_str() {
@@ -109,22 +94,14 @@ impl AuthnServer {
                     authguard_common::storage::AuthnSqliteRepository::connect(&storage.sqlite)
                         .await?,
                 );
-                let entitlement = Arc::new(
-                    authguard_common::storage::AuthzSqliteRepository::connect(&storage.sqlite)
-                        .await?,
-                );
-                (repository.clone(), repository.clone(), entitlement, repository)
+                (repository.clone(), repository.clone(), repository)
             }
             "postgres" => {
                 let repository = Arc::new(
                     authguard_common::storage::AuthnPostgresRepository::connect(&storage.postgres)
                         .await?,
                 );
-                let entitlement = Arc::new(
-                    authguard_common::storage::AuthzPostgresRepository::connect(&storage.postgres)
-                        .await?,
-                );
-                (repository.clone(), repository.clone(), entitlement, repository)
+                (repository.clone(), repository.clone(), repository)
             }
             provider => anyhow::bail!("unsupported IAM storage provider `{provider}`"),
         })
@@ -135,12 +112,10 @@ impl AuthnServer {
     pub(crate) async fn init() -> anyhow::Result<Self> {
         let config = AppConfig::get();
         let authn = config.get_authn();
-        let (identities, credentials, entitlements, federation) =
+        let (identities, credentials, federation) =
             Self::open_repositories(config.get_storage()).await?;
-        let principals = Arc::new(
-            PrincipalProvider::new(authn.canonical.account_linking.clone(), identities)
-                .with_entitlements(entitlements),
-        );
+        let principals =
+            Arc::new(PrincipalProvider::new(authn.canonical.account_linking.clone(), identities));
         let federation_admin_key = config.server.authn.federation_admin_secret_ref.as_ref().map(|reference| {
             anyhow::ensure!(
                 reference.starts_with("AG_AUTHN_") && reference.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_'),

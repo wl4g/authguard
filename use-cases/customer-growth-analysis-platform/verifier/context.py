@@ -13,6 +13,7 @@ import traceback
 from typing import Iterator, Callable, TypeVar
 from contextlib import contextmanager, nullcontext
 from email.message import Message
+from threading import Lock
 import ssl
 import httpx
 from urllib import parse, request, error
@@ -60,6 +61,13 @@ class VerificationResult:
 T = TypeVar("T")
 
 
+@dataclass
+class _ForwardedHttpClient:
+    client: httpx.Client
+    tls: bool
+    references: int = 0
+
+
 class BaseVerifier:
     """Shared verifier utilities with an optional disposable deployment backend."""
 
@@ -74,8 +82,8 @@ class BaseVerifier:
         self.details: list[str] = []
         if self.requires_deployer:
             self._activate_deployer()
-        self._https_ports: set[int] = set()
-        self._http_clients: dict[int, httpx.Client] = {}
+        self._http_clients: dict[int, _ForwardedHttpClient] = {}
+        self._http_clients_lock = Lock()
         self._step_number = 0
         scenario_data = json.loads(
             E2EOtherDefinitions.SCENARIOS_PATH.read_text(encoding="utf-8")
@@ -111,26 +119,41 @@ class BaseVerifier:
     @contextmanager
     def _forward_service(self, service: str, remote_port: int):
         with self.infrastructure._forward_service(service, remote_port) as port:
-            gateway_tls = self.infrastructure.tls_service(service, remote_port)
-            already_https = port in self._https_ports
-            if gateway_tls:
-                self._https_ports.add(port)
-            owns_client = port not in self._http_clients
-            if owns_client:
-                self._http_clients[port] = httpx.Client(
-                    verify=self.tls_context() if gateway_tls else True,
-                    trust_env=False, timeout=15,
-                )
+            with self._http_clients_lock:
+                forwarded = self._http_clients.get(port)
+                if forwarded is None:
+                    tls = self.infrastructure.tls_service(service, remote_port)
+                    client = httpx.Client(
+                        verify=self.tls_context() if tls else True,
+                        trust_env=False,
+                        timeout=15,
+                    )
+                    forwarded = _ForwardedHttpClient(client, tls)
+                    self._http_clients[port] = forwarded
+                forwarded.references += 1
             try:
                 yield port
             finally:
-                if owns_client:
-                    self._http_clients.pop(port).close()
-                if gateway_tls and not already_https:
-                    self._https_ports.discard(port)
+                with self._http_clients_lock:
+                    forwarded.references -= 1
+                    close_client = forwarded.references == 0
+                    if close_client:
+                        del self._http_clients[port]
+                if close_client:
+                    forwarded.client.close()
 
     def tls_context(self):
         return ssl.create_default_context(cafile=str(self.infrastructure.tls_ca_file))
+
+    @staticmethod
+    def policy_manifest(policies: list[dict]) -> dict:
+        return {
+            "schemaVersion": "v1",
+            "kind": "Policy",
+            "policyVersion": "v1",
+            "metadata": {"name": "customer-growth-policy-v1", "description": "E2E fixture policies."},
+            "data": {"policies": policies},
+        }
 
     def envoy_admin_url(self, port: int, path: str) -> str:
         # Kubernetes admin is loopback-only and reached through the API server tunnel.
@@ -157,6 +180,7 @@ class BaseVerifier:
                 duration,
                 self.details[detail_offset:],
                 self._active_exchanges,
+                passed=True,
             )
         except Exception:
             duration = time.monotonic() - started
@@ -164,6 +188,7 @@ class BaseVerifier:
                 step, label, duration,
                 self.details[detail_offset:] + [traceback.format_exc()],
                 self._active_exchanges,
+                passed=False,
             )
             print(f"    [{step}] FAIL ({duration:.2f}s)", flush=True)
             raise
@@ -213,6 +238,8 @@ class BaseVerifier:
         duration_seconds: float,
         assertions: list[str],
         exchanges: list[dict[str, object]],
+        *,
+        passed: bool,
     ) -> None:
         path = self.evidence_path(case_id, title, "json")
         logical_case_ids = self._logical_case_ids(title)
@@ -224,7 +251,7 @@ class BaseVerifier:
             "caseId": case_id,
             "logicalCaseIds": logical_case_ids,
             "title": title,
-            "status": "PASS",
+            "status": "PASS" if passed else "FAIL",
             "durationSeconds": round(duration_seconds, 6),
             "assertions": recorded_assertions,
             "httpExchanges": exchanges,
@@ -401,18 +428,19 @@ class BaseVerifier:
         if form_body is not None:
             body = parse.urlencode(form_body).encode()
             outgoing_headers["Content-Type"] = "application/x-www-form-urlencoded"
+        with self._http_clients_lock:
+            forwarded = self._http_clients.get(port)
+        scheme = "https" if forwarded and forwarded.tls else "http"
         outgoing = httpx.Request(
             method,
-            f"{'https' if port in self._https_ports else 'http'}://127.0.0.1:{port}{path}",
+            f"{scheme}://127.0.0.1:{port}{path}",
             content=body,
             headers=outgoing_headers,
         )
         if timeout is not None:
             outgoing.extensions["timeout"] = httpx.Timeout(timeout).as_dict()
         try:
-            client = self._http_clients.get(port)
-            with nullcontext(client) if client else httpx.Client(
-                verify=self.tls_context() if port in self._https_ports else True,
+            with nullcontext(forwarded.client) if forwarded else httpx.Client(
                 trust_env=False, timeout=15,
             ) as client:
                 # Test authentication is always explicit; reuse connections, not cookies.

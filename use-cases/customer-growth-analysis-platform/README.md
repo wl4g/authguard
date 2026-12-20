@@ -158,8 +158,19 @@ Use `runner.py`, `make e2e`, `e2e-k8s`, or `e2e-docker` for deployment verificat
 The canonical resource shape is:
 
 ```text
-urn:iam:<partition>:<region>:customer-growth:<tenant_id>:workspace/<workspace_id>/project/<project_id>/job/<job_id>
+urn:iam:<partition>:customer-growth:<region>:<project>:workspace/<workspace_id>/project/<project_id>/job/<job_id>
 ```
+
+All five business workloads list and create jobs at
+`/customer-growth/workspace/{workspace}/project/{project}/jobs`.
+The HTTP method selects the list or create policy. The create policy uses that
+route as its URN resource path, for example
+`urn:iam:default:customer-growth:job:customer-growth/workspace/customer-insights/project/retention-analytics/jobs`.
+The workload checks that the body identifies the same workspace and project
+before writing a job. The verifier checks each requested project separately and
+compares the union of its authorized rows with the fixture's expected set.
+The single-job route appends the immutable `job_id` to the collection path.
+The mock services validate new job IDs as portable URL path segments.
 
 ## Run
 
@@ -186,6 +197,18 @@ By default, every round cleans the selected deployment, builds its service image
 and verifies the deployed request path. `--skip-clean` is available for local
 diagnosis. Reports are written to `reports/`; previous reports are archived
 before the next invocation.
+
+Scenario 04 creates its disposable configuration, SQLite database, and TLS
+materials in a `.authguard-oidc-e2e-*` directory under
+`deploy/mock-biz-gateway-service/`. The scenario removes its own directory when
+the processes stop. Reports and archived evidence remain under `reports/`.
+
+Before each selected scenario, the runner prunes dangling Docker images labelled
+`com.wl4g.e2e.project=e2e-authguard-customer-growth`. The E2E build applies this
+label to its output images so ownership survives the loss of a tag. Docker keeps
+tagged images and images referenced by a container. On macOS the cleanup uses
+the `colima` Docker context.
+
 Deployment resources are retained by default for troubleshooting. Add
 `--cleanup-after-run` to remove resources owned by the selected backend after
 success, failure, or interruption.
@@ -248,6 +271,10 @@ official Docker Hub, GHCR or Quay repositories. Anvil uses the pinned official
 `ghcr.io/foundry-rs/foundry:v1.7.1` image overseas, with an explicit `anvil`
 entrypoint. Test application images are local build outputs tagged under the
 selected Aliyun/GHCR namespace. Explicit CI image overrides remain supported.
+To reuse a local Rust toolchain image, set `RUST_BUILDER_IMAGE` to an
+amd64 image with a clean source workspace. The build copies the current checkout
+and reuses the Cargo registry and target caches. Set `CARGO_MIRROR` to an empty
+value in the mainland profile to use an existing crates.io cache.
 The normal E2E build does not rebuild Anvil or Solana from source.
 Aliyun Python uses `python:3.12-slim-amd64`; the existing ARM64-only
 `python:3.12-slim` tag is preserved for other consumers.
@@ -259,8 +286,8 @@ including `.git`, at the pinned version/revision. `RUST_BUILDER_IMAGE` and
 Debian Trixie Slim bases; the Dockerfile retains source and dependency lockfiles
 in the output image. A macOS build through `util/images.py` selects ARM64 for
 this component without changing the other E2E images. Follow the audited
-Dockerfile example with `E2E_IMAGE_NETWORK=NON_GFW` for an ARM64 source build:
-the current Aliyun Rust/Debian base tags contain AMD64 only. The normal E2E
+Dockerfile example with `E2E_IMAGE_NETWORK=NON_GFW` for an ARM64 source build
+using the official multi-architecture bases. The normal E2E
 uses the already-published native ARM64 Solana image and does not require
 this expensive source build.
 
@@ -540,8 +567,8 @@ one LDAP, OIDC and SAML server plus the `oauth2.providers` registry. AuthZ conta
 `principal_discovery` connectors, `identity`, and `scope_delivery`.
 
 Cryptographic values use only `*_base64: ${AG_...}` and reject invalid Base64.
-`AG_RUNTIME_CONFIG_ENV_FILE` selects one role-specific `KEY=VALUE` bundle; it is a
-deployment input, not a runtime YAML `secrets` block. Hardcoded credential references use names such
+`--env-file` (`-E`) selects one role-specific literal `KEY=VALUE` bundle.
+Hardcoded credential references use names such
 as `${AG_AUTHN_OAUTH2_GITHUB_SECRET}`, `${AG_AUTHN_RESIGN_PRIVATE_KEY_BASE64}` and
 `${AG_AUTHZ_DISCOVERY_KEYCLOAK_CLIENT_ID}`. Automatic structural overrides retain the
 `AUTHGUARD__` separator, for example `AUTHGUARD__SERVER__AUTHZ__API_HTTP_BIND` and
@@ -595,7 +622,7 @@ identities. Public ACME replaces only the Gateway leaf's issuer and adds its ACM
 internal services continue trusting the same private Root CA.
 
 Credential providers select separate `authnSecretName` and `authzSecretName` references under
-`secrets.kubernetes`, `secrets.gcp`, `secrets.aws`, or `secrets.vault`. Private JWT signing keys,
+`secrets.kubernetes`, `secrets.gcp`, `secrets.aws`, `secrets.azure`, `secrets.alicloud`, or `secrets.vault`. Private JWT signing keys,
 passwords and externally supplied certificate material use these role-specific sources; managed
 server identities are issued by cert-manager. Upstream CA values belong to the consuming role env bundle; there is no generic
 credential-file mount. Each service has its own key,

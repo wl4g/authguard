@@ -1,9 +1,9 @@
 //! Protocol-neutral IAM domain model.
 
 pub mod credential;
-pub mod entitlement;
 pub mod identity;
 pub mod policy;
+pub mod policy_access;
 pub mod principal;
 pub mod role;
 
@@ -16,19 +16,14 @@ pub use crate::utils::{
     ACCESS_CONTEXT_VERSION, SCOPE_TOKEN_HEADER,
 };
 pub use credential::{CredentialIdentity, CredentialKind, CredentialModelError, IamCredential};
-pub use entitlement::{
-    EntitlementAccess, EntitlementAccessRecord, EntitlementApprover, EntitlementConditions,
-    EntitlementDefinitions, EntitlementGrant, EntitlementMatch, EntitlementMatchError,
-    EntitlementRecord, EntitlementRequest, EntitlementRequestContext, EntitlementRequestStatus,
-    HttpConditions, HttpMatch, MatchOp, ResourceFilter, TimeWindow,
-};
 pub use identity::{
     gateway_token, AuthenticatedPrincipalContext, AuthenticationResult, BoundIdentity,
     ExternalIdentity, ExternalIdentityKey, IdentityError, IdentityModelError,
 };
-pub use policy::IamPolicyInfo;
-pub use principal::{IamPrincipalIdentityInfo, IamPrincipalInfo, PrincipalKind, PrincipalStatus};
-pub use role::{
-    AuthorizationDecision, AuthorizationRequest, AuthorizationScope, Effect, HttpRouteMatcher,
-    IamActionInfo, IamRoleBindingInfo, IamRoleInfo,
+pub use policy_access::{
+    BindingRestriction, GrantedPolicy, HttpConditions, HttpMatch, MatchOp, PolicyAccessRecord,
+    PolicyApprover, PolicyBinding, PolicyBindingRequest, PolicyBindingRequestStatus,
+    PolicyConditions, PolicyRequestContext, ResourceFilter, TimeWindow,
 };
+pub use principal::{IamPrincipalIdentityInfo, IamPrincipalInfo, PrincipalKind, PrincipalStatus};
+pub use role::{AuthorizationDecision, AuthorizationRequest, AuthorizationScope, Effect};

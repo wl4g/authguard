@@ -19,11 +19,13 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.GeneralSecurityException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Objects;
 import java.util.StringJoiner;
 import javax.crypto.Mac;
@@ -299,21 +301,25 @@ public final class AuthguardUtils {
   }
 
   public static UrnPattern parseUrnPattern(String raw) {
-    String[] parts = raw.split(":", 7);
-    if (parts.length != 7 || !"urn".equals(parts[0]) || !"iam".equals(parts[1]) || parts[6].contains(":")) {
+    String[] parts = raw.split(":", 6);
+    if (parts.length != 6 || !"urn".equals(parts[0]) || !"iam".equals(parts[1]) || parts[5].contains(":")) {
       throw new IllegalArgumentException("invalid authguard urn: " + raw);
     }
-    for (int i = 2; i < 6; i++) {
+    for (int i = 2; i < 5; i++) {
       String segment = parts[i];
       if (segment.isEmpty() || (segment.contains("*") && !"*".equals(segment))) {
         throw new IllegalArgumentException("invalid authguard urn segment: " + raw);
       }
     }
 
-    List<String> path = Arrays.asList(parts[6].split("/"));
-    if (path.isEmpty() || path.stream().anyMatch(String::isEmpty)) {
-      throw new IllegalArgumentException("empty resource path segment: " + raw);
+    List<String> path = Arrays.asList(parts[5].split("/", -1));
+    if (path.stream().anyMatch(segment ->
+        segment.isEmpty() || segment.equals(".") || segment.equals("..")
+            || segment.chars().anyMatch(value ->
+                value <= 32 || value == 127 || "%\\?#:".indexOf(value) >= 0))) {
+      throw new IllegalArgumentException("non-canonical resource path segment: " + raw);
     }
+    Set<String> parameters = new HashSet<>();
     for (int i = 0; i < path.size(); i++) {
       String segment = path.get(i);
       if ("**".equals(segment) && i != path.size() - 1) {
@@ -322,8 +328,12 @@ public final class AuthguardUtils {
       if (segment.contains("*") && !"*".equals(segment) && !"**".equals(segment)) {
         throw new IllegalArgumentException("partial wildcard is not supported: " + segment);
       }
+      if ((segment.contains("{") || segment.contains("}"))
+          && (!pathParameter(segment) || !parameters.add(segment))) {
+        throw new IllegalArgumentException("invalid or duplicate path parameter: " + segment);
+      }
     }
-    return new UrnPattern(parts[2], parts[3], parts[4], parts[5], path);
+    return new UrnPattern(parts[2], parts[3], parts[4], path);
   }
 
   public static SqlScope currentScopeForTable(
@@ -339,10 +349,7 @@ public final class AuthguardUtils {
           "action mismatch: expected " + expectedAction + ", got " + requestAccess.action());
     }
     AccessGrantSet grants = requestAccess.grants();
-    if (grants.entitlement().isEmpty()) {
-      return compileScope(mapping, grants.allowResourceUrns(), grants.denyResourceUrns());
-    }
-    SqlScope scope = compileEntitlementScope(grants.entitlement(), table, mapping);
+    SqlScope scope = compilePolicyScope(grants.policies(), table, mapping);
     for (String raw : grants.denyResourceUrns()) {
       SqlScope denyScope = compileScope(mapping, List.of(raw), List.of());
       if ("1=1".equals(denyScope.where())) {
@@ -361,44 +368,78 @@ public final class AuthguardUtils {
     return scope;
   }
 
-  public static SqlScope compileEntitlementScope(
-      List<AuthguardTypes.EntitlementAccessRecord> records,
+  public static SqlScope compilePolicyScope(
+      List<AuthguardTypes.PolicyAccessRecord> records,
+      String table,
+      ResourceSqlMapping mapping) {
+    return observeScopeCompilation(records.size(), 0, () -> compilePolicyScopeInternal(records, table, mapping));
+  }
+
+  private static SqlScope compilePolicyScopeInternal(
+      List<AuthguardTypes.PolicyAccessRecord> records,
       String table,
       ResourceSqlMapping mapping) {
     if (!validSqlIdentifier(table)) {
       throw new IllegalArgumentException("unsafe SQL table identifier: " + table);
     }
     List<SqlScope> scopes = new ArrayList<>();
-    for (AuthguardTypes.EntitlementAccessRecord record : records) {
+    for (AuthguardTypes.PolicyAccessRecord record : records) {
       UrnPattern pattern = parseUrnPattern(record.urn());
       AuthguardTypes.ResourceFilter filter = record.resourceFilter();
-      String target = filter != null ? filter.table() : entitlementTable(pattern.path());
+      String target = filter != null && filter.selector() != null ? filter.selector() : pattern.resourceType();
       if (target == null || !target.equals(table)) {
         continue;
       }
       List<String> clauses = new ArrayList<>();
       List<String> args = new ArrayList<>();
-      if (!compileSegment(mapping.service(), pattern.service(), clauses, args)
-          || !compileSegment(mapping.tenant(), pattern.tenant(), clauses, args)
-          || !compileSegment(mapping.region(), pattern.region(), clauses, args)) {
+      if (!compileSegment(mapping.service(), pattern.service(), clauses, args)) {
+        continue;
+      }
+      String tenant = record.rowConstraints().get("tenant_id");
+      String region = record.rowConstraints().get("region");
+      if ((tenant != null && !compileSegment(mapping.tenant(), tenant, clauses, args))
+          || (region != null && !compileSegment(mapping.region(), region, clauses, args))) {
+        continue;
+      }
+      if (record.rowConstraints().containsKey("project_id")) {
+        appendPolicyPathFilter(mapping.path(), "project_id", record.rowConstraints().get("project_id"), clauses, args);
+      }
+      if (filter != null && !record.pathParameters().isEmpty()) {
+        for (String parameter : filter.keyMap().keySet().stream().sorted().toList()) {
+          Integer position = record.pathParameters().get(parameter);
+          if (position == null || position < 0 || position >= pattern.path().size()
+              || "**".equals(pattern.path().get(position))) {
+            throw new IllegalArgumentException("invalid position for path parameter: " + parameter);
+          }
+          appendPolicyPathFilter(mapping.path(), filter.keyMap().get(parameter),
+              pattern.path().get(position), clauses, args);
+        }
+        scopes.add(scopeFrom(clauses, args));
         continue;
       }
       List<String> path = pattern.path();
-      for (int index = 0; index + 1 < path.size(); index += 2) {
+      int step = filter == null ? 2 : 1;
+      Set<String> mappedFields = new HashSet<>();
+      for (int index = 0; index + 1 < path.size(); index += step) {
         String field = path.get(index);
         String value = path.get(index + 1);
-        if ("*".equals(field) || "**".equals(field) || "*".equals(value) || "**".equals(value)) {
+        if ("*".equals(field) || "**".equals(field)) {
           continue;
         }
-        String column =
-            filter != null && filter.fieldMap().containsKey(field)
-                ? filter.fieldMap().get(field)
-                : field;
-        if (!validSqlIdentifier(column)) {
-          throw new IllegalArgumentException("unsafe SQL column identifier: " + column);
+        String column = field;
+        if (filter != null) {
+          column = filter.keyMap().get(field);
+          if (column == null) {
+            continue;
+          }
+          if (!mappedFields.add(field)) {
+            throw new IllegalArgumentException("ambiguous resource mapping: " + record.urn());
+          }
         }
-        clauses.add(column + " = ?");
-        args.add(value);
+        appendPolicyPathFilter(mapping.path(), column, value, clauses, args);
+      }
+      if (filter != null && mappedFields.size() != filter.keyMap().size()) {
+        continue;
       }
       scopes.add(
           clauses.isEmpty()
@@ -423,15 +464,41 @@ public final class AuthguardUtils {
     return new SqlScope(String.join(" OR ", where), List.copyOf(args));
   }
 
-  private static String entitlementTable(List<String> path) {
-    if (path.size() % 2 == 1) {
-      String last = path.get(path.size() - 1);
-      if (!"*".equals(last) && !"**".equals(last)) {
-        return last;
+  private static void appendPolicyPathFilter(
+      List<PathMap> mapping, String field, String value, List<String> clauses, List<String> args) {
+    for (int index = 0; index < mapping.size(); index++) {
+      PathMap segment = mapping.get(index);
+      if (segment.kind() != PathMap.PathKind.COLUMN) {
+        continue;
       }
+      PathMap preceding = index > 0 ? mapping.get(index - 1) : null;
+      boolean matchesLiteral = preceding != null && preceding.kind() == PathMap.PathKind.LITERAL
+          && preceding.value().equals(field);
+      if (!segment.value().equals(field) && !matchesLiteral) {
+        continue;
+      }
+      if (!validSqlIdentifier(segment.value())) {
+        break;
+      }
+      if (!singlePathWildcard(value) && !"**".equals(value)) {
+        clauses.add(segment.value() + " = ?");
+        args.add(value);
+      }
+      return;
     }
-    return null;
+    throw new IllegalArgumentException("unmapped SQL field: " + field);
   }
+
+  private static boolean pathParameter(String segment) {
+    return segment.length() > 2 && segment.startsWith("{") && segment.endsWith("}")
+        && validSqlIdentifier(segment.substring(1, segment.length() - 1));
+  }
+
+  private static boolean singlePathWildcard(String segment) {
+    return "*".equals(segment) || pathParameter(segment);
+  }
+
+
 
   private static boolean validSqlIdentifier(String value) {
     if (value == null || value.isEmpty()) {
@@ -452,21 +519,25 @@ public final class AuthguardUtils {
   }
 
   public static SqlScope compileScope(ResourceSqlMapping mapping, List<String> allow, List<String> deny) {
+    return observeScopeCompilation(allow.size(), deny.size(), () -> compileScopeInternal(mapping, allow, deny));
+  }
+
+  private static SqlScope observeScopeCompilation(int allowCount, int denyCount, java.util.function.Supplier<SqlScope> compile) {
     long started = System.nanoTime();
     logDebug(
         "authguard.sql_scope.compile.started",
         "allow_count",
-        allow.size(),
+        allowCount,
         "deny_count",
-        deny.size());
+        denyCount);
     try {
-      SqlScope scope = compileScopeInternal(mapping, allow, deny);
+      SqlScope scope = compile.get();
       logDebug(
           "authguard.sql_scope.compile.succeeded",
           "allow_count",
-          allow.size(),
+          allowCount,
           "deny_count",
-          deny.size(),
+          denyCount,
           "scope_kind",
           scopeKind(scope),
           "parameter_count",
@@ -478,9 +549,9 @@ public final class AuthguardUtils {
       logDebug(
           "authguard.sql_scope.compile.failed",
           "allow_count",
-          allow.size(),
+          allowCount,
           "deny_count",
-          deny.size(),
+          denyCount,
           "error_category",
           errorCategory(error),
           "duration_ms",
@@ -568,8 +639,6 @@ public final class AuthguardUtils {
     List<String> clauses = new ArrayList<>();
     List<String> args = new ArrayList<>();
     if (!compileSegment(mapping.service(), pattern.service(), clauses, args)
-        || !compileSegment(mapping.tenant(), pattern.tenant(), clauses, args)
-        || !compileSegment(mapping.region(), pattern.region(), clauses, args)
         || !compilePath(mapping.path(), pattern.path(), clauses, args)) {
       return null;
     }
@@ -589,7 +658,7 @@ public final class AuthguardUtils {
             return false;
           }
           String segment = pattern.get(pidx);
-          if (!"*".equals(segment) && !mapping.value().equals(segment)) {
+          if (!singlePathWildcard(segment) && !mapping.value().equals(segment)) {
             return false;
           }
           pidx++;
@@ -599,7 +668,7 @@ public final class AuthguardUtils {
             return false;
           }
           String segment = pattern.get(pidx);
-          if (!"*".equals(segment)) {
+          if (!singlePathWildcard(segment)) {
             clauses.add(mapping.value() + " = ?");
             args.add(segment);
           }
@@ -632,7 +701,7 @@ public final class AuthguardUtils {
     if (remaining.isEmpty() || remaining.equals(List.of("**"))) {
       return;
     }
-    if (remaining.contains("*")) {
+    if (remaining.stream().anyMatch(AuthguardUtils::singlePathWildcard)) {
       throw new UnsupportedOperationException("wildcard inside a remainder column is not SQL-pushdown safe");
     }
     if ("**".equals(remaining.get(remaining.size() - 1))) {

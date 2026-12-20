@@ -31,7 +31,7 @@ pub enum PrincipalHandlerError {
     Disabled(String),
     #[error("principal `{0}` kind does not match the authenticated context")]
     KindMismatch(String),
-    #[error("principal `{0}` is still referenced by a role binding")]
+    #[error("principal `{0}` is still referenced by IAM records")]
     Referenced(String),
     #[error("external identity is already bound to another Principal")]
     IdentityConflict,
@@ -82,19 +82,16 @@ impl PrincipalHandler {
         identity: &AuthenticatedPrincipalContext,
     ) -> Result<ResolvedRequestPrincipal, PrincipalHandlerError> {
         let started = Instant::now();
-        let mut requested_ids = Vec::with_capacity(identity.stable_group_ids.len() + 1);
-        requested_ids.push(identity.principal_id.clone());
-        requested_ids.extend(identity.stable_group_ids.iter().cloned());
         let mut projected = self
             .repository
-            .find_by_ids(&requested_ids)
+            .request_principals(identity)
             .await
             .map_err(PrincipalHandlerError::Storage)?
             .into_iter()
             .map(|principal| (principal.id.clone(), principal))
             .collect::<BTreeMap<_, _>>();
         tracing::debug!(
-            authguard.principal.requested_projection_count = requested_ids.len(),
+            authguard.principal.token_group_count = identity.stable_group_ids.len(),
             authguard.principal.existing_projection_count = projected.len(),
             "loaded canonical request Principals"
         );
@@ -108,18 +105,14 @@ impl PrincipalHandler {
             return Err(PrincipalHandlerError::KindMismatch(primary.id));
         }
 
-        let mut group_principal_ids = Vec::with_capacity(identity.stable_group_ids.len());
-        for group_id in &identity.stable_group_ids {
-            if let Some(group_principal) = projected.remove(group_id) {
-                if group_principal.status == PrincipalStatus::Active
-                    && group_principal.kind == PrincipalKind::Group
-                {
-                    group_principal_ids.push(group_principal.id);
-                }
-            }
-        }
-        group_principal_ids.sort();
-        group_principal_ids.dedup();
+        let group_principal_ids: Vec<_> = projected
+            .into_values()
+            .filter(|principal| {
+                principal.status == PrincipalStatus::Active
+                    && principal.kind == PrincipalKind::Group
+            })
+            .map(|principal| principal.id)
+            .collect();
         tracing::debug!(
             authguard.principal_id = %primary.id,
             authguard.principal_kind = primary.kind.as_str(),

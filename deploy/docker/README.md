@@ -52,10 +52,12 @@ Chart. Jaeger stores bounded traces in memory.
 
 Hosted Login is available at `https://localhost:8080/auth/login`; authenticated
 credential enrollment is at `/auth/account/security`. For a real
-application host, add its `applications` entry to
+application host, add its `backend-apps` entry to
 [`config/authguard.yaml`](config/authguard.yaml) and route only
-`GET /auth/login`, `GET /auth/oidc/callback`, `GET /auth/account/security`, `GET /auth/assets/*`,
-`/.well-known/*`, and `/auth/*` to AuthGuard. Keep the application's `/` and
+`GET /auth/login`, `GET /auth/register`, `GET /auth/activate`, `GET /auth/oidc/callback`,
+`GET /auth/account/security`, `GET /auth/profile`, and `GET /auth/assets/*` to Web.
+Rewrite `/auth/management/api/*` to `/api/*` on AuthZ. Route `/.well-known/*`
+and the remaining `/auth/*` paths to AuthN. Keep the application's `/` and
 `/api/*` routes in its own Gateway. Mount custom theme files read-only at
 `/usr/share/nginx/html/assets/themes/custom` through a Compose override.
 

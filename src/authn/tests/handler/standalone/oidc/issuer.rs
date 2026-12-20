@@ -29,7 +29,6 @@ fn every_protocol_uses_the_same_canonical_jwt_claims() {
         partitions: Vec::new(),
         tenants: Vec::new(),
         regions: Vec::new(),
-        scopes: Vec::new(),
     };
     let authenticated_at = Utc.timestamp_opt(1_700_000_000, 0).single().expect("timestamp");
     let authentication = AuthenticationResult::new(
@@ -109,7 +108,6 @@ fn authority_session_deadline_caps_the_local_sso_session() {
         partitions: Vec::new(),
         tenants: Vec::new(),
         regions: Vec::new(),
-        scopes: Vec::new(),
     };
     authentication.valid_until = Some(Utc::now() + chrono::Duration::seconds(60));
     let session = issuer.session(&authentication, principal.clone()).unwrap();
@@ -119,7 +117,7 @@ fn authority_session_deadline_caps_the_local_sso_session() {
 }
 
 #[test]
-fn canonical_token_emits_entitlement_partition_audience_tenant_region_and_scope_claims() {
+fn canonical_token_uses_configured_partition() {
     let mut config = AuthnProperties::default();
     config.standalone.password.enabled = true;
     config.canonical.token.private_key_base64 =
@@ -136,7 +134,6 @@ fn canonical_token_emits_entitlement_partition_audience_tenant_region_and_scope_
         partitions: vec!["global".into()],
         tenants: vec!["example-corp".into()],
         regions: vec!["global".into()],
-        scopes: vec!["job.get".into()],
     };
     let token = issuer
         .issue(
@@ -159,8 +156,8 @@ fn canonical_token_emits_entitlement_partition_audience_tenant_region_and_scope_
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).expect("base64url payload"))
             .expect("JSON claims");
     assert!(claims["aud"].as_array().unwrap().iter().any(|value| value == "customer-growth"));
-    assert_eq!(claims["partition"], "global");
+    assert_eq!(claims["partition"], "default");
     assert_eq!(claims["tenant"], "example-corp");
     assert_eq!(claims["region"], "global");
-    assert_eq!(claims["authguard_scope"], serde_json::json!(["job.get"]));
+    assert!(claims.get("authguard_scope").is_none());
 }

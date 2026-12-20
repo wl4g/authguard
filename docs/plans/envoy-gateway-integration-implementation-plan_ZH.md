@@ -1,6 +1,7 @@
 # Authguard 与 Envoy Gateway 集成实施方案
 
-- 状态：当前已落地契约
+- 状态：历史实施记录
+- 现行 Policy、Role、Binding 和 URN 契约见 [架构白皮书](../architecture/Authguard-AuthN-AuthZ-Whitepaper_ZH.md)。
 - 范围：`authguard-authn`、`authguard-authz`、Envoy Gateway、Helm、四语言 adapters 与可观测性
 - 原则：Envoy owns the edge；AuthN 认证、归一化并绑定外部身份；AuthZ 只授权 canonical Principal
 
@@ -85,7 +86,7 @@ AuthN 与 AuthZ 共用的唯一主配置为 `etc/authguard.yaml`，容器使用
 - `server`：Envoy Check 与 workload ResolveScope 两个 gRPC listener、request/response
   大小、timeout、并发和 worker 数。
 - `mgmt`：management 监听、health、Prometheus 与 OTLP tracing。
-- `authz.identity`：受信 token/header claim 映射。
+- Canonical JWT 的身份字段和 Header 由 AuthN、AuthZ 共享协议常量定义。
 - `authz.scope_delivery`：direct context 与 opaque token 的 TTL/阈值。
 - `authz.principal_discovery`：可选 Keycloak/LDAP/custom pull discovery；
 - `authz.principal_discovery.scim`：与 pull discovery 互补的 SCIM push ingestion；
@@ -102,8 +103,8 @@ AuthN/AuthZ schema 初始化按数据库加载 `migration/{postgres,sqlite}/` �
 成功后发布当前进程的编译目录；revision 只用于当前进程管理 API 的并发写保护，不承担跨副本
 状态同步。生产管理面应落到单一 AuthZ writer，数据面副本通过滚动发布加载一致目录。
 
-AuthN 维护 `iam_principal_identity(principal_id, provider, issuer, subject)` 和唯一的
-`iam_credential` 长期 credential 表；所有 OAuth/MFA/WebAuthn/SIWX challenge
+AuthN 维护 `iam_authn_principal_link(principal_id, provider, issuer, subject)` 和唯一的
+`iam_authn_credential` 长期 credential 表；所有 OAuth/MFA/WebAuthn/SIWX challenge
 统一存入 Redis 并以 TTL + 原子消费防重放；
 `(provider, issuer, subject)` 全局唯一。绑定只由 Account Linking 用例修改，AuthZ 不查询
 provider identity，也不以 email 自动合并账号。
@@ -173,10 +174,10 @@ Keycloak 是可支持的 external enterprise IdP integration，不是 Authguard 
   "methods": ["GET"],
   "hosts": ["growth.example.com"],
   "path": "/api/v1/customer-growth/jobs/{job_id}",
-  "resource_urn": "urn:iam:global:global:customer-growth:{tenant_id}:workspace/customer-insights/project/retention-analytics/job/{job_id}",
+  "resource_urn": "urn:iam:global:customer-growth:global:{tenant_id}:workspace/customer-insights/project/retention-analytics/job/{job_id}",
   "parent_urns": [
-    "urn:iam:global:global:customer-growth:{tenant_id}:workspace/customer-insights/project/retention-analytics",
-    "urn:iam:global:global:customer-growth:{tenant_id}:workspace/customer-insights"
+    "urn:iam:global:customer-growth:global:{tenant_id}:workspace/customer-insights/project/retention-analytics",
+    "urn:iam:global:customer-growth:global:{tenant_id}:workspace/customer-insights"
   ]
 }
 ```

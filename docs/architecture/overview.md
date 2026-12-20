@@ -54,3 +54,5 @@ membership/revocation, durable policy revisions and replica publication, scoped 
 API credentials and custom DSP adapter composition. See the
 [dated source review](Authguard-AuthN-AuthZ-Whitepaper.md#reference-implementation)
 and [acceptance cases](Authguard-AuthN-AuthZ-Whitepaper.md#test-cases).
+
+Developers exposing business APIs to agents can find the generated MCP server capability diagram and the native and virtual tool specifications in the [MCPFather README](https://github.com/flowgent-labs/mcpfather#readme).

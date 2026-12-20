@@ -3,25 +3,22 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Instant;
 
+use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::model::{
-    AuthorizationDecision, AuthorizationRequest, EvaluationContext, IamActionInfo, IamPolicyInfo,
-    IamRoleBindingInfo, IamRoleInfo, PrincipalStatus, ResourceUrn,
+    AuthorizationDecision, AuthorizationRequest, EvaluationContext, PrincipalStatus, ResourceUrn,
 };
 use crate::storage::{PolicyRepository, PrincipalRepository};
 use authguard_common::apm::metrics::AuthzMetrics;
 
-use super::{CompiledPolicy, PolicyError, PolicyRuntime};
-
 #[derive(Clone)]
 pub struct PolicyHandler {
-    runtime: PolicyRuntime,
     repository: Arc<dyn PolicyRepository>,
     principals: Arc<dyn PrincipalRepository>,
     metrics: AuthzMetrics,
-    write_lock: Arc<tokio::sync::Mutex<()>>,
+    policy_access: Option<Arc<super::super::policy_access::PolicyAccess>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,26 +48,6 @@ pub struct AuthorizationStatus {
     pub actions: usize,
     pub roles: usize,
     pub role_bindings: usize,
-    pub route_matchers: usize,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ResourceCollection<T> {
-    pub policy_revision: u64,
-    pub total: usize,
-    pub items: Vec<T>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ResourceItem<T> {
-    pub policy_revision: u64,
-    pub resource: T,
-}
-
-impl<T> ResourceCollection<T> {
-    fn new(policy_revision: u64, items: Vec<T>) -> Self {
-        Self { policy_revision, total: items.len(), items }
-    }
 }
 
 #[derive(Debug, Error)]
@@ -91,135 +68,341 @@ pub enum PolicyHandlerError {
     InvalidRequest(String),
     #[error("principal `{0}` is not active")]
     AuthorizationPrincipalInactive(String),
-    #[error("invalid authorization policy: {0}")]
-    InvalidPolicy(#[from] PolicyError),
     #[error("authorization storage unavailable: {0}")]
     Storage(#[source] anyhow::Error),
 }
 
 impl PolicyHandler {
-    #[must_use]
-    pub fn new(
-        runtime: PolicyRuntime,
-        repository: Arc<dyn PolicyRepository>,
-        principals: Arc<dyn PrincipalRepository>,
-        metrics: AuthzMetrics,
-    ) -> Self {
-        Self {
-            runtime,
-            repository,
-            principals,
-            metrics,
-            write_lock: Arc::new(tokio::sync::Mutex::new(())),
-        }
-    }
-
-    /// Loads the active policy and initializes the immutable runtime catalog.
+    /// Loads the trusted system manifest and reconciles it before serving requests.
     ///
     /// # Errors
+    /// Rejects unreadable or invalid manifests and failed database reconciliation.
+    pub async fn reconcile_system_manifest(
+        manifest_path: Option<&str>,
+        repository: &dyn authguard_common::storage::PolicyAccessRepository,
+    ) -> anyhow::Result<()> {
+        let contents = match manifest_path {
+            Some(path) => std::borrow::Cow::Owned(std::fs::read_to_string(path)?),
+            None => std::borrow::Cow::Borrowed(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../etc/authz/manifest/authguard-authz.v1.policy.yaml"
+            ))),
+        };
+        anyhow::ensure!(contents.len() <= 1_048_576, "system policy manifest exceeds 1 MiB");
+        let resource: serde_json::Value = serde_yaml::from_str(&contents)?;
+        anyhow::ensure!(
+            resource["metadata"]["name"].as_str() == Some("authguard-authz-policy-v1"),
+            "system policy manifest must be named authguard-authz-policy-v1"
+        );
+        let manifest = Self::parse_policy_resource(resource, true)?;
+        repository.reconcile_system(&manifest).await
+    }
+
+    /// Validates the shared System Manifest and business import contract.
     ///
-    /// Returns a storage or policy-validation error.
+    /// # Errors
+    /// Reports invalid policy fields using their JSON paths.
+    pub fn parse_manifest(
+        body: serde_json::Value,
+    ) -> anyhow::Result<authguard_common::model::policy::PolicyManifest> {
+        Self::parse_policy_resource(body, false)
+    }
+
+    fn parse_policy_resource(
+        mut body: serde_json::Value,
+        versioned: bool,
+    ) -> anyhow::Result<authguard_common::model::policy::PolicyManifest> {
+        static SCHEMA: std::sync::LazyLock<jsonschema::Validator> =
+            std::sync::LazyLock::new(|| {
+                let schema: serde_json::Value = serde_json::from_str(include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../etc/authz/schema/policy.v1.schema.json"
+                )))
+                .expect("embedded policy schema is valid JSON");
+                jsonschema::validator_for(&schema).expect("embedded policy schema is valid")
+            });
+        if let Err(error) = SCHEMA.validate(&body) {
+            anyhow::bail!("{}: {}", error.instance_path, error);
+        }
+        let version: u32 = body["policyVersion"]
+            .as_str()
+            .and_then(|version| version.strip_prefix('v'))
+            .context("invalid policyVersion")?
+            .parse()
+            .context("invalid policyVersion")?;
+        i32::try_from(version).context("policyVersion exceeds the supported range")?;
+        let mut data = body["data"].take();
+        let policies = data["policies"].as_array_mut().context("missing policy records")?;
+        for policy in policies {
+            let revision = policy
+                .as_object_mut()
+                .context("invalid policy record")?
+                .entry("version")
+                .or_insert(serde_json::Value::from(version));
+            anyhow::ensure!(
+                !versioned || revision.as_u64() == Some(u64::from(version)),
+                "policy revision must match policyVersion within a manifest"
+            );
+        }
+        Ok(serde_json::from_value(data)?)
+    }
+
+    /// Connects the management handler to its repositories.
+    ///
+    /// # Errors
+    /// Returns an error if the policy repository is unavailable.
     pub async fn init(
         repository: Arc<dyn PolicyRepository>,
         principals: Arc<dyn PrincipalRepository>,
         metrics: AuthzMetrics,
-        bootstrap_policy: Option<IamPolicyInfo>,
     ) -> Result<Self, PolicyHandlerError> {
-        let stored = repository.load().await.map_err(PolicyHandlerError::Storage)?;
-        let initialize = stored.actions.is_empty()
-            && stored.roles.is_empty()
-            && stored.role_bindings.is_empty()
-            && bootstrap_policy.is_some();
-        let policy = match (initialize, bootstrap_policy) {
-            (true, Some(policy)) => policy,
-            _ => stored,
-        };
-        let runtime = PolicyRuntime::new(policy)?;
-        let normalized = runtime.catalog();
-        if initialize {
-            repository.replace(normalized.policy()).await.map_err(PolicyHandlerError::Storage)?;
+        repository.ping().await.map_err(PolicyHandlerError::Storage)?;
+        Ok(Self { repository, principals, metrics, policy_access: None })
+    }
+
+    #[must_use]
+    pub fn with_policy_access(
+        mut self,
+        policy_access: Arc<super::super::policy_access::PolicyAccess>,
+    ) -> Self {
+        self.policy_access = Some(policy_access);
+        self
+    }
+
+    pub(crate) fn policy_access(&self) -> Option<&super::super::policy_access::PolicyAccess> {
+        self.policy_access.as_deref()
+    }
+
+    /// Returns the latest catalog change timestamp in UTC milliseconds.
+    ///
+    /// # Errors
+    /// Returns an error if the change timestamp cannot be read.
+    pub async fn revision(&self) -> Result<u64, PolicyHandlerError> {
+        self.repository.revision().await.map_err(PolicyHandlerError::Storage)
+    }
+
+    /// Reads the published policy revisions for the administration API.
+    ///
+    /// # Errors
+    /// Reports storage failures.
+    pub async fn published_definitions(
+        &self,
+    ) -> Result<Vec<authguard_common::model::policy::PublishedPolicy>, PolicyHandlerError> {
+        self.repository.published_definitions().await.map_err(PolicyHandlerError::Storage)
+    }
+
+    /// Publishes a new immutable role revision or disables an existing revision.
+    ///
+    /// # Errors
+    /// Rejects invalid role targets, changed revisions and conflicting versions.
+    pub async fn publish_role(
+        &self,
+        role: &authguard_common::model::role::RoleDefinition,
+    ) -> Result<authguard_common::model::role::PublishedRole, PolicyHandlerError> {
+        self.repository
+            .publish_role(role)
+            .await
+            .map_err(|error| PolicyHandlerError::InvalidRequest(error.to_string()))
+    }
+
+    /// # Errors
+    /// Reports storage failures while listing role revisions.
+    pub async fn published_roles(
+        &self,
+    ) -> Result<Vec<authguard_common::model::role::PublishedRole>, PolicyHandlerError> {
+        self.repository.published_roles().await.map_err(PolicyHandlerError::Storage)
+    }
+
+    /// Creates a version-pinned role binding for an active principal.
+    ///
+    /// # Errors
+    /// Rejects invalid grants and reports persistence failures.
+    pub async fn grant_role(
+        &self,
+        grant: authguard_common::model::role::RoleGrantInput,
+    ) -> Result<authguard_common::model::role::PublishedRoleBinding, PolicyHandlerError> {
+        let grant = self.role_binding(grant).await?;
+        if !self
+            .repository
+            .grant_role(&grant)
+            .await
+            .map_err(|error| PolicyHandlerError::InvalidRequest(error.to_string()))?
+        {
+            return Err(PolicyHandlerError::AlreadyExists {
+                resource: "role binding",
+                id: grant.grant.role_id,
+            });
         }
-        metrics.set_policy_revision(normalized.policy().revision);
-        tracing::debug!(
-            authguard.policy.revision = normalized.policy().revision,
-            authguard.policy.bootstrap_applied = initialize,
-            authguard.policy.action_count = normalized.policy().actions.len(),
-            authguard.policy.role_count = normalized.policy().roles.len(),
-            authguard.policy.role_binding_count = normalized.policy().role_bindings.len(),
-            "authorization policy catalog loaded from storage"
-        );
-        Ok(Self::new(runtime, repository, principals, metrics))
+        tracing::info!(event = "authguard.audit.role_granted", binding_id = %grant.id, actor = %grant.granted_by);
+        Ok(grant)
     }
 
-    #[must_use]
-    pub fn catalog(&self) -> IamPolicyInfo {
-        self.runtime.catalog().policy().clone()
-    }
-
-    #[must_use]
-    pub fn actions(&self) -> ResourceCollection<IamActionInfo> {
-        let catalog = self.catalog();
-        ResourceCollection::new(catalog.revision, catalog.actions)
-    }
-
-    #[must_use]
-    pub fn roles(&self) -> ResourceCollection<IamRoleInfo> {
-        let catalog = self.catalog();
-        ResourceCollection::new(catalog.revision, catalog.roles)
-    }
-
-    #[must_use]
-    pub fn role_bindings(&self) -> ResourceCollection<IamRoleBindingInfo> {
-        let catalog = self.catalog();
-        ResourceCollection::new(catalog.revision, catalog.role_bindings)
-    }
-
-    /// Returns one action and the current catalog revision.
+    /// Revokes the old direct role binding and grants its replacement in one transaction.
     ///
     /// # Errors
-    ///
-    /// Returns [`PolicyHandlerError::NotFound`] when the action does not exist.
-    pub fn action_item(&self, id: &str) -> Result<ResourceItem<IamActionInfo>, PolicyHandlerError> {
-        let catalog = self.catalog();
-        Self::find_item(catalog.revision, catalog.actions, "action", id, |item| &item.identifier)
-    }
-
-    /// Returns one role and the current catalog revision.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PolicyHandlerError::NotFound`] when the role does not exist.
-    pub fn role_item(&self, id: &str) -> Result<ResourceItem<IamRoleInfo>, PolicyHandlerError> {
-        let catalog = self.catalog();
-        Self::find_item(catalog.revision, catalog.roles, "role", id, |item| &item.id)
-    }
-
-    /// Returns one role binding and the current catalog revision.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PolicyHandlerError::NotFound`] when the binding does not exist.
-    pub fn role_binding_item(
+    /// Rejects missing or approval-backed bindings and invalid or conflicting replacements.
+    pub async fn replace_binding(
         &self,
         id: &str,
-    ) -> Result<ResourceItem<IamRoleBindingInfo>, PolicyHandlerError> {
-        let catalog = self.catalog();
-        Self::find_item(catalog.revision, catalog.role_bindings, "role binding", id, |item| {
-            &item.id
+        input: authguard_common::model::role::RoleGrantInput,
+    ) -> Result<authguard_common::model::role::PublishedRoleBinding, PolicyHandlerError> {
+        let binding = self.role_binding(input).await?;
+        if !self
+            .repository
+            .replace_role_binding(id, &binding)
+            .await
+            .map_err(|error| PolicyHandlerError::InvalidRequest(error.to_string()))?
+        {
+            return Err(PolicyHandlerError::NotFound {
+                resource: "mutable role binding",
+                id: id.into(),
+            });
+        }
+        tracing::info!(event = "authguard.audit.role_replaced", old_binding_id = id, binding_id = %binding.id, actor = %binding.granted_by);
+        Ok(binding)
+    }
+
+    async fn role_binding(
+        &self,
+        grant: authguard_common::model::role::RoleGrantInput,
+    ) -> Result<authguard_common::model::role::PublishedRoleBinding, PolicyHandlerError> {
+        let actor = super::super::policy_access::management_principal(self.principals.as_ref())
+            .await
+            .map_err(|error| PolicyHandlerError::InvalidRequest(error.to_string()))?;
+        Ok(authguard_common::model::role::PublishedRoleBinding {
+            id: authguard_common::utils::new_id(),
+            grant,
+            granted_by: actor.id,
+            granted_at: chrono::Utc::now().timestamp_millis(),
         })
     }
 
-    #[must_use]
-    pub fn status(&self) -> AuthorizationStatus {
-        let catalog = self.catalog();
-        AuthorizationStatus {
-            status: "ok",
-            policy_revision: catalog.revision,
-            actions: catalog.actions.len(),
-            roles: catalog.roles.len(),
-            role_bindings: catalog.role_bindings.len(),
-            route_matchers: catalog.actions.iter().map(|action| action.route_matchers.len()).sum(),
+    /// # Errors
+    /// Reports storage failures while listing version-pinned role bindings.
+    pub async fn published_role_bindings(
+        &self,
+    ) -> Result<Vec<authguard_common::model::role::PublishedRoleBinding>, PolicyHandlerError> {
+        self.repository.published_role_bindings().await.map_err(PolicyHandlerError::Storage)
+    }
+
+    /// # Errors
+    /// Reports missing bindings and persistence failures.
+    pub async fn revoke_role(&self, id: &str) -> Result<(), PolicyHandlerError> {
+        authguard_common::utils::parse_id(id)
+            .map_err(|error| PolicyHandlerError::InvalidRequest(error.to_string()))?;
+        let actor = super::super::policy_access::management_principal(self.principals.as_ref())
+            .await
+            .map_err(|error| PolicyHandlerError::InvalidRequest(error.to_string()))?;
+        if !self
+            .repository
+            .revoke_role(id, &actor.id, chrono::Utc::now().timestamp_millis())
+            .await
+            .map_err(PolicyHandlerError::Storage)?
+        {
+            return Err(PolicyHandlerError::NotFound { resource: "role binding", id: id.into() });
         }
+        tracing::info!(event = "authguard.audit.role_revoked", binding_id = id, actor = %actor.id);
+        Ok(())
+    }
+
+    /// Imports business policies into the service policy catalog.
+    ///
+    /// # Errors
+    /// Rejects invalid declarations, unauthorized boundaries and conflicting versions.
+    pub async fn import_policies(
+        &self,
+        manifest: &authguard_common::model::policy::PolicyManifest,
+    ) -> Result<(), PolicyHandlerError> {
+        let result = self.repository.import_policies(manifest).await;
+        self.metrics.record_policy_reload(result.is_ok());
+        if result.is_ok() {
+            if let Ok(revision) = self.revision().await {
+                self.metrics.set_policy_revision(revision);
+            }
+        }
+        result.map_err(|error| PolicyHandlerError::InvalidRequest(error.to_string()))
+    }
+
+    /// Loads an explicitly configured set of `AuthGuard` service-account bindings.
+    ///
+    /// # Errors
+    /// Rejects unreadable manifests or bindings to missing principals or policies.
+    pub async fn import_system_bindings(&self, path: &str) -> anyhow::Result<()> {
+        let contents = std::fs::read_to_string(path)?;
+        anyhow::ensure!(contents.len() <= 1_048_576, "system binding manifest exceeds 1 MiB");
+        let resource: serde_json::Value = serde_yaml::from_str(&contents)?;
+        anyhow::ensure!(
+            resource["metadata"]["name"].as_str() == Some("authguard-authz-binding-v1"),
+            "system binding manifest must be named authguard-authz-binding-v1"
+        );
+        self.import_bindings_inner("authguard", resource, true).await
+    }
+
+    /// Imports bindings for a business service using canonical member references.
+    ///
+    /// # Errors
+    /// Rejects reserved services, invalid schemas, and unresolved members or policies.
+    pub async fn import_bindings(
+        &self,
+        service: &str,
+        resource: serde_json::Value,
+    ) -> Result<(), PolicyHandlerError> {
+        self.import_bindings_inner(service, resource, false)
+            .await
+            .map_err(|error| PolicyHandlerError::InvalidRequest(error.to_string()))
+    }
+
+    async fn import_bindings_inner(
+        &self,
+        service: &str,
+        mut resource: serde_json::Value,
+        system: bool,
+    ) -> anyhow::Result<()> {
+        static SCHEMA: std::sync::LazyLock<jsonschema::Validator> =
+            std::sync::LazyLock::new(|| {
+                let schema: serde_json::Value = serde_json::from_str(include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../etc/authz/schema/binding.v1.schema.json"
+                )))
+                .expect("embedded binding schema is valid JSON");
+                jsonschema::validator_for(&schema).expect("embedded binding schema is valid")
+            });
+        anyhow::ensure!(
+            !service.is_empty() && (system || service != "authguard"),
+            "invalid binding service"
+        );
+        if let Err(error) = SCHEMA.validate(&resource) {
+            anyhow::bail!("{}: {}", error.instance_path, error);
+        }
+        let manifest: authguard_common::model::policy::BindingManifest =
+            serde_json::from_value(resource["data"].take())?;
+        if system {
+            anyhow::ensure!(
+                manifest.bindings.iter().all(|binding| binding
+                    .members
+                    .iter()
+                    .all(|member| member.starts_with("account:"))),
+                "system bindings require service accounts"
+            );
+        }
+        let access = self.policy_access().context("binding storage is unavailable")?;
+        let actor = access.management_principal().await?;
+        access.repository.import_bindings(service, &manifest, &actor.id).await
+    }
+
+    /// Returns counts of the published catalog records.
+    ///
+    /// # Errors
+    /// Returns an error if the repository cannot supply the catalog.
+    pub async fn status(&self) -> Result<AuthorizationStatus, PolicyHandlerError> {
+        let actions = self.published_definitions().await?.len();
+        Ok(AuthorizationStatus {
+            status: "ok",
+            policy_revision: self.revision().await?,
+            actions,
+            roles: self.published_roles().await?.len(),
+            role_bindings: self.published_role_bindings().await?.len(),
+        })
     }
 
     /// Validates and evaluates one explicit API authorization request.
@@ -264,7 +447,7 @@ impl PolicyHandler {
             parent_urns,
             context: request.context,
         };
-        let decision = self.authorize(&request);
+        let decision = self.authorize_simulation(&request).await;
         self.metrics.record_authorization(
             decision.allowed,
             &decision.reason,
@@ -288,457 +471,41 @@ impl PolicyHandler {
         })
     }
 
-    /// Creates one role binding after validating its Principal reference.
-    ///
-    /// # Errors
-    ///
-    /// Returns a conflict, validation, or storage error without partial publication.
-    pub async fn create_role_binding(
-        &self,
-        expected_revision: u64,
-        binding: IamRoleBindingInfo,
-    ) -> Result<(u64, IamRoleBindingInfo), PolicyHandlerError> {
-        self.require_active_principal(&binding.principal_id).await?;
-        let response = binding.clone();
-        let revision = self
-            .mutate(expected_revision, move |policy| {
-                Self::ensure_absent(
-                    policy.role_bindings.iter().map(|item| item.id.as_str()),
-                    "role binding",
-                    &binding.id,
-                )?;
-                policy.role_bindings.push(binding);
-                Ok(())
-            })
-            .await?
-            .revision;
-        Ok((revision, response))
-    }
-
-    /// Replaces one role binding.
-    ///
-    /// # Errors
-    ///
-    /// Returns a mismatch, not-found, validation, or storage error.
-    pub async fn update_role_binding(
-        &self,
-        expected_revision: u64,
-        id: &str,
-        binding: IamRoleBindingInfo,
-    ) -> Result<(u64, IamRoleBindingInfo), PolicyHandlerError> {
-        Self::ensure_matching_id("role binding", id, &binding.id)?;
-        self.require_active_principal(&binding.principal_id).await?;
-        let id = id.to_string();
-        let response = binding.clone();
-        let revision = self
-            .mutate(expected_revision, move |policy| {
-                let current = policy
-                    .role_bindings
-                    .iter_mut()
-                    .find(|candidate| candidate.id == id)
-                    .ok_or_else(|| Self::not_found("role binding", &id))?;
-                *current = binding;
-                Ok(())
-            })
-            .await?
-            .revision;
-        Ok((revision, response))
-    }
-
-    /// Deletes one role binding.
-    ///
-    /// # Errors
-    ///
-    /// Returns not-found or storage errors.
-    pub async fn delete_role_binding(
-        &self,
-        expected_revision: u64,
-        id: &str,
-    ) -> Result<u64, PolicyHandlerError> {
-        let id = id.to_string();
-        Ok(self
-            .mutate(expected_revision, move |policy| {
-                Self::remove_by_id("role binding", &mut policy.role_bindings, &id, |item| &item.id)
-            })
-            .await?
-            .revision)
-    }
-
-    /// Creates one action definition.
-    ///
-    /// # Errors
-    ///
-    /// Returns a conflict, validation, or storage error.
-    pub async fn create_action(
-        &self,
-        expected_revision: u64,
-        action: IamActionInfo,
-    ) -> Result<(u64, IamActionInfo), PolicyHandlerError> {
-        let response = action.clone();
-        let revision = self
-            .mutate(expected_revision, move |policy| {
-                Self::ensure_absent(
-                    policy.actions.iter().map(|item| item.identifier.as_str()),
-                    "action",
-                    &action.identifier,
-                )?;
-                policy.actions.push(action);
-                Ok(())
-            })
-            .await?
-            .revision;
-        Ok((revision, response))
-    }
-
-    /// Replaces one action definition.
-    ///
-    /// # Errors
-    ///
-    /// Returns a mismatch, not-found, validation, or storage error.
-    pub async fn update_action(
-        &self,
-        expected_revision: u64,
-        id: &str,
-        action: IamActionInfo,
-    ) -> Result<(u64, IamActionInfo), PolicyHandlerError> {
-        Self::ensure_matching_id("action", id, &action.identifier)?;
-        let id = id.to_string();
-        let response = action.clone();
-        let revision = self
-            .mutate(expected_revision, move |policy| {
-                let current = policy
-                    .actions
-                    .iter_mut()
-                    .find(|candidate| candidate.identifier == id)
-                    .ok_or_else(|| Self::not_found("action", &id))?;
-                *current = action;
-                Ok(())
-            })
-            .await?
-            .revision;
-        Ok((revision, response))
-    }
-
-    /// Deletes one unreferenced action definition.
-    ///
-    /// # Errors
-    ///
-    /// Returns not-found, validation, or storage errors. A referenced action is rejected.
-    pub async fn delete_action(
-        &self,
-        expected_revision: u64,
-        id: &str,
-    ) -> Result<u64, PolicyHandlerError> {
-        let id = id.to_string();
-        Ok(self
-            .mutate(expected_revision, move |policy| {
-                if policy.roles.iter().any(|role| role.action_ids.contains(&id)) {
-                    return Err(PolicyHandlerError::Referenced {
-                        resource: "action",
-                        id,
-                        referenced_by: "a role",
-                    });
-                }
-                Self::remove_by_id("action", &mut policy.actions, &id, |item| &item.identifier)
-            })
-            .await?
-            .revision)
-    }
-
-    /// Creates one role.
-    ///
-    /// # Errors
-    ///
-    /// Returns a conflict, validation, or storage error.
-    pub async fn create_role(
-        &self,
-        expected_revision: u64,
-        role: IamRoleInfo,
-    ) -> Result<(u64, IamRoleInfo), PolicyHandlerError> {
-        let response = role.clone();
-        let revision = self
-            .mutate(expected_revision, move |policy| {
-                Self::ensure_absent(
-                    policy.roles.iter().map(|item| item.id.as_str()),
-                    "role",
-                    &role.id,
-                )?;
-                policy.roles.push(role);
-                Ok(())
-            })
-            .await?
-            .revision;
-        Ok((revision, response))
-    }
-
-    /// Replaces one role.
-    ///
-    /// # Errors
-    ///
-    /// Returns a mismatch, not-found, validation, or storage error.
-    pub async fn update_role(
-        &self,
-        expected_revision: u64,
-        id: &str,
-        role: IamRoleInfo,
-    ) -> Result<(u64, IamRoleInfo), PolicyHandlerError> {
-        Self::ensure_matching_id("role", id, &role.id)?;
-        let id = id.to_string();
-        let response = role.clone();
-        let revision = self
-            .mutate(expected_revision, move |policy| {
-                let current = policy
-                    .roles
-                    .iter_mut()
-                    .find(|candidate| candidate.id == id)
-                    .ok_or_else(|| Self::not_found("role", &id))?;
-                *current = role;
-                Ok(())
-            })
-            .await?
-            .revision;
-        Ok((revision, response))
-    }
-
-    /// Deletes one unreferenced role.
-    ///
-    /// # Errors
-    ///
-    /// Returns not-found, validation, or storage errors. A referenced role is rejected.
-    pub async fn delete_role(
-        &self,
-        expected_revision: u64,
-        id: &str,
-    ) -> Result<u64, PolicyHandlerError> {
-        let id = id.to_string();
-        Ok(self
-            .mutate(expected_revision, move |policy| {
-                if policy.role_bindings.iter().any(|binding| binding.role_id == id) {
-                    return Err(PolicyHandlerError::Referenced {
-                        resource: "role",
-                        id,
-                        referenced_by: "a role binding",
-                    });
-                }
-                Self::remove_by_id("role", &mut policy.roles, &id, |item| &item.id)
-            })
-            .await?
-            .revision)
-    }
-
-    /// Atomically validates and replaces the complete policy using revision CAS.
-    ///
-    /// # Errors
-    ///
-    /// Returns validation, revision-conflict, or storage errors.
-    pub async fn replace(
-        &self,
-        expected_revision: u64,
-        policy: IamPolicyInfo,
-    ) -> Result<IamPolicyInfo, PolicyHandlerError> {
-        if expected_revision != policy.revision {
-            return Err(PolicyHandlerError::InvalidRequest(
-                "If-Match must equal the policy revision in the request body".to_string(),
-            ));
+    async fn authorize_simulation(&self, request: &AuthorizationRequest) -> AuthorizationDecision {
+        let denied = || AuthorizationDecision {
+            allowed: false,
+            reason: "no effective policy binding permits this operation".into(),
+            role_binding_id: None,
+        };
+        let Some(policy_access) = &self.policy_access else { return denied() };
+        let mut principals = request.group_principal_ids.clone();
+        principals.push(request.principal_id.clone());
+        let context = authguard_common::model::PolicyRequestContext {
+            method: request.context.request_method.clone().unwrap_or_default(),
+            query: None,
+            headers: &axum::http::HeaderMap::new(),
+            http_context_verified: false,
+            subject: None,
+            source_ip: None,
+            secure_transport: None,
+            environment: policy_access.config.environment.clone(),
+            now: chrono::Utc::now(),
+        };
+        match policy_access.authorize_policy(&request.resource_urn, &context, &principals).await {
+            Ok(Some((scope, _, _))) if scope == request.action => AuthorizationDecision {
+                allowed: true,
+                reason: "matched policy binding".into(),
+                role_binding_id: None,
+            },
+            _ => denied(),
         }
-        let _guard = self.write_lock.lock().await;
-        self.require_revision(expected_revision)?;
-        self.require_active_binding_principals(&policy).await?;
-        self.persist_and_publish(expected_revision, policy).await
     }
 
-    /// Clears every action, role, and role binding in one transaction.
+    /// Verifies that the policy repository can be reached.
     ///
     /// # Errors
-    ///
-    /// Returns a revision-conflict or storage error without publishing a partial catalog.
-    pub async fn reset(&self, expected_revision: u64) -> Result<u64, PolicyHandlerError> {
-        let replacement = self
-            .mutate(expected_revision, |policy| {
-                policy.actions.clear();
-                policy.roles.clear();
-                policy.role_bindings.clear();
-                Ok(())
-            })
-            .await?;
-        Ok(replacement.revision)
-    }
-
-    #[must_use]
-    pub fn authorize(&self, request: &AuthorizationRequest) -> AuthorizationDecision {
-        self.runtime.authorize(request)
-    }
-
-    #[must_use]
-    pub(crate) fn compiled_catalog(&self) -> Arc<CompiledPolicy> {
-        self.runtime.catalog()
-    }
-
-    /// Verifies durable authorization storage connectivity.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the repository cannot be reached.
+    /// Returns a storage connectivity error.
     pub async fn readiness(&self) -> anyhow::Result<()> {
-        self.repository.ping().await?;
-        Ok(())
-    }
-
-    async fn require_active_principal(&self, id: &str) -> Result<(), PolicyHandlerError> {
-        let principal = self
-            .principals
-            .get(id)
-            .await
-            .map_err(PolicyHandlerError::Storage)?
-            .ok_or_else(|| Self::not_found("principal", id))?;
-        if principal.status == PrincipalStatus::Disabled {
-            return Err(PolicyHandlerError::PrincipalDisabled(id.to_string()));
-        }
-        Ok(())
-    }
-
-    async fn require_active_binding_principals(
-        &self,
-        policy: &IamPolicyInfo,
-    ) -> Result<(), PolicyHandlerError> {
-        let mut principal_ids = policy
-            .role_bindings
-            .iter()
-            .map(|binding| binding.principal_id.as_str())
-            .collect::<std::collections::BTreeSet<_>>();
-        while let Some(principal_id) = principal_ids.pop_first() {
-            self.require_active_principal(principal_id).await?;
-        }
-        Ok(())
-    }
-
-    async fn mutate(
-        &self,
-        expected_revision: u64,
-        mutation: impl FnOnce(&mut IamPolicyInfo) -> Result<(), PolicyHandlerError>,
-    ) -> Result<IamPolicyInfo, PolicyHandlerError> {
-        let _guard = self.write_lock.lock().await;
-        let current = self.require_revision(expected_revision)?;
-        let mut replacement = current;
-        mutation(&mut replacement)?;
-        self.persist_and_publish(expected_revision, replacement).await
-    }
-
-    async fn persist_and_publish(
-        &self,
-        expected_revision: u64,
-        policy: IamPolicyInfo,
-    ) -> Result<IamPolicyInfo, PolicyHandlerError> {
-        let replacement_revision = expected_revision.checked_add(1).ok_or_else(|| {
-            PolicyHandlerError::Storage(anyhow::anyhow!("policy revision overflow"))
-        })?;
-        let catalog =
-            PolicyRuntime::prepare_replacement(policy, replacement_revision).map_err(|error| {
-                self.metrics.record_policy_reload(false);
-                tracing::warn!(
-                    authguard.policy.expected_revision = expected_revision,
-                    authguard.policy.replacement_revision = replacement_revision,
-                    %error,
-                    "rejected invalid authorization policy mutation"
-                );
-                PolicyHandlerError::InvalidPolicy(error)
-            })?;
-        self.repository.replace(catalog.policy()).await.map_err(|error| {
-            tracing::error!(
-                authguard.policy.expected_revision = expected_revision,
-                %error,
-                "failed to persist authorization catalog mutation"
-            );
-            PolicyHandlerError::Storage(error)
-        })?;
-        self.runtime.install(catalog.clone());
-        self.metrics.record_policy_reload(true);
-        self.metrics.set_policy_revision(catalog.policy().revision);
-        tracing::info!(
-            authguard.policy.previous_revision = expected_revision,
-            authguard.policy.revision = catalog.policy().revision,
-            authguard.policy.action_count = catalog.policy().actions.len(),
-            authguard.policy.role_count = catalog.policy().roles.len(),
-            authguard.policy.role_binding_count = catalog.policy().role_bindings.len(),
-            "authorization policy mutation persisted and published"
-        );
-        Ok(catalog.policy().clone())
-    }
-
-    fn require_revision(
-        &self,
-        expected_revision: u64,
-    ) -> Result<IamPolicyInfo, PolicyHandlerError> {
-        let current = self.catalog();
-        if current.revision != expected_revision {
-            tracing::warn!(
-                authguard.policy.expected_revision = expected_revision,
-                authguard.policy.runtime_revision = current.revision,
-                "rejected stale authorization policy mutation"
-            );
-            return Err(PolicyHandlerError::RevisionConflict {
-                expected: expected_revision,
-                actual: current.revision,
-            });
-        }
-        Ok(current)
-    }
-
-    fn ensure_absent<'a>(
-        ids: impl IntoIterator<Item = &'a str>,
-        resource: &'static str,
-        id: &str,
-    ) -> Result<(), PolicyHandlerError> {
-        if ids.into_iter().any(|candidate| candidate == id) {
-            return Err(PolicyHandlerError::AlreadyExists { resource, id: id.to_string() });
-        }
-        Ok(())
-    }
-
-    fn ensure_matching_id(
-        resource: &'static str,
-        path_id: &str,
-        body_id: &str,
-    ) -> Result<(), PolicyHandlerError> {
-        if path_id == body_id {
-            return Ok(());
-        }
-        Err(PolicyHandlerError::IdMismatch {
-            resource,
-            path_id: path_id.to_string(),
-            body_id: body_id.to_string(),
-        })
-    }
-
-    fn not_found(resource: &'static str, id: &str) -> PolicyHandlerError {
-        PolicyHandlerError::NotFound { resource, id: id.to_string() }
-    }
-
-    fn find_item<T>(
-        policy_revision: u64,
-        items: Vec<T>,
-        resource: &'static str,
-        id: &str,
-        item_id: impl Fn(&T) -> &str,
-    ) -> Result<ResourceItem<T>, PolicyHandlerError> {
-        items
-            .into_iter()
-            .find(|item| item_id(item) == id)
-            .map(|resource| ResourceItem { policy_revision, resource })
-            .ok_or_else(|| Self::not_found(resource, id))
-    }
-
-    fn remove_by_id<T>(
-        resource: &'static str,
-        values: &mut Vec<T>,
-        id: &str,
-        value_id: impl Fn(&T) -> &str,
-    ) -> Result<(), PolicyHandlerError> {
-        let previous_len = values.len();
-        values.retain(|value| value_id(value) != id);
-        if values.len() == previous_len {
-            return Err(Self::not_found(resource, id));
-        }
-        Ok(())
+        self.repository.ping().await
     }
 }

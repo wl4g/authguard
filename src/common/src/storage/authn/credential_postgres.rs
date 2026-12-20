@@ -23,13 +23,13 @@ impl CredentialRepository for AuthnPostgresRepository {
         let principal = self.activation_owner(activation, &mut transaction).await?;
         let principal_id = parse_id(&principal.id)?;
         let password_exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM iam_credential WHERE principal_id = $1 AND kind = 'password' AND revoked_at IS NULL)"
+            "SELECT EXISTS(SELECT 1 FROM iam_authn_credential WHERE principal_id = $1 AND kind = 'password' AND revoked_at IS NULL)"
         ).bind(principal_id).fetch_one(&mut *transaction).await.map_err(map_error)?;
         if password_exists {
             return Err(CredentialRepositoryError::KeyConflict);
         }
         let factors: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM iam_credential WHERE principal_id = $1 AND kind = 'totp' AND revoked_at IS NULL"
+            "SELECT count(*) FROM iam_authn_credential WHERE principal_id = $1 AND kind = 'totp' AND revoked_at IS NULL"
         ).bind(principal_id).fetch_one(&mut *transaction).await.map_err(map_error)?;
         if activation.totp.is_some() {
             if factors != 0 {
@@ -41,7 +41,7 @@ impl CredentialRepository for AuthnPostgresRepository {
                 .as_deref()
                 .ok_or(CredentialRepositoryError::ActivationRejected)?;
             let active: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM iam_credential WHERE id = $1 AND principal_id = $2 AND kind = 'totp' AND revoked_at IS NULL)"
+                "SELECT EXISTS(SELECT 1 FROM iam_authn_credential WHERE id = $1 AND principal_id = $2 AND kind = 'totp' AND revoked_at IS NULL)"
             ).bind(parse_id(factor)?).bind(principal_id).fetch_one(&mut *transaction).await.map_err(map_error)?;
             if !active {
                 return Err(CredentialRepositoryError::ActivationRejected);
@@ -49,11 +49,11 @@ impl CredentialRepository for AuthnPostgresRepository {
         }
         let claims = serde_json::to_value(&activation.identity.claims)
             .map_err(|error| CredentialRepositoryError::Backend(error.to_string()))?;
-        sqlx::query("INSERT INTO iam_principal_identity(id, principal_id, provider, issuer, subject, claims, last_authenticated_at) VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)")
+        sqlx::query("INSERT INTO iam_authn_principal_link(id, principal_id, provider, issuer, subject, claims, last_authenticated_at) VALUES ($1, $2, $3, $4, $5, $6, (floor(extract(epoch FROM CURRENT_TIMESTAMP) * 1000)::BIGINT))")
             .bind(crate::utils::new_uuid()).bind(principal_id)
             .bind(&activation.identity.provider).bind(&activation.identity.issuer).bind(&activation.identity.subject).bind(claims)
             .execute(&mut *transaction).await.map_err(map_error)?;
-        sqlx::query("INSERT INTO iam_credential(id, principal_id, identity_provider, identity_issuer, identity_subject, kind, credential_key, secret_data) VALUES ($1, $2, $3, $4, $5, 'password', $6, $7)")
+        sqlx::query("INSERT INTO iam_authn_credential(id, principal_id, identity_provider, identity_issuer, identity_subject, kind, credential_key, secret_data) VALUES ($1, $2, $3, $4, $5, 'password', $6, $7)")
             .bind(parse_id(&activation.password_id)?).bind(principal_id)
             .bind(&activation.identity.provider).bind(&activation.identity.issuer).bind(&activation.identity.subject)
             .bind(&activation.email).bind(&activation.password_hash)
@@ -62,7 +62,7 @@ impl CredentialRepository for AuthnPostgresRepository {
             let counter = i64::try_from(totp.counter)
                 .map_err(|_| CredentialRepositoryError::ActivationRejected)?;
             let data = serde_json::json!({"lastCounter": counter});
-            sqlx::query("INSERT INTO iam_credential(id, principal_id, kind, secret_data, credential_data) VALUES ($1, $2, 'totp', $3, $4)")
+            sqlx::query("INSERT INTO iam_authn_credential(id, principal_id, kind, secret_data, credential_data) VALUES ($1, $2, 'totp', $3, $4)")
                 .bind(parse_id(&totp.id)?).bind(principal_id).bind(&totp.encrypted_secret).bind(data)
                 .execute(&mut *transaction).await.map_err(map_error)?;
         }
@@ -79,8 +79,8 @@ impl CredentialRepository for AuthnPostgresRepository {
         let row = sqlx::query(
             "SELECT i.provider, i.issuer, i.subject, i.claims, c.id, c.kind, \
                     c.credential_key, c.secret_data, c.credential_data \
-             FROM iam_credential c \
-             JOIN iam_principal_identity i \
+             FROM iam_authn_credential c \
+             JOIN iam_authn_principal_link i \
                ON i.provider = c.identity_provider \
               AND i.issuer = c.identity_issuer \
               AND i.subject = c.identity_subject \
@@ -104,7 +104,7 @@ impl CredentialRepository for AuthnPostgresRepository {
         let rows = sqlx::query(
             "SELECT id, identity_provider, identity_issuer, identity_subject, kind, \
                     credential_key, secret_data, credential_data \
-             FROM iam_credential \
+             FROM iam_authn_credential \
              WHERE identity_provider = $1 AND identity_issuer = $2 AND identity_subject = $3 \
                AND kind = $4 AND revoked_at IS NULL ORDER BY created_at, id",
         )
@@ -130,7 +130,7 @@ impl CredentialRepository for AuthnPostgresRepository {
                 CredentialRepositoryError::Backend("credential owner does not exist".into())
             })?;
         sqlx::query(
-            "INSERT INTO iam_credential(\
+            "INSERT INTO iam_authn_credential(\
                 id, principal_id, identity_provider, identity_issuer, identity_subject, kind, \
                 credential_key, secret_data, credential_data\
              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
@@ -157,8 +157,8 @@ impl CredentialRepository for AuthnPostgresRepository {
         credential_data: &serde_json::Value,
     ) -> Result<bool, CredentialRepositoryError> {
         let result = sqlx::query(
-            "UPDATE iam_credential \
-             SET credential_data = $1, updated_at = CURRENT_TIMESTAMP \
+            "UPDATE iam_authn_credential \
+             SET credential_data = $1, updated_at = (floor(extract(epoch FROM CURRENT_TIMESTAMP) * 1000)::BIGINT) \
              WHERE id = $3 AND revoked_at IS NULL \
                AND credential_data::jsonb = $2::jsonb",
         )
@@ -180,10 +180,10 @@ impl CredentialRepository for AuthnPostgresRepository {
             CredentialRepositoryError::Backend("TOTP counter is out of range".into())
         })?;
         let result = sqlx::query(
-            "UPDATE iam_credential \
+            "UPDATE iam_authn_credential \
              SET credential_data = JSONB_SET(COALESCE(credential_data, '{}')::jsonb, \
                                               '{lastCounter}', TO_JSONB($1::bigint))::json, \
-                 updated_at = CURRENT_TIMESTAMP \
+                 updated_at = (floor(extract(epoch FROM CURRENT_TIMESTAMP) * 1000)::BIGINT) \
              WHERE id = $2 AND kind = 'totp' AND revoked_at IS NULL \
                AND COALESCE((credential_data->>'lastCounter')::bigint, -1) < $1",
         )
@@ -200,7 +200,7 @@ impl CredentialRepository for AuthnPostgresRepository {
         principal_id: &str,
     ) -> Result<Vec<TotpCredential>, CredentialRepositoryError> {
         sqlx::query_as(
-            "SELECT id, secret_data FROM iam_credential \
+            "SELECT id, secret_data FROM iam_authn_credential \
              WHERE kind = 'totp' AND principal_id = $1 AND revoked_at IS NULL \
              ORDER BY created_at, id LIMIT 8",
         )
@@ -222,7 +222,7 @@ impl CredentialRepository for AuthnPostgresRepository {
         })?;
         let data = serde_json::json!({"lastCounter": counter});
         sqlx::query(
-            "INSERT INTO iam_credential(id, kind, principal_id, secret_data, credential_data) \
+            "INSERT INTO iam_authn_credential(id, kind, principal_id, secret_data, credential_data) \
              VALUES ($1, 'totp', $2, $3, $4)",
         )
         .bind(parse_id(id)?)

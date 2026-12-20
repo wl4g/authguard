@@ -4,7 +4,7 @@ use anyhow::Context as _;
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use sqlx::Postgres;
 
-use super::{IAM_SCHEMA_LOCK, POSTGRES_IAM_BOOTSTRAP_DML, POSTGRES_IAM_SCHEMA_DDL};
+use super::migration::PostgresMigrator;
 use crate::config::PostgresProperties;
 
 /// Shared `PostgreSQL` infrastructure used by entity-specific repositories.
@@ -92,22 +92,7 @@ impl PostgresRepository {
             .connect_with(options)
             .await
             .context("connect to IAM database")?;
-        let mut initialization =
-            pool.begin().await.context("begin PostgreSQL IAM initialization")?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(IAM_SCHEMA_LOCK)
-            .execute(&mut *initialization)
-            .await
-            .context("serialize PostgreSQL IAM initialization")?;
-        sqlx::raw_sql(POSTGRES_IAM_SCHEMA_DDL)
-            .execute(&mut *initialization)
-            .await
-            .context("initialize PostgreSQL IAM schema")?;
-        sqlx::raw_sql(POSTGRES_IAM_BOOTSTRAP_DML)
-            .execute(&mut *initialization)
-            .await
-            .context("initialize PostgreSQL IAM bootstrap data")?;
-        initialization.commit().await.context("commit PostgreSQL IAM initialization")?;
+        PostgresMigrator::migrate(&pool).await.context("migrate Postgres IAM database")?;
         Ok(Self { pool })
     }
 }

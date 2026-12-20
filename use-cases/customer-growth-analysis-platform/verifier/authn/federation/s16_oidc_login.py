@@ -110,7 +110,7 @@ class E2ES16OidcLoginVerifier(AuthnProtocolVerifier):
                 page.goto(
                     self.authn_issuer + "/auth/login?return_to=/auth/account/security"
                 )
-                page.get_by_test_id("login-provider-oidc").click()
+                page.get_by_test_id("login-provider-oidc").click(timeout=60000)
                 page.locator("#username").fill("authn-protocol-tester", timeout=60000)
                 page.locator("#password").fill("authn-protocol-tester-password")
                 page.locator("#kc-login").click()

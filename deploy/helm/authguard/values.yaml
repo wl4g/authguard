@@ -225,11 +225,12 @@ redis_cluster:
 # Credential sources contain one role-specific KEY=VALUE payload per service.
 # Each service reads one projected role env file under /run/secret/authguard.
 secrets:
-  provider: kubernetes  # kubernetes | gcp | aws | vault
+  provider: kubernetes  # kubernetes | gcp | aws | azure | alicloud | vault
   kubernetes:
     authnSecretName: authguard-authn-secrets
     authzSecretName: authguard-authz-secrets
   gcp:
+    providerName: gcp  # gcp (open-source CSI) | gke (managed add-on)
     # Full Secret Manager resource names, including the desired version.
     authnSecretName: ""
     authzSecretName: ""
@@ -237,23 +238,37 @@ secrets:
     region: ""
     authnSecretName: ""
     authzSecretName: ""
+  azure:
+    vaultName: ""
+    tenantId: ""
+    authnSecretName: ""
+    authzSecretName: ""
+    # May be supplied by the role ServiceAccount workload identity annotation instead.
+    authnClientId: ""
+    authzClientId: ""
+  alicloud:
+    kmsInstanceId: ""
+    authnSecretName: ""
+    authzSecretName: ""
   vault:
-    # KV v2 paths; each secret's data.env is the role-specific KEY=VALUE payload.
+    # KV API paths; each secret's env field contains the role-specific KEY=VALUE payload.
     authnSecretName: ""
     authzSecretName: ""
     authnRole: ""
     authzRole: ""
+    authnKvVersion: 2
+    authzKvVersion: 2
 
 # AuthN and AuthZ deployment knobs share one product root. Runtime settings
 # remain in the single authguard-config payload below.
 authguard:
-  # Deployment environment for entitlement conditions and optional catalog overrides.
+  # Deployment environment used in policy conditions.
   environment: dev
-  entitlement:
-    # Mount path of the L1 definitions inside AuthZ.
-    mountPath: /etc/authz/entitlement.yaml
+  policyManifest:
+    # Mount path of the AuthGuard system policy manifest inside AuthZ.
+    mountPath: /etc/authz/manifest/authguard-authz.v1.policy.yaml
   # Shared application identities, trusted hosts and Hosted Login presentation.
-  applications: {}
+  backend-apps: {}
   # Process-level diagnostics shared by AuthN and AuthZ. These endpoints are
   # internal and never routed through the public Gateway.
   mgmt:
@@ -467,11 +482,6 @@ authguard:
     # The Generic Application Storage database configuration.
     storage:
       provider: Postgres
-      bootstrap_policy:
-        revision: 0
-        actions: []
-        roles: []
-        role_bindings: []
       sqlite:
         url: "sqlite:///tmp/authguard.db"
         max_connections: 1
@@ -872,6 +882,7 @@ authguard:
                 enabled: true
                 trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_QQ_TLS_CA}
     authz:
+      # system_binding_manifest: /etc/authz/manifest/authguard-authz.v1.binding.yaml
       principal_discovery:
         # The principal discovery of LDAP configuration.
         ldap:
@@ -988,22 +999,13 @@ authguard:
           allow_insecure_http: false
       # JWT verification belongs to the Gateway; every Principal must still exist
       # and be active in canonical IAM storage before authorization can succeed.
-      identity:
-        token_header: authorization
-        principal_id_claim: principal_id
-        principal_kind_claim: principal_kind
-        groups_claim: authguard_group_ids
       # The consumes scope granted URNs resources APIs for biz apps.
-      entitlement:
+      policy:
         enabled: false
         environment: dev
-        schema_file: /etc/authz/schema/entitlement.v1.schema.json
-        definitions_file: /etc/authz/entitlement.yaml
-        bootstrap_approvers: [019c3a51-0000-7000-8000-000000000001]
-        tls:
-          enabled: true
-          trust_ca_cert_base64: "${AG_AUTHZ_ENTITLEMENT_TLS_CA}"
-        request_timeout: 3s
+        request_config:
+          max_duration_seconds: 3600
+        public_key_base64: "${AG_AUTHZ_CANONICAL_TOKEN_PUBLIC_KEY_BASE64}"
       scope_delivery:
         direct_urn_limit: 32
         max_direct_header_bytes: 8192

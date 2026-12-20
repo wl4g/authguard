@@ -105,13 +105,6 @@ static_resources:
                           route: { cluster: web }
                           typed_per_filter_config: *public_filters
                         - match:
-                            path: /auth/profile
-                            headers:
-                              - name: ":method"
-                                string_match: { exact: GET }
-                          route: { cluster: web }
-                          typed_per_filter_config: *public_filters
-                        - match:
                             prefix: /auth/assets/
                             headers:
                               - name: ":method"
@@ -138,25 +131,35 @@ static_resources:
                       routes:
                         - match: { prefix: /customer-growth/jobs }
                           route: { cluster: go_sqlx }
+                        - match: { prefix: /customer-growth/workspace/ }
+                          route: { cluster: go_sqlx }
                     - name: rust_sqlx
                       domains: [e2e-authguard-rust-sqlx.customer-growth.local]
                       routes:
                         - match: { prefix: /customer-growth/jobs }
+                          route: { cluster: rust_sqlx }
+                        - match: { prefix: /customer-growth/workspace/ }
                           route: { cluster: rust_sqlx }
                     - name: python_sqlalchemy
                       domains: [e2e-authguard-python-sqlalchemy.customer-growth.local]
                       routes:
                         - match: { prefix: /customer-growth/jobs }
                           route: { cluster: python_sqlalchemy }
+                        - match: { prefix: /customer-growth/workspace/ }
+                          route: { cluster: python_sqlalchemy }
                     - name: spring_jdbc
                       domains: [e2e-authguard-spring-jdbc.customer-growth.local]
                       routes:
                         - match: { prefix: /customer-growth/jobs }
                           route: { cluster: spring_jdbc }
+                        - match: { prefix: /customer-growth/workspace/ }
+                          route: { cluster: spring_jdbc }
                     - name: spring_jpa
                       domains: [e2e-authguard-spring-jpa.customer-growth.local]
                       routes:
                         - match: { prefix: /customer-growth/jobs }
+                          route: { cluster: spring_jpa }
+                        - match: { prefix: /customer-growth/workspace/ }
                           route: { cluster: spring_jpa }
                     - name: notification
                       domains: [e2e-authguard-notification.customer-growth.local]

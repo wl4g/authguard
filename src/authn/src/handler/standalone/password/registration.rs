@@ -155,7 +155,7 @@ impl PasswordStandaloneHandler {
         registration.check_rate("email", &email, ip).await.map_err(ApiError::registration)?;
         let config = AppConfig::get();
         let mut hosts = config
-            .applications
+            .backend_apps
             .values()
             .flat_map(|app| app.hosts.iter().cloned())
             .collect::<Vec<_>>();

@@ -16,6 +16,10 @@ from verifier.authn.authn_protocol import AuthnProtocolVerifier
 from verifier.authn.standalone.account import AccountEnrollment, AuthenticatorAppTotpOracle
 
 
+class TurnstileLoadTimeout(TimeoutError):
+    """The browser could not load the real Turnstile widget before submission."""
+
+
 class E2ES25AccountRegistrationVerifier(AuthnProtocolVerifier):
     scenario_id = "25"
     title = "Public registration (official Turnstile test keys), TLS SMTP and secure invitations"
@@ -39,8 +43,13 @@ class E2ES25AccountRegistrationVerifier(AuthnProtocolVerifier):
             with self._forward_service(self._envoy_proxy_service(), 8082) as port:
                 client = AccountEnrollment(self, port)
                 for principal in self.created:
-                    status, _, _ = client.request("/api/v1/principals/" + principal, None, admin=True, method="DELETE")
-                    assert status in (204, 404), status
+                    status, _, _ = client.request(
+                        "/api/v1/principals/" + principal,
+                        {"status": "DISABLED"},
+                        admin=True,
+                        method="PATCH",
+                    )
+                    assert status in (200, 404), status
 
     def email(self, purpose):
         return f"registration-{purpose}-{self.unique}@example.net"
@@ -105,13 +114,19 @@ class E2ES25AccountRegistrationVerifier(AuthnProtocolVerifier):
             # registration avoids reusing an email or bot proof after a gateway failure.
             for attempt in range(3):
                 email = self.email(f"public-{attempt}")
-                status, result, headers = self.public_form(port, email)
+                try:
+                    status, result, headers = self.public_form(port, email)
+                except TurnstileLoadTimeout:
+                    if attempt == 2:
+                        raise
+                    self.details.append(f"Registration form attempt {attempt + 1} timed out loading Turnstile")
+                    continue
                 if status not in (502, 503, 504):
                     break
                 self.details.append(f"Registration form attempt {attempt + 1} returned HTTP {status}")
             assert status == 202, (status, result)
             assert "Set-Cookie" not in headers and "principal" not in result
-            assert self.postgres_scalar(f"SELECT count(*) FROM iam_credential WHERE credential_key='{email}';") == "0"
+            assert self.postgres_scalar(f"SELECT count(*) FROM iam_authn_credential WHERE credential_key='{email}';") == "0"
             code = client.email_code(email)
             for _ in range(2):
                 status, info, headers = client.request("/auth/password/activation/info", {"code": code})
@@ -162,7 +177,16 @@ class E2ES25AccountRegistrationVerifier(AuthnProtocolVerifier):
                 page.on("console", lambda message: events.append({"event": "console", "type": message.type, "message": message.text}) if message.type == "error" else None)
                 page.goto(origin + "/auth/register", wait_until="domcontentloaded")
                 page.get_by_test_id("registration-email").fill(email)
-                expect(page.get_by_test_id("registration-submit")).to_be_enabled(timeout=60000)
+                try:
+                    expect(page.get_by_test_id("registration-submit")).to_be_enabled(timeout=60000)
+                except AssertionError as error:
+                    if any(
+                        event.get("url", "").startswith("https://challenges.cloudflare.com/")
+                        and event.get("error") == "net::ERR_TIMED_OUT"
+                        for event in events
+                    ):
+                        raise TurnstileLoadTimeout("Turnstile widget request timed out") from error
+                    raise
                 page.get_by_test_id("theme-dark").click()
                 page.get_by_test_id("locale-zh_CN").click()
                 expect(page.get_by_role("heading", name="创建账号", exact=True)).to_be_visible()
@@ -266,10 +290,10 @@ class E2ES25AccountRegistrationVerifier(AuthnProtocolVerifier):
             existing = client.invite(self.public_email, "Do not reset", self.public_principal)
             challenge = client.challenge(client.code(existing), "must not replace original password", "Do not reset")
             assert challenge["existingTotp"] and "secret" not in challenge and "uri" not in challenge
-            before = self.postgres_scalar(f"SELECT secret_data FROM iam_credential WHERE kind='password' AND principal_id='{self.public_principal}';")
+            before = self.postgres_scalar(f"SELECT secret_data FROM iam_authn_credential WHERE kind='password' AND principal_id='{self.public_principal}';")
             _, proof = AuthenticatorAppTotpOracle.next_code(self.public_secret, self.public_counter)
             assert client.request("/auth/password/activation/verify", {"challengeId": challenge["challengeId"], "totp": proof})[0] == 409
-            assert self.postgres_scalar(f"SELECT secret_data FROM iam_credential WHERE kind='password' AND principal_id='{self.public_principal}';") == before
+            assert self.postgres_scalar(f"SELECT secret_data FROM iam_authn_credential WHERE kind='password' AND principal_id='{self.public_principal}';") == before
             self.details.append("Expired or disabled recipients cannot acquire credentials; invitations never re-enable users, target WORKLOAD Principals, reset a password or replace an existing TOTP factor.")
 
     def modes(self):

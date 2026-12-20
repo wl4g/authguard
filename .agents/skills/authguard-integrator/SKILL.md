@@ -4,15 +4,15 @@ description: >-
   Integrate AuthGuard into a business service and its React application: discover and vendor
   the latest stable Helm Chart from GHCR, add an opt-in authguard-middleware.enabled lifecycle,
   configure AuthN/AuthZ/Web/Gateway/Application values and secrets, wire OIDC user and
-  workload-identity (private_key_jwt) clients and email-domain enterprise SSO, mount
-  partition-first resource entitlement catalogs, optionally add a Hosted Login theme,
+  workload-identity (private_key_jwt) clients and email-domain enterprise SSO, register
+  business policy URNs, optionally add a Hosted Login theme,
   validate disabled and enabled renders, and run an authorized Kubernetes deployment smoke test.
 ---
 
 # AuthGuard Integrator
 
 Integrate the complete AuthGuard release lifecycle into a business service and its React
-application, including OIDC user/workload identity and resource entitlements. Treat Hosted Login
+application, including OIDC user/workload identity and resource policies. Treat Hosted Login
 theme customization as an optional extension, not the purpose of the integration.
 
 ## React UI integration (default)
@@ -24,9 +24,9 @@ Management/Profile items (respect any requested subset), mount the employee Prof
 This is part of the default integration, not an optional snippet or a replacement for Hosted Login.
 If no React UI exists, report that fact and complete the applicable Chart work.
 
-For fine data access, follow [references/contract.md](references/contract.md) section 9: package
-partition-first L1 policy records and compile granted records into driver-bound row predicates with
-the AuthZ SDK entitlement scope entry points (`currentScopeForTable`/`compileEntitlementScope` and
+For fine data access, follow [references/contract.md](references/contract.md) section 9 to register
+project boundaries and import business policies through the authenticated JSON API. Compile effective bindings into driver-bound row predicates with
+the AuthZ SDK policy scope entry points (`currentScopeForTable`/`compilePolicyScope` and
 language equivalents); never concatenate URN values into SQL.
 
 For native user/workload authentication, also follow the OIDC section of
@@ -62,7 +62,7 @@ Business workloads mint and cache that token through `forWorkloadIdentity()` and
    child overrides accordingly, for example `authguard-middleware.authguard.authz.enabled`.
 6. Follow the TLS transport contract: HTTPS-only application routes plus HTTP-to-HTTPS redirects, verified TLS to all application backends,
    backend certificate/CA mounts, and TLS for gRPC ext_authz/scope resolution; no mTLS.
-   Configure host-derived `applications`, safe HTTPS return URIs, Gateway routes, protected
+   Configure host-derived `backend-apps`, safe HTTPS return URIs, Gateway routes, protected
    route labels, and namespace grants from the actual service topology. Route the browser-facing
    business Web workload through the same Gateway origin as `/auth/*`; never validate UI behavior
    through its NodePort, port-forward, or direct Service address. Keep the normal service release

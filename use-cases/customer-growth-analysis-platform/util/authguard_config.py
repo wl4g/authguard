@@ -10,12 +10,12 @@ from util.constant import E2EOtherDefinitions
 
 
 class E2EAuthguardConfig:
-    """Role-specific fault fixtures shared by registration and entitlement scenarios."""
+    """Role-specific fault fixtures shared by registration and policy_manifest scenarios."""
 
     @classmethod
     @contextmanager
     def temporary(
-        cls, case, updates, *, files=None, entitlement=None, roles=("authz",)
+        cls, case, updates, *, files=None, policy_manifest=None, roles=("authz",)
     ):
         infrastructure = case.infrastructure
         files = files or {}
@@ -23,7 +23,7 @@ class E2EAuthguardConfig:
             "authn": case.authguard_authn_service,
             "authz": case.authguard_authz_service,
         }
-        entitlement_configmap = case.authguard_release + "-entitlement"
+        policy_manifest_configmap = case.authguard_release + "-policy-manifest"
         if case.context.deployer == "docker":
             root = infrastructure.runtime_dir
             original = (root / "authguard.yaml").read_text()
@@ -31,9 +31,9 @@ class E2EAuthguardConfig:
                 name: (root / name).read_text() if (root / name).exists() else None
                 for name in files
             }
-            original_entitlement = (
-                (root / "entitlement.yaml").read_text()
-                if entitlement is not None and (root / "entitlement.yaml").exists()
+            original_policy_manifest = (
+                (root / "authguard-authz.v1.policy.yaml").read_text()
+                if policy_manifest is not None and (root / "authguard-authz.v1.policy.yaml").exists()
                 else None
             )
             specs = {}
@@ -46,19 +46,19 @@ class E2EAuthguardConfig:
             )["data"]
             original = data["authguard.yaml"]
             originals = {name: data.get(name) for name in files}
-            original_entitlement = None
-            if entitlement is not None:
-                original_entitlement = json.loads(
+            original_policy_manifest = None
+            if policy_manifest is not None:
+                original_policy_manifest = json.loads(
                     infrastructure.kubectl(
                         "get",
                         "configmap",
-                        entitlement_configmap,
+                        policy_manifest_configmap,
                         "-n",
                         case.namespace,
                         "-o",
                         "json",
                     ).output
-                )["data"]["entitlement.yaml"]
+                )["data"]["authguard-authz.v1.policy.yaml"]
             specs = {}
             for role in roles:
                 deployment = deployments[role]
@@ -76,7 +76,7 @@ class E2EAuthguardConfig:
         config = yaml.safe_load(original)
         E2EOtherDefinitions.merge(config, updates)
 
-        def install(text, assets, entitlement_text=None):
+        def install(text, assets, policy_manifest_text=None):
             if case.context.deployer == "docker":
                 (root / "authguard.yaml").write_text(text)
                 for name, value in assets.items():
@@ -85,8 +85,8 @@ class E2EAuthguardConfig:
                         path.unlink(missing_ok=True)
                     else:
                         path.write_text(value)
-                if entitlement_text is not None:
-                    (root / "entitlement.yaml").write_text(entitlement_text)
+                if policy_manifest_text is not None:
+                    (root / "authguard-authz.v1.policy.yaml").write_text(policy_manifest_text)
                 infrastructure._compose("restart", *roles)
                 for role in roles:
                     infrastructure._wait_for_http(
@@ -104,17 +104,17 @@ class E2EAuthguardConfig:
                     "-p",
                     patch,
                 )
-                if entitlement_text is not None:
+                if policy_manifest_text is not None:
                     infrastructure.kubectl(
                         "patch",
                         "configmap",
-                        entitlement_configmap,
+                        policy_manifest_configmap,
                         "-n",
                         case.namespace,
                         "--type=merge",
                         "-p",
                         json.dumps(
-                            {"data": {"entitlement.yaml": entitlement_text}}
+                            {"data": {"authguard-authz.v1.policy.yaml": policy_manifest_text}}
                         ),
                     )
                 for role in roles:
@@ -139,7 +139,16 @@ class E2EAuthguardConfig:
                         )
                     infrastructure.wait_for_deployment(deployment)
 
+            # Process readiness can precede the gateway's upstream health check.
+            probes = []
             if "authn" in roles:
+                probes.append(("/.well-known/authn.json", {}))
+            if "authz" in roles:
+                probes.append((
+                    "/auth/management/api/v1/status",
+                    {"Authorization": "Bearer " + E2EOtherDefinitions.AUTHGUARD_API_TOKEN},
+                ))
+            for path, headers in probes:
                 with case._forward_service(case._envoy_proxy_service(), 8082) as port:
                     deadline = time.monotonic() + 120
                     while time.monotonic() < deadline:
@@ -147,7 +156,8 @@ class E2EAuthguardConfig:
                             status, _ = case._http(
                                 port,
                                 E2EOtherDefinitions.AUTHN_HOST,
-                                "/.well-known/authn.json",
+                                path,
+                                headers=headers,
                             )
                             if status == 200:
                                 break
@@ -155,9 +165,7 @@ class E2EAuthguardConfig:
                             pass
                         time.sleep(0.2)
                     else:
-                        raise RuntimeError(
-                            "Gateway did not recover its AuthN metadata route"
-                        )
+                        raise RuntimeError(f"Gateway did not recover {path}")
 
         try:
             # A fault fixture fits the same single-replica resource envelope as production.
@@ -190,11 +198,11 @@ class E2EAuthguardConfig:
                     "-p",
                     json.dumps(patch),
                 )
-            install(yaml.safe_dump(config, sort_keys=False), files, entitlement)
+            install(yaml.safe_dump(config, sort_keys=False), files, policy_manifest)
             yield
         finally:
             try:
-                install(original, originals, original_entitlement)
+                install(original, originals, original_policy_manifest)
             finally:
                 for deployment, spec in specs.items():
                     original_aliases = spec["template"]["spec"].get("hostAliases")

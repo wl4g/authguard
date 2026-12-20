@@ -52,9 +52,10 @@ struct ApplicationTestData;
 impl ApplicationTestData {
     fn config() -> AppConfigProperties {
         AppConfigProperties {
-            applications: BTreeMap::from([(
+            backend_apps: BTreeMap::from([(
                 "example-app".to_string(),
                 ApplicationProperties {
+                    policy_service: None,
                     hosts: BTreeSet::from(["app.example.com".to_string()]),
                     display_name: "Example App".to_string(),
                     logo: "/auth/assets/themes/custom/example-app.svg".to_string(),

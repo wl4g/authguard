@@ -13,6 +13,7 @@ pub struct CustomerGrowthJobEntity {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomerGrowthJobQueryCriteria {
+    pub job_id: Option<String>,
     pub workspace_id: Option<String>,
     pub project_id: Option<String>,
     pub status: Option<String>,

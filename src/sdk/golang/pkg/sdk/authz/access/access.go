@@ -337,14 +337,7 @@ func ScopeForTable(
 			Actual:   requestAccess.Action,
 		}
 	}
-	if len(requestAccess.Grants.Entitlement) == 0 {
-		return util.CompileScope(
-			mapping,
-			requestAccess.Grants.AllowResourceURNs,
-			requestAccess.Grants.DenyResourceURNs,
-		)
-	}
-	scope, err := util.CompileEntitlementScope(requestAccess.Grants.Entitlement, table, mapping)
+	scope, err := util.CompilePolicyScope(requestAccess.Grants.Policies, table, mapping)
 	if err != nil {
 		return model.SqlScope{}, err
 	}
