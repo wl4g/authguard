@@ -16,6 +16,10 @@ from verifier.authn.authn_protocol import AuthnProtocolVerifier
 from verifier.authn.standalone.account import AccountEnrollment, AuthenticatorAppTotpOracle
 
 
+class TurnstileLoadTimeout(TimeoutError):
+    """The browser could not load the real Turnstile widget before submission."""
+
+
 class E2ES25AccountRegistrationVerifier(AuthnProtocolVerifier):
     scenario_id = "25"
     title = "Public registration (official Turnstile test keys), TLS SMTP and secure invitations"
@@ -110,7 +114,13 @@ class E2ES25AccountRegistrationVerifier(AuthnProtocolVerifier):
             # registration avoids reusing an email or bot proof after a gateway failure.
             for attempt in range(3):
                 email = self.email(f"public-{attempt}")
-                status, result, headers = self.public_form(port, email)
+                try:
+                    status, result, headers = self.public_form(port, email)
+                except TurnstileLoadTimeout:
+                    if attempt == 2:
+                        raise
+                    self.details.append(f"Registration form attempt {attempt + 1} timed out loading Turnstile")
+                    continue
                 if status not in (502, 503, 504):
                     break
                 self.details.append(f"Registration form attempt {attempt + 1} returned HTTP {status}")
@@ -167,7 +177,16 @@ class E2ES25AccountRegistrationVerifier(AuthnProtocolVerifier):
                 page.on("console", lambda message: events.append({"event": "console", "type": message.type, "message": message.text}) if message.type == "error" else None)
                 page.goto(origin + "/auth/register", wait_until="domcontentloaded")
                 page.get_by_test_id("registration-email").fill(email)
-                expect(page.get_by_test_id("registration-submit")).to_be_enabled(timeout=60000)
+                try:
+                    expect(page.get_by_test_id("registration-submit")).to_be_enabled(timeout=60000)
+                except AssertionError as error:
+                    if any(
+                        event.get("url", "").startswith("https://challenges.cloudflare.com/")
+                        and event.get("error") == "net::ERR_TIMED_OUT"
+                        for event in events
+                    ):
+                        raise TurnstileLoadTimeout("Turnstile widget request timed out") from error
+                    raise
                 page.get_by_test_id("theme-dark").click()
                 page.get_by_test_id("locale-zh_CN").click()
                 expect(page.get_by_role("heading", name="创建账号", exact=True)).to_be_visible()

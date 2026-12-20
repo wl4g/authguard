@@ -145,6 +145,16 @@ class BaseVerifier:
     def tls_context(self):
         return ssl.create_default_context(cafile=str(self.infrastructure.tls_ca_file))
 
+    @staticmethod
+    def policy_manifest(policies: list[dict]) -> dict:
+        return {
+            "schemaVersion": "v1",
+            "kind": "Policy",
+            "policyVersion": "v1",
+            "metadata": {"name": "customer-growth-policy-v1", "description": "E2E fixture policies."},
+            "data": {"policies": policies},
+        }
+
     def envoy_admin_url(self, port: int, path: str) -> str:
         # Kubernetes admin is loopback-only and reached through the API server tunnel.
         scheme = "https" if self.context.deployer == "docker" else "http"

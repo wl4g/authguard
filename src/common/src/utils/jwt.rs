@@ -3,12 +3,17 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use rsa::pkcs1::{DecodeRsaPublicKey, EncodeRsaPublicKey};
-use rsa::pkcs8::DecodePrivateKey;
+use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
 use rsa::signature::{SignatureEncoding, Signer as _, Verifier as _};
 use rsa::traits::PublicKeyParts;
 use rsa::{RsaPrivateKey, RsaPublicKey};
+use serde_json::Value;
 use sha2::Sha256;
 use thiserror::Error;
+
+use crate::model::AuthenticatedPrincipalContext;
+
+pub mod client_assertion;
 
 const JWT_HEADER: &str = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9";
 const MIN_RSA_BITS: usize = 2_048;
@@ -21,10 +26,78 @@ pub enum JwtError {
     InvalidTokenFormat,
     #[error("JWT signature is invalid")]
     InvalidSignature,
+    #[error("verification key must be an RSA public key of at least {MIN_RSA_BITS} bits")]
+    InvalidVerificationKey,
+    #[error("client JWK must contain a supported public signing key")]
+    InvalidClientKey,
 }
 
 #[derive(Clone)]
 pub struct JwtSigningKey(rsa::pkcs1v15::SigningKey<Sha256>);
+
+/// Claims of a canonical access token or browser session verified by `AuthGuard`.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct CanonicalToken {
+    #[serde(default)]
+    pub federated: bool,
+    pub principal: AuthenticatedPrincipalContext,
+    pub auth_time: u64,
+    pub expires_at: u64,
+    pub scope: String,
+    pub session_id: String,
+}
+
+/// Normalizes a PKCS#1 or `SubjectPublicKeyInfo` RSA public key to PKCS#1 PEM.
+///
+/// # Errors
+/// Rejects malformed or undersized RSA public keys.
+pub fn canonical_public_key(pem: &str) -> Result<String, JwtError> {
+    let key = RsaPublicKey::from_pkcs1_pem(pem)
+        .or_else(|_| RsaPublicKey::from_public_key_pem(pem))
+        .map_err(|_| JwtError::InvalidVerificationKey)?;
+    if key.n().bits() < MIN_RSA_BITS {
+        return Err(JwtError::InvalidVerificationKey);
+    }
+    key.to_pkcs1_pem(rsa::pkcs8::LineEnding::LF).map_err(|_| JwtError::InvalidVerificationKey)
+}
+
+/// Verifies a canonical token's signature, issuer, audience, purpose and expiration.
+///
+/// # Errors
+/// Rejects invalid signatures or canonical claims.
+pub fn verify_canonical_token<'a>(
+    public_key_pem: &str,
+    token: &str,
+    issuer: &str,
+    audiences: impl IntoIterator<Item = &'a str>,
+    token_use: &str,
+) -> Result<CanonicalToken, JwtError> {
+    let payload = verify(public_key_pem, token)?;
+    let claims: Value =
+        serde_json::from_slice(&payload).map_err(|_| JwtError::InvalidTokenFormat)?;
+    let principal = AuthenticatedPrincipalContext::from_verified_claims(&claims)
+        .map_err(|_| JwtError::InvalidTokenFormat)?;
+    let expires_at = claims["exp"].as_u64().ok_or(JwtError::InvalidTokenFormat)?;
+    let now = u64::try_from(chrono::Utc::now().timestamp()).unwrap_or_default();
+    if claims["sub"].as_str() != Some(principal.principal_id.as_str())
+        || claims["iss"].as_str() != Some(issuer)
+        || claims["authguard_token_use"].as_str() != Some(token_use)
+        || !audiences
+            .into_iter()
+            .any(|audience| principal.audiences.iter().any(|value| value == audience))
+        || expires_at <= now
+    {
+        return Err(JwtError::InvalidTokenFormat);
+    }
+    Ok(CanonicalToken {
+        federated: claims["authguard_session_federated"].as_str() == Some("true"),
+        principal,
+        auth_time: claims["auth_time"].as_u64().ok_or(JwtError::InvalidTokenFormat)?,
+        expires_at,
+        scope: claims["scope"].as_str().unwrap_or_default().to_string(),
+        session_id: claims["jti"].as_str().ok_or(JwtError::InvalidTokenFormat)?.to_string(),
+    })
+}
 
 /// Loads an RS256 signing key from PKCS#8 PEM.
 ///
@@ -136,13 +209,15 @@ fn verify_with_type(
     let signature = URL_SAFE_NO_PAD.decode(signature).map_err(|_| JwtError::InvalidTokenFormat)?;
     let signing_input =
         format!("{}.{payload}", header_segment.ok_or(JwtError::InvalidTokenFormat)?);
-    let verifying_key = rsa::pkcs1v15::VerifyingKey::<Sha256>::new(public);
-    let signature = rsa::pkcs1v15::Signature::try_from(signature.as_slice())
-        .map_err(|_| JwtError::InvalidTokenFormat)?;
-    verifying_key
-        .verify(signing_input.as_bytes(), &signature)
-        .map_err(|_| JwtError::InvalidSignature)?;
+    verify_rs256(public, signing_input.as_bytes(), &signature)?;
     URL_SAFE_NO_PAD.decode(payload).map_err(|_| JwtError::InvalidTokenFormat)
+}
+
+fn verify_rs256(public: RsaPublicKey, input: &[u8], signature: &[u8]) -> Result<(), JwtError> {
+    let verifying_key = rsa::pkcs1v15::VerifyingKey::<Sha256>::new(public);
+    let signature =
+        rsa::pkcs1v15::Signature::try_from(signature).map_err(|_| JwtError::InvalidTokenFormat)?;
+    verifying_key.verify(input, &signature).map_err(|_| JwtError::InvalidSignature)
 }
 
 /// Converts a registered RS256 public JWK into the canonical PEM representation.
@@ -150,14 +225,18 @@ fn verify_with_type(
 /// # Errors
 /// Rejects unsupported keys, unsafe key sizes and malformed components.
 pub fn public_key_from_jwk(jwk: &serde_json::Value) -> Result<String, JwtError> {
-    use rsa::pkcs1::EncodeRsaPublicKey as _;
-    use rsa::traits::PublicKeyParts as _;
     if jwk.get("kty").and_then(serde_json::Value::as_str) != Some("RSA")
         || jwk.get("alg").is_some_and(|alg| alg.as_str() != Some("RS256"))
         || jwk.get("use").is_some_and(|usage| usage.as_str() != Some("sig"))
     {
         return Err(JwtError::InvalidSigningKey);
     }
+    rsa_public_key_from_jwk(jwk)?
+        .to_pkcs1_pem(rsa::pkcs1::LineEnding::LF)
+        .map_err(|_| JwtError::InvalidSigningKey)
+}
+
+fn rsa_public_key_from_jwk(jwk: &Value) -> Result<RsaPublicKey, JwtError> {
     let component = |name| {
         jwk.get(name)
             .and_then(serde_json::Value::as_str)
@@ -168,8 +247,8 @@ pub fn public_key_from_jwk(jwk: &serde_json::Value) -> Result<String, JwtError> 
     };
     let key = RsaPublicKey::new(component("n")?, component("e")?)
         .map_err(|_| JwtError::InvalidSigningKey)?;
-    if key.n().bits() < 2048 || key.n().bits() > 8192 {
+    if !(MIN_RSA_BITS..=8192).contains(&key.n().bits()) {
         return Err(JwtError::InvalidSigningKey);
     }
-    key.to_pkcs1_pem(rsa::pkcs1::LineEnding::LF).map_err(|_| JwtError::InvalidSigningKey)
+    Ok(key)
 }

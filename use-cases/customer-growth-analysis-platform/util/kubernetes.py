@@ -532,59 +532,65 @@ class E2EKubernetesDeployer(E2EProcessHelper.Deployment):
         process: subprocess.Popen | None = None
         forwarded_port = 0
         failures: list[str] = []
-        diagnostics = tempfile.TemporaryFile(mode="w+t")
-        for attempt in range(1, 4):
-            diagnostics.seek(0); diagnostics.truncate()
-            forwarded_port = self.free_port()
-            process = subprocess.Popen(
-                (
-                    "kubectl",
-                    "port-forward",
-                    "--address=127.0.0.1",
-                    "-n",
-                    self.namespace,
-                    resource,
-                    f"{forwarded_port}:{remote_port}",
-                ),
-                cwd=self.project_root,
-                env={**os.environ, **self.environment},
-                stdout=subprocess.DEVNULL,
-                stderr=diagnostics,
-                text=True,
-            )
-            try:
-                self._wait_for_port(process, forwarded_port)
-                break
-            except RuntimeError as error:
-                process.terminate()
-                process.wait(timeout=5)
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            (Path(directory) / "port-forward.log").open("w") as startup_log,
+            tempfile.TemporaryFile(mode="w+t") as diagnostics,
+        ):
+            for attempt in range(1, 4):
                 diagnostics.seek(0)
-                stderr = diagnostics.read().strip()
-                failures.append(f"attempt {attempt}: {error}; {stderr or 'no stderr'}")
-                process = None
-                time.sleep(0.2)
-        if process is None:
-            diagnostics.close()
-            raise RuntimeError(
-                f"kubectl port-forward {resource}:{remote_port} failed after 3 attempts: "
-                + " | ".join(failures)
-            )
-        try:
-            yield forwarded_port
-        except Exception as failure:
-            diagnostics.flush(); diagnostics.seek(0)
-            output = diagnostics.read().strip()
-            if output:
-                raise RuntimeError(f"{resource}:{remote_port}: {failure}; port-forward: {output[-4000:]}") from failure
-            raise
-        finally:
-            process.terminate()
+                diagnostics.truncate()
+                startup_log.seek(0)
+                startup_log.truncate()
+                forwarded_port = self.free_port()
+                process = subprocess.Popen(
+                    (
+                        "kubectl",
+                        "port-forward",
+                        "--address=127.0.0.1",
+                        "-n",
+                        self.namespace,
+                        resource,
+                        f"{forwarded_port}:{remote_port}",
+                    ),
+                    cwd=self.project_root,
+                    env={**os.environ, **self.environment},
+                    stdout=startup_log,
+                    stderr=diagnostics,
+                    text=True,
+                )
+                try:
+                    self._wait_for_port(process, forwarded_port, Path(startup_log.name))
+                    break
+                except RuntimeError as error:
+                    process.terminate()
+                    process.wait(timeout=5)
+                    diagnostics.seek(0)
+                    stderr = diagnostics.read().strip()
+                    failures.append(f"attempt {attempt}: {error}; {stderr or 'no stderr'}")
+                    process = None
+                    time.sleep(0.2)
+            if process is None:
+                raise RuntimeError(
+                    f"kubectl port-forward {resource}:{remote_port} failed after 3 attempts: "
+                    + " | ".join(failures)
+                )
             try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
-            diagnostics.close()
+                yield forwarded_port
+            except Exception as failure:
+                diagnostics.flush()
+                diagnostics.seek(0)
+                output = diagnostics.read().strip()
+                if output:
+                    raise RuntimeError(f"{resource}:{remote_port}: {failure}; port-forward: {output[-4000:]}") from failure
+                raise
+            finally:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
 
     def _local_image_loader(self) -> E2EKubernetesDeployer._LocalImageLoader:
         if self._image_loader is None:
@@ -672,16 +678,15 @@ class E2EKubernetesDeployer(E2EProcessHelper.Deployment):
         return f"{service}.{self.namespace}.svc.cluster.local"
 
     @staticmethod
-    def _wait_for_port(process: subprocess.Popen, port: int) -> None:
+    def _wait_for_port(process: subprocess.Popen, port: int, startup_log: Path) -> None:
+        ready = f"Forwarding from 127.0.0.1:{port} -> "
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             if process.poll() is not None:
                 raise RuntimeError("kubectl port-forward exited before becoming ready")
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.5):
-                    return
-            except OSError:
-                time.sleep(0.2)
+            if ready in startup_log.read_text(encoding="utf-8"):
+                return
+            time.sleep(0.2)
         raise RuntimeError("timed out waiting for kubectl port-forward")
 
     def cleanup(self) -> None:

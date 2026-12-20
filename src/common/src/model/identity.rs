@@ -28,7 +28,7 @@ pub struct AuthenticatedPrincipalContext {
     pub acr: Option<String>,
     #[serde(default)]
     pub amr: Vec<String>,
-    /// Service audiences granted by active entitlement records.
+    /// Audiences carried by the canonical token.
     #[serde(default)]
     pub audiences: Vec<String>,
     /// Partition claims carried by the canonical token.
@@ -40,9 +40,6 @@ pub struct AuthenticatedPrincipalContext {
     /// Region claims carried by the canonical token.
     #[serde(default)]
     pub regions: Vec<String>,
-    /// Entitlement policy record scopes carried by the canonical token.
-    #[serde(default)]
-    pub scopes: Vec<String>,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -107,6 +104,10 @@ impl AuthenticatedPrincipalContext {
             .map_err(|_| IdentityError::InvalidBase64)?;
         let value: Value =
             serde_json::from_slice(&payload).map_err(|_| IdentityError::InvalidJson)?;
+        Self::from_verified_claims(&value)
+    }
+
+    pub(crate) fn from_verified_claims(value: &Value) -> Result<Self, IdentityError> {
         let object = value.as_object().ok_or(IdentityError::InvalidJson)?;
         let principal_id = object
             .get(PRINCIPAL_ID_CLAIM)
@@ -140,7 +141,6 @@ impl AuthenticatedPrincipalContext {
         let partitions = read_scalar_or_array(object.get("partition"))?;
         let tenants = read_scalar_or_array(object.get("tenant"))?;
         let regions = read_scalar_or_array(object.get("region"))?;
-        let scopes = read_scope(object.get("authguard_scope"))?;
         let totp = amr.iter().any(|value| value == "mfa")
             || amr.iter().any(|value| value == "pwd") && amr.iter().any(|value| value == "otp");
         trusted_claims.insert("mfa".to_string(), totp.to_string());
@@ -155,7 +155,6 @@ impl AuthenticatedPrincipalContext {
             partitions,
             tenants,
             regions,
-            scopes,
         })
     }
 }
@@ -170,6 +169,15 @@ pub fn gateway_token(headers: &HeaderMap) -> Option<&str> {
         .and_then(|value| value.to_str().ok())
         .and_then(bearer_value)
         .or_else(|| cookie_value(headers, "authguard_token"))
+}
+
+/// Reads the bearer credential or the canonical access cookie if no bearer header was sent.
+#[must_use]
+pub fn access_token(headers: &HeaderMap) -> Option<&str> {
+    if let Some(value) = headers.get(CANONICAL_TOKEN_HEADER) {
+        return value.to_str().ok().and_then(bearer_value);
+    }
+    cookie_value(headers, "authguard_token")
 }
 
 fn parse_principal_kind(value: &str) -> Option<PrincipalKind> {
@@ -247,17 +255,6 @@ fn read_scalar_or_array(value: Option<&Value>) -> Result<Vec<String>, IdentityEr
     match value {
         None | Some(Value::Null) => Ok(Vec::new()),
         Some(Value::String(value)) => Ok(vec![value.clone()]),
-        Some(Value::Array(_)) => read_string_array(value),
-        Some(_) => Err(IdentityError::InvalidJson),
-    }
-}
-
-fn read_scope(value: Option<&Value>) -> Result<Vec<String>, IdentityError> {
-    match value {
-        None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::String(value)) => {
-            Ok(value.split_ascii_whitespace().map(str::to_string).collect())
-        }
         Some(Value::Array(_)) => read_string_array(value),
         Some(_) => Err(IdentityError::InvalidJson),
     }

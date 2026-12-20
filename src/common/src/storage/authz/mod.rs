@@ -1,26 +1,26 @@
 //! `AuthZ` persistence boundary over the complete authorization aggregate.
 
-mod entitlement;
-mod entitlement_postgres;
-mod entitlement_sqlite;
+mod policy_access;
+mod policy_access_postgres;
+mod policy_access_sqlite;
 mod principal_postgres;
 mod principal_sqlite;
 mod role;
 mod role_postgres;
 mod role_sqlite;
 
-use crate::model::policy::{PolicyManifest, ProjectDefinition, PublishedPolicy};
+use crate::model::policy::{PolicyManifest, PublishedPolicy};
 use crate::model::role::{PublishedRole, PublishedRoleBinding, RoleDefinition};
 use async_trait::async_trait;
 use thiserror::Error;
 
 use crate::model::{
-    ExternalIdentityKey, IamPrincipalIdentityInfo, IamPrincipalInfo, PrincipalStatus,
+    AuthenticatedPrincipalContext, ExternalIdentityKey, IamPrincipalIdentityInfo, IamPrincipalInfo,
+    PrincipalKind, PrincipalStatus,
 };
 
-pub use entitlement::{
-    EntitlementApprovalRequired, EntitlementConflict, EntitlementRepository,
-    EntitlementRestrictionInvalid,
+pub use policy_access::{
+    PolicyAccessRepository, PolicyApprovalRequired, PolicyConflict, PolicyRestrictionInvalid,
 };
 pub use role_postgres::AuthzPostgresRepository;
 pub use role_sqlite::AuthzSqliteRepository;
@@ -28,7 +28,6 @@ pub use role_sqlite::AuthzSqliteRepository;
 const CATALOG_REVISION: &str = "SELECT COALESCE(MAX(stamp), 0) FROM (
     SELECT MAX(updated_at) AS stamp FROM iam_authz_policy UNION ALL
     SELECT MAX(updated_at) FROM iam_authz_role UNION ALL
-    SELECT MAX(updated_at) FROM iam_project UNION ALL
     SELECT MAX(COALESCE(revoked_at, granted_at)) FROM iam_authz_binding
 ) AS catalog";
 
@@ -62,13 +61,6 @@ pub trait PolicyRepository: Send + Sync {
     async fn import_policies(&self, _manifest: &PolicyManifest) -> anyhow::Result<()> {
         anyhow::bail!("policy import is unavailable")
     }
-    async fn register_project(
-        &self,
-        _key: &str,
-        _project: &ProjectDefinition,
-    ) -> anyhow::Result<()> {
-        anyhow::bail!("project registration is unavailable")
-    }
 }
 
 #[async_trait]
@@ -96,6 +88,14 @@ pub trait PrincipalRepository: Send + Sync {
         Ok(None)
     }
     async fn find_by_ids(&self, ids: &[String]) -> anyhow::Result<Vec<IamPrincipalInfo>>;
+    async fn request_principals(
+        &self,
+        identity: &AuthenticatedPrincipalContext,
+    ) -> anyhow::Result<Vec<IamPrincipalInfo>> {
+        let mut ids = vec![identity.principal_id.clone()];
+        ids.extend(identity.stable_group_ids.iter().cloned());
+        self.find_by_ids(&ids).await
+    }
     async fn list(
         &self,
         query: &str,
@@ -108,6 +108,19 @@ pub trait PrincipalRepository: Send + Sync {
         status: PrincipalStatus,
     ) -> anyhow::Result<Option<IamPrincipalInfo>>;
     async fn delete(&self, id: &str) -> anyhow::Result<bool>;
+}
+
+fn membership_context(
+    identity: &AuthenticatedPrincipalContext,
+) -> (Option<&'static str>, Vec<&str>) {
+    let kind = match identity.kind {
+        PrincipalKind::User => Some("user"),
+        PrincipalKind::Workload => Some("service_account"),
+        PrincipalKind::Group => None,
+    };
+    let mut tenants: Vec<_> = identity.tenants.iter().map(String::as_str).collect();
+    tenants.extend(identity.trusted_claims.get("tenant_id").map(String::as_str));
+    (kind, tenants)
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]

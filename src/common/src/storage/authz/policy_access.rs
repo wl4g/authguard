@@ -1,37 +1,31 @@
 //! Persistent resource definitions, requests and independently revocable grants.
 
-use crate::model::policy::{
-    PolicyManifest, PolicyRequestConfig, ProjectBoundary, ProjectDefinition,
-};
+use crate::model::policy::{BindingManifest, PolicyManifest, PolicyRequestConfig};
 use async_trait::async_trait;
 
 use crate::model::{
-    BindingRestriction, EntitlementAccess, EntitlementApprover, EntitlementConditions,
-    EntitlementGrant, EntitlementRequest, EntitlementRequestStatus,
+    BindingRestriction, GrantedPolicy, PolicyApprover, PolicyBinding, PolicyBindingRequest,
+    PolicyBindingRequestStatus, PolicyConditions,
 };
 
 #[derive(Debug, thiserror::Error)]
-#[error("entitlement state changed or the resource is unavailable")]
-pub struct EntitlementConflict;
+#[error("policy_access state changed or the resource is unavailable")]
+pub struct PolicyConflict;
 
 #[derive(Debug, thiserror::Error)]
-#[error("active project approval delegation is required")]
-pub struct EntitlementApprovalRequired;
+#[error("active approval delegation is required")]
+pub struct PolicyApprovalRequired;
 
 #[derive(Debug, thiserror::Error)]
 #[error("binding restrictions must narrow the policy resource")]
-pub struct EntitlementRestrictionInvalid;
+pub struct PolicyRestrictionInvalid;
 
 pub(super) fn operation_error(error: sqlx::Error) -> anyhow::Error {
     if error.as_database_error().is_some_and(sqlx::error::DatabaseError::is_unique_violation) {
-        EntitlementConflict.into()
+        PolicyConflict.into()
     } else {
         error.into()
     }
-}
-
-pub(super) fn policy_targets_project(urn: &str, project: &str) -> bool {
-    urn.split(':').nth(5) == Some(project)
 }
 
 #[derive(sqlx::FromRow)]
@@ -43,14 +37,9 @@ pub(super) struct StoredPolicy {
     pub status: String,
     #[sqlx(json)]
     pub statements: Vec<crate::model::policy::PolicyStatement>,
-    pub resource_mapping: serde_json::Value,
-}
-
-// The latest active revision is selectable only when the requested scope has one owner.
-#[derive(serde::Deserialize)]
-pub(super) struct ProjectRequestGovernance {
-    #[serde(default)]
-    pub request_config: PolicyRequestConfig,
+    #[sqlx(json, rename = "policy_conditions")]
+    pub conditions: PolicyConditions,
+    pub resource_filter: serde_json::Value,
 }
 
 pub(super) const APPROVED_BINDING: &str = "(g.request_id IS NULL OR EXISTS (
@@ -74,7 +63,9 @@ pub(super) struct StoredPolicyVersion {
     pub description: String,
     #[sqlx(json)]
     pub statements: Vec<crate::model::policy::PolicyStatement>,
-    pub resource_mapping: serde_json::Value,
+    #[sqlx(json, rename = "policy_conditions")]
+    pub conditions: PolicyConditions,
+    pub resource_filter: serde_json::Value,
 }
 
 #[derive(sqlx::FromRow)]
@@ -83,7 +74,7 @@ pub(super) struct StoredPolicyAccess {
     pub policy: StoredPolicyVersion,
     pub resource_urn: Option<String>,
     #[sqlx(json(nullable))]
-    pub conditions: Option<EntitlementConditions>,
+    pub conditions: Option<PolicyConditions>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -97,11 +88,11 @@ impl TryFrom<StoredPolicyVersion> for crate::model::policy::PolicyDefinition {
     type Error = anyhow::Error;
 
     fn try_from(row: StoredPolicyVersion) -> Result<Self, Self::Error> {
-        let resource_mapping =
-            if row.resource_mapping.as_object().is_some_and(serde_json::Map::is_empty) {
+        let resource_filter =
+            if row.resource_filter.as_object().is_some_and(serde_json::Map::is_empty) {
                 None
             } else {
-                Some(serde_json::from_value(row.resource_mapping)?)
+                Some(serde_json::from_value(row.resource_filter)?)
             };
         Ok(Self {
             urn: row.urn,
@@ -111,7 +102,8 @@ impl TryFrom<StoredPolicyVersion> for crate::model::policy::PolicyDefinition {
             version: u32::try_from(row.version)?,
             description: row.description,
             statements: row.statements,
-            resource_mapping,
+            conditions: row.conditions,
+            resource_filter,
         })
     }
 }
@@ -122,11 +114,6 @@ pub(super) enum CatalogSource {
     Business,
 }
 
-#[derive(serde::Deserialize)]
-pub(super) struct ProjectBoundaryRegistry {
-    pub policy_boundaries: Vec<ProjectBoundary>,
-}
-
 macro_rules! reconcile_catalog {
     ($tx:expr, $manifest:expr, $source:expr) => {{
         let manifest = $manifest;
@@ -135,8 +122,8 @@ macro_rules! reconcile_catalog {
         if system {
             manifest.validate_system()?;
             let active_system_scopes: Vec<String> = sqlx::query_scalar(
-                "SELECT DISTINCT p.scope FROM iam_authz_policy p JOIN iam_project j ON j.id = p.project_id
-                 WHERE p.service = 'authguard' AND j.name = 'system' AND p.status = 'ACTIVE'",
+                "SELECT DISTINCT p.scope FROM iam_authz_policy p
+                 WHERE p.service = 'authguard' AND p.status = 'ACTIVE'",
             )
             .fetch_all(&mut *$tx)
             .await?;
@@ -151,54 +138,25 @@ macro_rules! reconcile_catalog {
             let route = policy.route()?;
             anyhow::ensure!(system || route.service != "authguard", "the AuthGuard service is reserved");
             let now = chrono::Utc::now().timestamp_millis();
-            if system {
-                sqlx::query(
-                    "INSERT INTO iam_project (id, name, display_name, created_at, updated_at)
-                     VALUES ($1, $2, $2, $3, $3) ON CONFLICT (name) DO NOTHING",
-                )
-                .bind(crate::utils::new_uuid())
-                .bind(route.project)
-                .bind(now)
-                .execute(&mut *$tx)
-                .await?;
-            }
-            let (project, attributes): (uuid::Uuid, serde_json::Value) = sqlx::query_as(
-                "SELECT id, attributes FROM iam_project WHERE name = $1 AND status = 'ACTIVE'",
-            )
-            .bind(route.project)
-            .fetch_optional(&mut *$tx)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("unknown or disabled project {}", route.project))?;
-            if !system {
-                let registry: ProjectBoundaryRegistry = serde_json::from_value(attributes)
-                    .map_err(|_| anyhow::anyhow!("project {} has no registered service boundaries", route.project))?;
-                anyhow::ensure!(
-                    registry.policy_boundaries.iter().any(|boundary| boundary.covers(&route)),
-                    "policy scope {} is outside the project's registered service boundaries",
-                    policy.scope
-                );
-            }
             let version = i32::try_from(policy.version)?;
             let previous = sqlx::query_as::<_, StoredPolicy>(
-                "SELECT urn, method, version, description, status, statements, resource_mapping
-                 FROM iam_authz_policy WHERE project_id = $1 AND service = $2 AND scope = $3
-                 ORDER BY CASE WHEN version = $4 THEN 0 ELSE 1 END, version DESC LIMIT 1",
+                "SELECT urn, method, version, description, status, statements, conditions AS policy_conditions, resource_filter
+                 FROM iam_authz_policy WHERE service = $1 AND scope = $2
+                 ORDER BY CASE WHEN version = $3 THEN 0 ELSE 1 END, version DESC LIMIT 1",
             )
-            .bind(project)
             .bind(route.service)
             .bind(&policy.scope)
             .bind(version)
             .fetch_optional(&mut *$tx)
             .await?;
             let latest: Option<i32> = sqlx::query_scalar(
-                "SELECT MAX(version) FROM iam_authz_policy WHERE project_id = $1 AND service = $2 AND scope = $3",
+                "SELECT MAX(version) FROM iam_authz_policy WHERE service = $1 AND scope = $2",
             )
-            .bind(project)
             .bind(route.service)
             .bind(&policy.scope)
             .fetch_one(&mut *$tx)
             .await?;
-            let mapping = policy.resource_mapping.as_ref().map(serde_json::to_value).transpose()?
+            let mapping = policy.resource_filter.as_ref().map(serde_json::to_value).transpose()?
                 .unwrap_or_else(|| serde_json::json!({}));
             let status = if policy.active { "ACTIVE" } else { "DISABLED" };
             if let Some(previous) = previous {
@@ -216,7 +174,8 @@ macro_rules! reconcile_catalog {
                     anyhow::ensure!(
                         previous.description == policy.description
                             && previous.statements == policy.statements
-                            && previous.resource_mapping == mapping,
+                            && previous.conditions == policy.conditions
+                            && previous.resource_filter == mapping,
                         "scope {} has different content at version {version}",
                         policy.scope
                     );
@@ -224,9 +183,9 @@ macro_rules! reconcile_catalog {
                         anyhow::ensure!(!policy.active, "a disabled revision cannot be reactivated");
                         sqlx::query(
                             "UPDATE iam_authz_policy SET status = $1, updated_at = $2
-                             WHERE project_id = $3 AND service = $4 AND scope = $5 AND version = $6",
+                             WHERE service = $3 AND scope = $4 AND version = $5",
                         )
-                        .bind(status).bind(now).bind(project).bind(route.service)
+                        .bind(status).bind(now).bind(route.service)
                         .bind(&policy.scope).bind(version).execute(&mut *$tx).await?;
                     }
                     continue;
@@ -234,17 +193,18 @@ macro_rules! reconcile_catalog {
             }
             sqlx::query(
                 "INSERT INTO iam_authz_policy
-                 (id, project_id, service, scope, urn, method, version, description, status,
-                  statements, resource_mapping, created_at, updated_at)
+                 (id, service, scope, urn, method, version, description, status,
+                  statements, conditions, resource_filter, created_at, updated_at)
                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12)",
             )
-            .bind(crate::utils::new_uuid()).bind(project).bind(route.service).bind(&policy.scope)
+            .bind(crate::utils::new_uuid()).bind(route.service).bind(&policy.scope)
             .bind(&policy.urn).bind(&policy.method).bind(version).bind(&policy.description).bind(status)
-            .bind(serde_json::to_value(&policy.statements)?).bind(mapping).bind(now)
+            .bind(serde_json::to_value(&policy.statements)?)
+            .bind(serde_json::to_value(&policy.conditions)?).bind(mapping).bind(now)
             .execute(&mut *$tx).await?;
         }
         let stored = sqlx::query_as::<_, StoredPolicyVersion>(
-            "SELECT urn, scope, method, status, version, description, statements, resource_mapping
+            "SELECT urn, scope, method, status, version, description, statements, conditions AS policy_conditions, resource_filter
              FROM iam_authz_policy",
         )
         .fetch_all(&mut *$tx).await?;
@@ -254,95 +214,108 @@ macro_rules! reconcile_catalog {
     }};
 }
 
-macro_rules! register_project {
-    ($tx:expr, $key:expr, $definition:expr) => {{
-        let definition = $definition;
-        definition.validate($key)?;
+pub(super) use reconcile_catalog;
+
+macro_rules! import_binding_records {
+    ($tx:expr, $service:expr, $manifest:expr, $actor:expr) => {{
+        let actor = crate::utils::parse_id($actor)?;
         let now = chrono::Utc::now().timestamp_millis();
-        let mut boundaries = definition.boundaries.clone();
-        for boundary in &mut boundaries {
-            boundary.hosts.sort();
-        }
-        boundaries.sort();
-        let hosts: std::collections::BTreeSet<_> = boundaries.iter()
-            .flat_map(|boundary| &boundary.hosts).collect();
-        if !hosts.is_empty() {
-            let existing: Vec<serde_json::Value> = sqlx::query_scalar(
-                "SELECT attributes FROM iam_project WHERE name <> $1 AND name <> 'system'",
+        for binding in &$manifest.bindings {
+            binding.conditions.validate()?;
+            let policy: uuid::Uuid = sqlx::query_scalar(
+                "SELECT id FROM iam_authz_policy WHERE service = $1 AND scope = $2
+                 AND status = 'ACTIVE' AND version = (
+                    SELECT MAX(version) FROM iam_authz_policy WHERE service = $1 AND scope = $2
+                 )",
             )
-            .bind($key)
-            .fetch_all(&mut *$tx)
-            .await?;
-            for attributes in existing {
-                let registry: ProjectBoundaryRegistry = serde_json::from_value(attributes)?;
-                anyhow::ensure!(
-                    registry.policy_boundaries.iter().flat_map(|boundary| &boundary.hosts)
-                        .all(|host| !hosts.contains(host)),
-                    "project host belongs to an existing project"
-                );
+            .bind($service)
+            .bind(&binding.policy)
+            .fetch_optional(&mut *$tx)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("unknown or disabled policy {}", binding.policy))?;
+            for member in &binding.members {
+                let (kind, name) = member
+                    .split_once(':')
+                    .ok_or_else(|| anyhow::anyhow!("invalid binding member"))?;
+                let candidates: Vec<uuid::Uuid> = if kind == "group" {
+                    sqlx::query_scalar(
+                        "SELECT p.id FROM iam_group g JOIN iam_principal p ON p.id = g.id
+                         WHERE g.name = $1 AND p.kind = 'GROUP' AND p.status = 'ACTIVE'",
+                    )
+                    .bind(name)
+                    .fetch_all(&mut *$tx)
+                    .await?
+                } else {
+                    let (provider, principal_kind) = match kind {
+                        "account" => ("workload", "WORKLOAD"),
+                        "user" => ("standalone", "USER"),
+                        _ => anyhow::bail!("unsupported binding member type"),
+                    };
+                    sqlx::query_scalar(
+                        "SELECT DISTINCT p.id FROM iam_authn_principal_link i
+                         JOIN iam_principal p ON p.id = i.principal_id
+                         WHERE i.subject = $1 AND i.provider = $2
+                           AND p.kind = $3 AND p.status = 'ACTIVE'",
+                    )
+                    .bind(name)
+                    .bind(provider)
+                    .bind(principal_kind)
+                    .fetch_all(&mut *$tx)
+                    .await?
+                };
+                let [principal] = candidates.as_slice() else {
+                    anyhow::bail!(
+                        "binding member must resolve to exactly one active principal: {member}"
+                    );
+                };
+                sqlx::query(
+                    "INSERT INTO iam_authz_binding
+                       (id, principal_id, policy_id, conditions, granted_by, granted_at, valid_from)
+                     SELECT $1, $2, $3, $4, $5, $6, $6
+                     WHERE NOT EXISTS (
+                       SELECT 1 FROM iam_authz_binding
+                       WHERE principal_id = $2 AND policy_id = $3 AND conditions = $4
+                         AND resource_urn IS NULL AND expires_at IS NULL AND revoked_at IS NULL
+                     ) ON CONFLICT DO NOTHING",
+                )
+                .bind(crate::utils::new_uuid())
+                .bind(principal)
+                .bind(policy)
+                .bind(serde_json::to_value(&binding.conditions)?)
+                .bind(actor)
+                .bind(now)
+                .execute(&mut *$tx)
+                .await?;
             }
         }
-        let attributes = serde_json::json!({
-            "policy_boundaries": boundaries,
-            "request_config": definition.request_config,
-        });
-        let stored: Option<serde_json::Value> = sqlx::query_scalar(
-            "INSERT INTO iam_project (id, name, display_name, attributes, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $5)
-             ON CONFLICT (name) DO UPDATE SET display_name = EXCLUDED.display_name,
-                attributes = EXCLUDED.attributes, updated_at = EXCLUDED.updated_at
-             WHERE iam_project.status = 'ACTIVE'
-                AND (iam_project.attributes -> 'policy_boundaries') = (EXCLUDED.attributes -> 'policy_boundaries')
-             RETURNING attributes",
-        )
-        .bind(crate::utils::new_uuid())
-        .bind($key)
-        .bind(&definition.display_name)
-        .bind(attributes)
-        .bind(now)
-        .fetch_optional(&mut *$tx)
-        .await?;
-        anyhow::ensure!(stored.is_some(), "existing project boundaries are immutable");
-        Ok::<(), anyhow::Error>(())
     }};
 }
 
-pub(super) use reconcile_catalog;
-pub(super) use register_project;
+pub(super) use import_binding_records;
 
 #[async_trait]
-pub trait EntitlementRepository: Send + Sync {
+pub trait PolicyAccessRepository: Send + Sync {
     async fn reconcile_system(&self, manifest: &PolicyManifest) -> anyhow::Result<()>;
     async fn import_business(&self, manifest: &PolicyManifest) -> anyhow::Result<()>;
-    async fn register_business_project(
+    async fn import_bindings(
         &self,
-        key: &str,
-        project: &ProjectDefinition,
+        service: &str,
+        manifest: &BindingManifest,
+        granted_by: &str,
     ) -> anyhow::Result<()>;
     async fn policies(
         &self,
         service: Option<&str>,
     ) -> anyhow::Result<Vec<crate::model::policy::PolicyDefinition>>;
-    async fn project_requests(
-        &self,
-    ) -> anyhow::Result<std::collections::BTreeMap<String, PolicyRequestConfig>>;
     async fn requestable_roles(&self) -> anyhow::Result<Vec<crate::model::role::PublishedRole>>;
-    async fn project_boundary(
-        &self,
-        host: &str,
-    ) -> anyhow::Result<Option<(String, ProjectBoundary)>>;
     async fn policy_access(
         &self,
         service: &str,
-        project: &str,
         principal_ids: &[String],
         now: i64,
     ) -> anyhow::Result<Vec<(crate::model::policy::PolicyDefinition, Option<BindingRestriction>)>>;
-    async fn access_for_principal(
-        &self,
-        principal_id: &str,
-    ) -> anyhow::Result<Vec<EntitlementAccess>>;
-    async fn request(&self, id: &str) -> anyhow::Result<Option<EntitlementRequest>>;
+    async fn access_for_principal(&self, principal_id: &str) -> anyhow::Result<Vec<GrantedPolicy>>;
+    async fn request(&self, id: &str) -> anyhow::Result<Option<PolicyBindingRequest>>;
     async fn requests(
         &self,
         principal_id: Option<&str>,
@@ -350,30 +323,31 @@ pub trait EntitlementRepository: Send + Sync {
         pending_only: bool,
         before_id: Option<&str>,
         limit: u32,
-    ) -> anyhow::Result<Vec<EntitlementRequest>>;
-    async fn create_request(&self, request: &EntitlementRequest) -> anyhow::Result<bool>;
+    ) -> anyhow::Result<Vec<PolicyBindingRequest>>;
+    async fn create_request(
+        &self,
+        request: &PolicyBindingRequest,
+        rules: &PolicyRequestConfig,
+    ) -> anyhow::Result<bool>;
     async fn decide(
         &self,
         id: &str,
         reviewer_id: &str,
-        status: EntitlementRequestStatus,
+        status: PolicyBindingRequestStatus,
         note: &str,
         now: i64,
-    ) -> anyhow::Result<Option<EntitlementRequest>>;
+        rules: &PolicyRequestConfig,
+    ) -> anyhow::Result<Option<PolicyBindingRequest>>;
     async fn cancel(&self, id: &str, principal_id: &str, now: i64) -> anyhow::Result<bool>;
-    async fn grants(&self, principal_id: Option<&str>) -> anyhow::Result<Vec<EntitlementGrant>>;
-    async fn grant(&self, grant: &EntitlementGrant) -> anyhow::Result<bool>;
+    async fn grants(&self, principal_id: Option<&str>) -> anyhow::Result<Vec<PolicyBinding>>;
+    async fn grant(&self, grant: &PolicyBinding) -> anyhow::Result<bool>;
     async fn revoke(&self, id: &str, actor_id: &str, now: i64) -> anyhow::Result<bool>;
-    async fn approvers(
-        &self,
-        principal_id: Option<&str>,
-    ) -> anyhow::Result<Vec<EntitlementApprover>>;
+    async fn approvers(&self, principal_id: Option<&str>) -> anyhow::Result<Vec<PolicyApprover>>;
     async fn is_approver(&self, principal_id: &str) -> anyhow::Result<bool>;
-    async fn add_approver(&self, approver: &EntitlementApprover) -> anyhow::Result<bool>;
+    async fn add_approver(&self, approver: &PolicyApprover) -> anyhow::Result<bool>;
     async fn remove_approver(
         &self,
         principal_id: &str,
-        project: &str,
         delegation_id: Option<&str>,
         revoked_by: &str,
         now: i64,
@@ -384,10 +358,8 @@ pub trait EntitlementRepository: Send + Sync {
 pub(super) struct StoredRequest {
     pub(super) policy_id: Option<uuid::Uuid>,
     pub(super) role_id: Option<uuid::Uuid>,
-    pub(super) project_id: uuid::Uuid,
     id: uuid::Uuid,
     principal_id: uuid::Uuid,
-    project: String,
     service: Option<String>,
     policy_urn: Option<String>,
     scope: String,
@@ -395,23 +367,22 @@ pub(super) struct StoredRequest {
     duration_seconds: Option<i64>,
     resource_urn: Option<String>,
     #[sqlx(json)]
-    conditions: EntitlementConditions,
+    conditions: PolicyConditions,
     #[sqlx(try_from = "String")]
-    status: EntitlementRequestStatus,
+    status: PolicyBindingRequestStatus,
     reviewer_id: Option<uuid::Uuid>,
     review_note: String,
     created_at: i64,
     decided_at: Option<i64>,
 }
 
-impl TryFrom<StoredRequest> for EntitlementRequest {
+impl TryFrom<StoredRequest> for PolicyBindingRequest {
     type Error = anyhow::Error;
 
     fn try_from(value: StoredRequest) -> Result<Self, Self::Error> {
         Ok(Self {
             id: value.id.to_string(),
             principal_id: value.principal_id.to_string(),
-            project: Some(value.project),
             service: value.service,
             role_id: value.role_id.map(|id| id.to_string()),
             policy_id: value.policy_id.map(|id| id.to_string()),
@@ -436,7 +407,6 @@ impl TryFrom<StoredRequest> for EntitlementRequest {
 pub(super) struct StoredGrant {
     id: uuid::Uuid,
     principal_id: uuid::Uuid,
-    project: String,
     service: Option<String>,
     role_id: Option<uuid::Uuid>,
     scope: String,
@@ -445,17 +415,16 @@ pub(super) struct StoredGrant {
     expires_at: Option<i64>,
     resource_urn: Option<String>,
     #[sqlx(json)]
-    conditions: EntitlementConditions,
+    conditions: PolicyConditions,
     revoked_by: Option<uuid::Uuid>,
     revoked_at: Option<i64>,
 }
 
-impl From<StoredGrant> for EntitlementGrant {
+impl From<StoredGrant> for PolicyBinding {
     fn from(value: StoredGrant) -> Self {
         Self {
             id: value.id.to_string(),
             principal_id: value.principal_id.to_string(),
-            project: Some(value.project),
             service: value.service,
             role_id: value.role_id.map(|id| id.to_string()),
             scope: value.scope,
@@ -476,7 +445,6 @@ impl From<StoredGrant> for EntitlementGrant {
 pub(super) struct StoredApprover {
     id: uuid::Uuid,
     principal_id: uuid::Uuid,
-    project: String,
     policy_id: Option<uuid::Uuid>,
     role_id: Option<uuid::Uuid>,
     resource_urn: Option<String>,
@@ -485,12 +453,11 @@ pub(super) struct StoredApprover {
     expires_at: Option<i64>,
 }
 
-impl From<StoredApprover> for EntitlementApprover {
+impl From<StoredApprover> for PolicyApprover {
     fn from(value: StoredApprover) -> Self {
         Self {
             id: value.id.to_string(),
             principal_id: value.principal_id.to_string(),
-            project: value.project,
             policy_id: value.policy_id.map(|id| id.to_string()),
             role_id: value.role_id.map(|id| id.to_string()),
             resource_urn: value.resource_urn,

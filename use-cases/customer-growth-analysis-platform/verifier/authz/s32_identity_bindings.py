@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 import json
+import time
 import uuid
 
 from util.constant import E2EOtherDefinitions
@@ -13,6 +14,7 @@ from verifier.context import BaseVerifier
 class E2ES32IdentityBindingsVerifier(BaseVerifier):
     scenario_id = "32"
     title = "Stable LDAP, Keycloak, native SCIM and custom directory identities"
+    DISCOVERY_TIMEOUT = 45
 
     def deploy(self, context):
         """Reuse the real directories and AuthZ deployed by scenario 00."""
@@ -113,6 +115,7 @@ class E2ES32IdentityBindingsVerifier(BaseVerifier):
             self.authz_port,
             "/api/v1/principal-discovery/search",
             method="POST",
+            timeout=self.DISCOVERY_TIMEOUT,
             json_body={
                 "text": text,
                 "kinds": [kind],
@@ -129,6 +132,7 @@ class E2ES32IdentityBindingsVerifier(BaseVerifier):
             self.authz_port,
             "/api/v1/principal-discovery/materialize",
             method="POST",
+            timeout=self.DISCOVERY_TIMEOUT,
             json_body={"reference": reference, "principal_id": principal_id},
         )
         assert status == 201, (status, body)
@@ -148,13 +152,19 @@ class E2ES32IdentityBindingsVerifier(BaseVerifier):
             assert self.materialize(reference)["id"] == principal_id
         # The SCIM resource id is immutable; externalId/email are not identity keys.
         assert uuid.UUID(right["external_id"]).version is not None
-        status, _ = self._api_http(
-            self.authz_port,
-            "/api/v1/principal-discovery/materialize",
-            method="POST",
-            json_body={"reference": {**right, "external_id": admin[0]["email"]}},
-        )
-        assert status == 404
+        for attempt in range(2):
+            status, body = self._api_http(
+                self.authz_port,
+                "/api/v1/principal-discovery/materialize",
+                method="POST",
+                timeout=self.DISCOVERY_TIMEOUT,
+                json_body={"reference": {**right, "external_id": admin[0]["email"]}},
+            )
+            if attempt != 0 or status != 502 or "SCIM transport failed" not in body:
+                break
+            self.details.append("Retrying the missing SCIM resource lookup after a transport error")
+            time.sleep(1)
+        assert status == 404, (status, body)
         self.details.append(
             "Real Keycloak Admin and its native SCIM API resolve distinct source keys; only an explicit principal_id crosswalk joins them."
         )

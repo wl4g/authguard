@@ -26,6 +26,10 @@ struct Cli {
     )]
     config: PathBuf,
 
+    /// Read a literal KEY=VALUE credential bundle before loading the configuration.
+    #[arg(short = 'E', long, global = true, value_name = "FILE")]
+    env_file: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -42,6 +46,9 @@ enum Command {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    if let Some(path) = cli.env_file {
+        AppConfig::set_env_file(path)?;
+    }
 
     match cli.command {
         Command::Authn => run_authn(&cli.config),

@@ -26,6 +26,7 @@ backend-apps:
     - https://${CUSTOMER_GROWTH_FALLBACK_HOST}/**
 
   growth-job-service-golang:
+    policy_service: customer-growth
     hosts: [e2e-authguard-go-sqlx.customer-growth.local]
     display_name: *growth-display-name
     logo: *growth-logo
@@ -33,6 +34,7 @@ backend-apps:
     return_uris: [https://e2e-authguard-go-sqlx.customer-growth.local/**]
 
   growth-job-service-rust:
+    policy_service: customer-growth
     hosts: [e2e-authguard-rust-sqlx.customer-growth.local]
     display_name: *growth-display-name
     logo: *growth-logo
@@ -40,6 +42,7 @@ backend-apps:
     return_uris: [https://e2e-authguard-rust-sqlx.customer-growth.local/**]
 
   growth-job-service-python:
+    policy_service: customer-growth
     hosts: [e2e-authguard-python-sqlalchemy.customer-growth.local]
     display_name: *growth-display-name
     logo: *growth-logo
@@ -47,6 +50,7 @@ backend-apps:
     return_uris: [https://e2e-authguard-python-sqlalchemy.customer-growth.local/**]
 
   growth-job-service-java-jdbc:
+    policy_service: customer-growth
     hosts: [e2e-authguard-spring-jdbc.customer-growth.local]
     display_name: *growth-display-name
     logo: *growth-logo
@@ -54,6 +58,7 @@ backend-apps:
     return_uris: [https://e2e-authguard-spring-jdbc.customer-growth.local/**]
 
   growth-job-service-java-jpa:
+    policy_service: customer-growth
     hosts: [e2e-authguard-spring-jpa.customer-growth.local]
     display_name: *growth-display-name
     logo: *growth-logo
@@ -61,6 +66,7 @@ backend-apps:
     return_uris: [https://e2e-authguard-spring-jpa.customer-growth.local/**]
 
   notification-service:
+    policy_service: notification
     hosts: [e2e-authguard-notification.customer-growth.local]
     display_name: *growth-display-name
     logo: *growth-logo
@@ -219,6 +225,7 @@ authn:
       subject_attribute: entryUUID
       group_search_base: OU=Groups,${LDAP_BASE_DN}
       group_filter: "(member={dn})"
+      request_timeout: 15s
       display_name_attribute: displayName
       attribute_mapping:
         email: mail
@@ -497,6 +504,8 @@ authz:
     scim:
       enabled: true
       endpoint: $KEYCLOAK_URL/realms/example-corp/scim/v2
+      connect_timeout: 10s
+      request_timeout: 15s
       auth:
         type: private_key_jwt
         api_key: ""
@@ -571,13 +580,11 @@ authz:
       response_max_bytes: 1m
       max_page_size: 100
       allow_insecure_http: false
-  entitlement:
+  policy:
     enabled: false
     environment: dev
-    tls:
-      enabled: true
-      trust_ca_cert_base64: "${AG_AUTHZ_ENTITLEMENT_TLS_CA}"
-    request_timeout: 3s
+    request_config: { allow_permanent: true, max_duration_seconds: 3600 }
+    public_key_base64: "${AG_AUTHZ_CANONICAL_TOKEN_PUBLIC_KEY_BASE64}"
   scope_delivery:
     direct_urn_limit: 1
     max_direct_header_bytes: 8192

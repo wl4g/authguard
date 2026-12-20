@@ -40,14 +40,13 @@ fn retains_canonical_oauth_scope_without_exposing_identity_protocol_fields() {
     let context = AuthenticatedPrincipalContext::from_verified_jwt(&format!("x.{payload}.x"))
         .expect("canonical workload");
     assert_eq!(context.kind, PrincipalKind::Workload);
-    assert_eq!(context.scopes.len(), 0);
     assert_eq!(context.trusted_claims.get("scope").map(String::as_str), Some("api"));
     assert!(!context.trusted_claims.contains_key("principal_kind"));
     assert!(!context.trusted_claims.contains_key("client_id"));
 }
 
 #[test]
-fn parses_entitlement_claims_for_the_five_gates() {
+fn parses_verified_boundary_claims() {
     let payload = URL_SAFE_NO_PAD.encode(
         br#"{"principal_id":"P123","principal_kind":"USER","authguard_group_ids":[],"aud":["authguard:authn","customer-growth"],"partition":["cn","global"],"tenant":["example-corp"],"region":"global","authguard_scope":["job.get","job.admin"]}"#,
     );
@@ -57,7 +56,6 @@ fn parses_entitlement_claims_for_the_five_gates() {
     assert_eq!(context.partitions, ["cn", "global"]);
     assert_eq!(context.tenants, ["example-corp"]);
     assert_eq!(context.regions, ["global"]);
-    assert_eq!(context.scopes, ["job.get", "job.admin"]);
     assert!(!context.trusted_claims.contains_key("authguard_scope"));
     assert!(!context.trusted_claims.contains_key("partition"));
     assert!(!context.trusted_claims.contains_key("tenant"));

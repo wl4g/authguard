@@ -2,13 +2,12 @@
 
 use crate::model::policy::PolicyRequestConfig;
 use crate::model::role::{PublishedRole, PublishedRoleBinding, RoleDefinition, RoleGrantInput};
-use crate::model::{BindingRestriction, EntitlementConditions};
+use crate::model::{BindingRestriction, PolicyConditions};
 use uuid::Uuid;
 
 #[derive(sqlx::FromRow)]
 pub(super) struct StoredRoleVersion {
     pub id: Uuid,
-    pub project: Option<String>,
     pub name: String,
     pub version: i32,
     pub status: String,
@@ -22,7 +21,6 @@ impl StoredRoleVersion {
         Ok(PublishedRole {
             id: self.id.to_string(),
             definition: RoleDefinition {
-                project: self.project,
                 name: self.name,
                 version: u32::try_from(self.version)?,
                 active: self.status == "ACTIVE",
@@ -41,11 +39,10 @@ pub(super) const ROLE_POLICIES: &str = "SELECT policy_id FROM iam_authz_role_pol
 pub(super) struct StoredRoleBinding {
     id: Uuid,
     principal_id: Uuid,
-    project: String,
     role_id: Uuid,
     resource_urn: Option<String>,
     #[sqlx(json)]
-    conditions: EntitlementConditions,
+    conditions: PolicyConditions,
     valid_from: i64,
     expires_at: Option<i64>,
     granted_by: Uuid,
@@ -58,7 +55,6 @@ impl From<StoredRoleBinding> for PublishedRoleBinding {
             id: row.id.to_string(),
             grant: RoleGrantInput {
                 principal_id: row.principal_id.to_string(),
-                project: row.project,
                 role_id: row.role_id.to_string(),
                 resource_urn: row.resource_urn,
                 conditions: row.conditions,
@@ -71,9 +67,9 @@ impl From<StoredRoleBinding> for PublishedRoleBinding {
     }
 }
 
-pub(super) const ROLE_BINDINGS: &str = "SELECT g.id, g.principal_id, j.name AS project, g.role_id,
+pub(super) const ROLE_BINDINGS: &str = "SELECT g.id, g.principal_id, g.role_id,
     g.resource_urn, g.conditions, g.valid_from, g.expires_at, g.granted_by, g.granted_at
-    FROM iam_authz_binding g JOIN iam_project j ON j.id = g.project_id
+    FROM iam_authz_binding g
     WHERE g.role_id IS NOT NULL AND g.revoked_at IS NULL ORDER BY g.id";
 
 pub(super) fn binding_restriction(input: &RoleGrantInput) -> BindingRestriction {
@@ -104,20 +100,13 @@ macro_rules! publish_role_version {
         policy_ids.sort_unstable();
         anyhow::ensure!(!policy_ids.windows(2).any(|ids| ids[0] == ids[1]), "duplicate role policy");
 
-        let project_id: Option<Uuid> = match definition.project.as_deref() {
-            Some(project) => Some(sqlx::query_scalar(
-                "SELECT id FROM iam_project WHERE name = $1 AND status = 'ACTIVE' AND name <> 'system'",
-            ).bind(project).fetch_optional(&mut *$tx).await?
-                .ok_or_else(|| anyhow::anyhow!("unknown or disabled role project"))?),
-            None => None,
-        };
         let current = sqlx::query_as::<_, StoredRoleVersion>(
-            "SELECT r.id, j.name AS project, r.name, r.version, r.status, r.description, r.request_config
-             FROM iam_authz_role r LEFT JOIN iam_project j ON j.id = r.project_id
-             WHERE r.name = $1 AND r.project_id IS NOT DISTINCT FROM $2 AND r.version = $3
+            "SELECT r.id, r.name, r.version, r.status, r.description, r.request_config
+             FROM iam_authz_role r
+             WHERE r.name = $1 AND r.version = $2
 ",
         )
-        .bind(&definition.name).bind(project_id).bind(version).fetch_optional(&mut *$tx).await?;
+        .bind(&definition.name).bind(version).fetch_optional(&mut *$tx).await?;
         let now = chrono::Utc::now().timestamp_millis();
         let role_id = if let Some(row) = current {
             let saved: Vec<Uuid> = sqlx::query_scalar(ROLE_POLICIES).bind(row.id)
@@ -138,16 +127,16 @@ macro_rules! publish_role_version {
             row.id
         } else {
             let latest: Option<i32> = sqlx::query_scalar(
-                "SELECT MAX(version) FROM iam_authz_role WHERE name = $1 AND project_id IS NOT DISTINCT FROM $2",
+                "SELECT MAX(version) FROM iam_authz_role WHERE name = $1",
             )
-            .bind(&definition.name).bind(project_id).fetch_one(&mut *$tx).await?;
+            .bind(&definition.name).fetch_one(&mut *$tx).await?;
             anyhow::ensure!(latest.is_none_or(|last| last < version), "stale role version");
             let id = crate::utils::new_uuid();
             sqlx::query(
-                "INSERT INTO iam_authz_role (id, project_id, name, version, description, status, request_config, created_at, updated_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)",
+                "INSERT INTO iam_authz_role (id, name, version, description, status, request_config, created_at, updated_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $7)",
             )
-            .bind(id).bind(project_id).bind(&definition.name).bind(version).bind(&definition.description)
+            .bind(id).bind(&definition.name).bind(version).bind(&definition.description)
             .bind(if definition.active { "ACTIVE" } else { "DISABLED" })
             .bind(serde_json::to_value(&definition.request_config)?).bind(now)
             .execute(&mut *$tx).await?;
@@ -155,11 +144,10 @@ macro_rules! publish_role_version {
                 let inserted = sqlx::query(
                     "INSERT INTO iam_authz_role_policy (role_id, policy_id)
                      SELECT $1, id FROM iam_authz_policy
-                     WHERE id = $2 AND status = 'ACTIVE' AND service <> 'authguard'
-                       AND (project_id IS NULL OR project_id = $3)",
+                     WHERE id = $2 AND status = 'ACTIVE' AND service <> 'authguard'",
                 )
-                .bind(id).bind(policy_id).bind(project_id).execute(&mut *$tx).await?;
-                anyhow::ensure!(inserted.rows_affected() == 1, "role policy is unavailable in the role's project");
+                .bind(id).bind(policy_id).execute(&mut *$tx).await?;
+                anyhow::ensure!(inserted.rows_affected() == 1, "role policy is unavailable");
             }
             id
         };
@@ -172,14 +160,16 @@ macro_rules! publish_role_version {
 macro_rules! read_published_roles {
     ($tx:expr) => {{
         let rows = sqlx::query_as::<_, StoredRoleVersion>(
-            "SELECT r.id, j.name AS project, r.name, r.version, r.status, r.description, r.request_config
-             FROM iam_authz_role r LEFT JOIN iam_project j ON j.id = r.project_id
+            "SELECT r.id, r.name, r.version, r.status, r.description, r.request_config
+             FROM iam_authz_role r
              ORDER BY r.name, r.version DESC, r.id",
         )
-        .fetch_all(&mut *$tx).await?;
+        .fetch_all(&mut *$tx)
+        .await?;
         let mut roles = Vec::with_capacity(rows.len());
         for row in rows {
-            let policies = sqlx::query_scalar(ROLE_POLICIES).bind(row.id).fetch_all(&mut *$tx).await?;
+            let policies =
+                sqlx::query_scalar(ROLE_POLICIES).bind(row.id).fetch_all(&mut *$tx).await?;
             roles.push(row.into_role(policies)?);
         }
         roles
@@ -197,37 +187,31 @@ macro_rules! insert_role_binding {
             grant.expires_at.is_none_or(|deadline| deadline > valid_from && deadline > binding.granted_at),
             "role binding expiration must follow its start time"
         );
-        let candidates: Vec<(Uuid, String)> = sqlx::query_as(
-            "SELECT j.id, p.urn FROM iam_project j JOIN iam_authz_role r
-                 ON r.id = $1 AND (r.project_id IS NULL OR r.project_id = j.id)
+        let candidates: Vec<String> = sqlx::query_scalar(
+            "SELECT p.urn FROM iam_authz_role r
              JOIN iam_authz_role_policy rp ON rp.role_id = r.id
              JOIN iam_authz_policy p ON p.id = rp.policy_id
-             WHERE j.name = $2 AND j.status = 'ACTIVE' AND r.status = 'ACTIVE' AND p.status = 'ACTIVE'
-               AND (p.project_id IS NULL OR p.project_id = j.id)",
-        )
-        .bind(role_id).bind(&grant.project).fetch_all(&mut *$tx).await?;
+             WHERE r.id = $1 AND r.status = 'ACTIVE' AND p.status = 'ACTIVE' AND p.service <> 'authguard'",
+        ).bind(role_id).fetch_all(&mut *$tx).await?;
         let restriction = binding_restriction(grant);
-        let project = candidates.iter()
-            .find(|(_, urn)| {
-                $crate::storage::authz::entitlement::policy_targets_project(urn, &grant.project)
-                    && restriction.validate(urn).is_ok()
-            })
-            .map(|(project, _)| project)
-            .ok_or_else(|| anyhow::anyhow!("role or resource is unavailable in the binding project"))?;
+        anyhow::ensure!(
+            candidates.iter().any(|urn| restriction.validate(urn).is_ok()),
+            "role or resource is unavailable in the binding"
+        );
         let result = sqlx::query(
             "INSERT INTO iam_authz_binding
-                (id, principal_id, project_id, role_id, resource_urn, conditions,
+                (id, principal_id, role_id, resource_urn, conditions,
                  granted_by, granted_at, valid_from, expires_at)
-             SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
+             SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9
              WHERE EXISTS (SELECT 1 FROM iam_principal WHERE id = $2 AND status = 'ACTIVE')
                 AND NOT EXISTS (
                    SELECT 1 FROM iam_authz_binding
-                   WHERE principal_id = $2 AND project_id = $3 AND role_id = $4
-                     AND resource_urn IS NOT DISTINCT FROM $5 AND conditions = $6
-                     AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > $8)
+                   WHERE principal_id = $2 AND role_id = $3
+                     AND resource_urn IS NOT DISTINCT FROM $4 AND conditions = $5
+                     AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > $7)
                 )",
         )
-        .bind(crate::utils::parse_id(&binding.id)?).bind(principal).bind(project).bind(role_id)
+        .bind(crate::utils::parse_id(&binding.id)?).bind(principal).bind(role_id)
         .bind(&grant.resource_urn).bind(serde_json::to_value(&grant.conditions)?)
         .bind(crate::utils::parse_id(&binding.granted_by)?).bind(binding.granted_at)
         .bind(valid_from).bind(grant.expires_at).execute(&mut *$tx).await?;

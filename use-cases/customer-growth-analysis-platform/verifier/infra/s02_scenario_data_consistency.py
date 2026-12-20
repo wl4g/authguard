@@ -83,9 +83,9 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
             errors.append(
                 "AuthN runtime sections must be canonical, resign, standalone, federation in that order"
             )
-        if list(authz) != ["principal_discovery", "entitlement", "scope_delivery"]:
+        if list(authz) != ["principal_discovery", "policy", "scope_delivery"]:
             errors.append(
-                "AuthZ runtime sections must be principal_discovery, entitlement, scope_delivery in that order"
+                "AuthZ runtime sections must be principal_discovery, policy, scope_delivery in that order"
             )
         server = runtime.get("server", {})
         if any(
@@ -464,17 +464,9 @@ class E2ES02ScenarioDataConsistencyVerifier(BaseVerifier):
             referenced_ids = set(scenario.get("expected_job_ids", []))
             if not referenced_ids.issubset(database_ids):
                 errors.append(f"{scenario.get('id')}: expected unknown database ids")
-            parts = scenario.get("resource_urn", "").split(":")
-            if (
-                len(parts) < 7
-                or parts[:2] != ["urn", "iam"]
-                or parts[2] != "global"
-                or parts[3] != "customer-growth"
-            ):
-                errors.append(
-                    f"{scenario.get('id')}: route resource must use the global "
-                    "partition and customer-growth service"
-                )
+            parts = scenario.get("resource_urn", "").split(":", 5)
+            if len(parts) != 6 or parts[:5] != ["urn", "iam", "default", "customer-growth", "job"] or not parts[5]:
+                errors.append(f"{scenario.get('id')}: route must use a canonical customer-growth job URN")
             urns = [
                 *scenario.get("allow_resource_urns", []),
                 *scenario.get("deny_resource_urns", []),

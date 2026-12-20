@@ -4,6 +4,7 @@ from __future__ import annotations
 from util.postgres import E2EPostgresChecker
 from util.constant import E2EOtherDefinitions
 import json
+import time
 from urllib import parse
 from verifier.context import VerificationContext, VerificationResult, BaseVerifier
 from verifier.otel.otel_contract import E2ETrace, ApiJaegerTraceVerifier
@@ -112,39 +113,24 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
             )
 
     def _publish_job_policies(self, port: int, users: dict) -> None:
-        status, _ = self._api_http(
-            port,
-            "/api/v1/projects/example-corp",
-            method="PUT",
-            json_body={
-                "display_name": "Customer Growth",
-                "boundaries": [{
-                    "partition": "global",
-                    "service": "customer-growth",
-                    "hosts": list(E2EOtherDefinitions.WORKLOAD_HOSTS.values()),
-                }],
-                "request_config": {"allow_permanent": True},
-            },
-        )
-        self._expect_status("register the Customer Growth project", status, 204)
         item = URN_PREFIX + "customer-growth/workspace/*/project/*/jobs/*"
         collection = item[:-1] + "**"
-        mapping = {"table": "jobs", "field_map": {
+        mapping = {"selector": "jobs", "key_map": {
             "workspace": "workspace_id", "project": "project_id", "jobs": "job_id",
         }}
         policies = [
             {"scope": CREATE_SCOPE, "urn": CREATE_URN, "method": "POST",
-             "resource_mapping": {"table": "jobs", "field_map": {
+             "resource_filter": {"selector": "jobs", "key_map": {
                  "workspace": "workspace_id", "project": "project_id",
              }}},
-            {"scope": LIST_SCOPE, "urn": collection, "method": "GET", "resource_mapping": mapping},
-            {"scope": LIST_SCOPE, "urn": collection, "method": "GET", "resource_mapping": mapping,
+            {"scope": LIST_SCOPE, "urn": collection, "method": "GET", "resource_filter": mapping},
+            {"scope": LIST_SCOPE, "urn": collection, "method": "GET", "resource_filter": mapping,
              "version": 2, "statements": [{"effect": "DENY"}]},
-            {"scope": "customer-growth.job.update", "urn": item, "method": "PUT", "resource_mapping": mapping},
-            {"scope": "customer-growth.job.delete", "urn": item, "method": "DELETE", "resource_mapping": mapping},
+            {"scope": "customer-growth.job.update", "urn": item, "method": "PUT", "resource_filter": mapping},
+            {"scope": "customer-growth.job.delete", "urn": item, "method": "DELETE", "resource_filter": mapping},
         ]
         status, _ = self._api_http(
-            port, "/api/v1/policy", method="PUT", json_body={"policies": policies},
+            port, "/api/v1/policy", method="PUT", json_body=self.policy_manifest(policies),
         )
         self._expect_status("publish the job policies", status, 200)
         status, body = self._api_http(port, "/api/v1/policy?published=true")
@@ -167,7 +153,6 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
                 "/api/v1/roles",
                 method="POST",
                 json_body={
-                    "project": "example-corp",
                     "name": name,
                     "policy_ids": [ids[policy] for policy in policies],
                 },
@@ -201,9 +186,9 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
                 method="POST",
                 json_body={
                     "principal_id": principal,
-                    "project": "example-corp",
                     "role_id": roles[scope],
                     "resource_urn": URN_PREFIX + path[1:],
+                    "conditions": {"tenant_id": "example-corp"},
                 },
             )
             self._expect_status(f"grant {scope} within the collection resource", status, 201)
@@ -447,6 +432,8 @@ class E2ES30PrincipalPreauthorizationVerifier(BaseVerifier):
             if attempt != 0 or status != 502 or not transient_transport:
                 break
             self.details.append(f"Retried read-only {provider_id} discovery after an upstream transport error")
+            # AuthZ caches token endpoint failures for one second.
+            time.sleep(1)
         self._expect_status(f"federated Principal search via {provider_id}", status, 200)
         candidates = []
         lookup_name = identity["username"]

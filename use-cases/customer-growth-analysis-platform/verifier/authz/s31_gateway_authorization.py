@@ -1,6 +1,7 @@
 """AuthZ s31: verify user/workload access through Envoy, AuthZ, and Biz."""
 
 from __future__ import annotations
+from contextlib import ExitStack, contextmanager
 from util.postgres import E2EPostgresChecker
 from util.images import E2EImagesDefinitions
 from util.constant import E2EOtherDefinitions
@@ -8,7 +9,8 @@ import json
 import base64
 import time
 import sqlite3
-from urllib import parse, request
+from urllib import error, parse, request
+import httpx
 from verifier.context import VerificationContext, VerificationResult, BaseVerifier
 from verifier.otel.otel_contract import (
     E2ETrace,
@@ -238,10 +240,30 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
             },
         )
         self._expect_status(f"{label}: forged context is removed", status, 403)
-        with self._forward_service(self._envoy_proxy_service(), 8082) as mutation_port:
-            self._verify_job_writes(mutation_port, component, host, direct_token, editor_token)
+        with self._job_requests(host) as request_job:
+            self._verify_job_writes(request_job, component, direct_token, editor_token)
 
-    def _verify_job_writes(self, gateway_port, component, host, direct_token, editor_token):
+    @contextmanager
+    def _job_requests(self, host):
+        gateway = self._envoy_proxy_service()
+        with ExitStack() as forwards:
+            port = forwards.enter_context(self._forward_service(gateway, 8082))
+
+            def send(path, **options):
+                nonlocal port
+                try:
+                    return self._http(port, host, path, **options)
+                except error.URLError as failure:
+                    if not isinstance(failure.__cause__, httpx.ConnectError):
+                        raise
+                # A failed connection did not send the request.
+                forwards.close()
+                port = forwards.enter_context(self._forward_service(gateway, 8082))
+                return self._http(port, host, path, **options)
+
+            yield send
+
+    def _verify_job_writes(self, request_job, component, direct_token, editor_token):
         label = component
         created = {
             "id": 101,
@@ -269,18 +291,14 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
             ),
             ("unscoped create path", "/customer-growth/jobs", created),
         ):
-            status, _ = self._http(
-                gateway_port,
-                host,
+            status, _ = request_job(
                 path,
                 method="POST",
                 headers={"Authorization": f"Bearer {editor_token}"},
                 json_body=payload,
             )
             self._expect_status(f"{label}: {reason} denied", status, 403)
-        status, _ = self._http(
-            gateway_port,
-            host,
+        status, _ = request_job(
             RETENTION,
             method="POST",
             headers={"Authorization": f"Bearer {editor_token}"},
@@ -288,9 +306,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
         )
         self._expect_status(f"{label}: non-canonical job key denied", status, 400)
         self._verify_persisted_job(component, created["id"], None)
-        status, body = self._http(
-            gateway_port,
-            host,
+        status, body = request_job(
             RETENTION,
             method="POST",
             headers={"Authorization": f"Bearer {editor_token}"},
@@ -302,9 +318,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
                 f"{label}: create response does not preserve the snake_case JSON fields"
             )
         self._verify_persisted_job(component, created["id"], created)
-        status, body = self._http(
-            gateway_port,
-            host,
+        status, body = request_job(
             RETENTION + "/" + created["job_id"],
             method="PUT",
             headers={"Authorization": f"Bearer {editor_token}"},
@@ -326,9 +340,7 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
                 f"{label}: update response does not preserve all JSON fields"
             )
         self._verify_persisted_job(component, created["id"], updated)
-        status, body = self._http(
-            gateway_port,
-            host,
+        status, body = request_job(
             RETENTION + "?"
             + parse.urlencode({"owner_user_id": updated["owner_user_id"]}),
             headers={"Authorization": f"Bearer {editor_token}"},
@@ -339,42 +351,32 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
         self._expect_job_ids(
             f"{label}: exact bound value round trip", body, [created["id"]]
         )
-        status, _ = self._http(
-            gateway_port,
-            host,
+        status, _ = request_job(
             RETENTION + "/" + created["job_id"],
             method="DELETE",
             headers={"Authorization": f"Bearer {editor_token}"},
         )
         self._expect_status(f"{label}: authorized delete", status, 204)
         self._verify_persisted_job(component, created["id"], None)
-        status, _ = self._http(
-            gateway_port,
-            host,
+        status, _ = request_job(
             RETENTION + "/" + created["job_id"],
             headers={"Authorization": f"Bearer {editor_token}"},
         )
         self._expect_status(f"{label}: deleted row stays absent", status, 404)
-        status, _ = self._http(
-            gateway_port,
-            host,
+        status, _ = request_job(
             RETENTION + "/daily-churn-risk-score",
             method="PATCH",
             headers={"Authorization": f"Bearer {direct_token}"},
         )
         self._expect_status(f"{label}: unmapped method is route-denied", status, 403)
-        status, _ = self._http(
-            gateway_port,
-            host,
+        status, _ = request_job(
             "/customer-growth/not-mapped",
             headers={"Authorization": f"Bearer {direct_token}"},
         )
         self._expect_status(
             f"{label}: unmapped path is gateway route-not-found", status, 404
         )
-        status, _ = self._http(
-            gateway_port,
-            host,
+        status, _ = request_job(
             RETENTION + "/daily-churn-risk-score",
             method="PUT",
             headers={"Authorization": f"Bearer {direct_token}"},
@@ -385,26 +387,20 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
             },
         )
         self._expect_status(f"{label}: read-only update is forbidden", status, 403)
-        status, body = self._http(
-            gateway_port,
-            host,
+        status, body = request_job(
             RETENTION + "/daily-churn-risk-score",
             headers={"Authorization": f"Bearer {editor_token}"},
         )
         self._expect_status(f"{label}: rejected update preserves row", status, 200)
         if json.loads(body)["status"] != "READY":
             raise RuntimeError(f"{label}: rejected update changed the database")
-        status, _ = self._http(
-            gateway_port,
-            host,
+        status, _ = request_job(
             RETENTION + "/daily-churn-risk-score",
             method="DELETE",
             headers={"Authorization": f"Bearer {direct_token}"},
         )
         self._expect_status(f"{label}: read-only delete is forbidden", status, 403)
-        status, _ = self._http(
-            gateway_port,
-            host,
+        status, _ = request_job(
             RETENTION + "/daily-churn-risk-score",
             headers={"Authorization": f"Bearer {editor_token}"},
         )
@@ -859,11 +855,30 @@ class E2ES31GatewayAuthorizationVerifier(BaseVerifier):
             signature = key.sign(value.encode(), padding.PKCS1v15(), hashes.SHA256())
             return value + "." + base64.urlsafe_b64encode(signature).rstrip(b"=").decode()
 
-        context = encode({"version": 4, "principal_id": principal, "action": E2EOtherDefinitions.JOB_LIST_SCOPE,
-                          "resource_urn": E2EOtherDefinitions.CUSTOMER_GROWTH_URN + RETENTION[1:],
-                          "allow_resource_urns": ["urn:iam:global:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/*"],
-                          "deny_resource_urns": [], "entitlement": [], "policy_revision": 1,
-                          "issued_at_epoch_seconds": now, "expires_at_epoch_seconds": now + 30})
+        scope = E2EOtherDefinitions.JOB_LIST_SCOPE
+        collection = E2EOtherDefinitions.CUSTOMER_GROWTH_URN + RETENTION[1:]
+        grant = collection + "/**"
+        context = encode({
+            "version": 5,
+            "principal_id": principal,
+            "action": scope,
+            "resource_urn": collection,
+            "allow_resource_urns": [grant],
+            "deny_resource_urns": [],
+            "policies": [{
+                "urn": grant,
+                "scope": scope,
+                "method": "GET",
+                "resource_filter": {
+                    "selector": "jobs",
+                    "key_map": {"workspace": "workspace_id", "project": "project_id", "jobs": "job_id"},
+                },
+                "row_constraints": {"tenant_id": "example-corp"},
+            }],
+            "policy_revision": 1,
+            "issued_at_epoch_seconds": now,
+            "expires_at_epoch_seconds": now + 30,
+        })
         signing_input = "agctx1." + context
         signature = hmac.new(b"e2e-authguard-access-context-hmac-key", signing_input.encode(), hashlib.sha256).digest()
         signed_context = signing_input + "." + base64.urlsafe_b64encode(signature).rstrip(b"=").decode()

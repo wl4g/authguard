@@ -1,24 +1,30 @@
 use std::{collections::BTreeMap, str::FromStr as _, sync::Arc, time::Duration};
 
-use authguard_authz::handler::entitlement::{
-    ApprovalTarget, Entitlement, EntitlementError, PolicySelector,
+use authguard_authz::handler::policy_access::{
+    ApprovalTarget, PolicyAccess, PolicyAccessError, PolicySelector,
 };
+use authguard_authz::router::PolicyAccessRoutes;
 use authguard_common::{
-    config::{EntitlementProperties, SqliteProperties},
+    config::{AppConfigProperties, PolicyAccessProperties, SqliteProperties},
     model::{
-        policy::PolicyManifest, BindingRestriction, EntitlementConditions,
-        EntitlementRequestContext, EntitlementRequestStatus, IamPrincipalInfo, PrincipalKind,
-        PrincipalStatus, ResourceUrn,
+        policy::PolicyManifest, BindingRestriction, IamPrincipalInfo, PolicyBindingRequestStatus,
+        PolicyConditions, PolicyRequestContext, PrincipalKind, PrincipalStatus, ResourceUrn,
     },
-    storage::{AuthzSqliteRepository, EntitlementRepository, PrincipalRepository},
-    utils::new_id,
+    storage::{AuthzSqliteRepository, PolicyAccessRepository, PrincipalRepository},
+    utils::{jwt, new_id},
 };
-use axum::http::{HeaderMap, HeaderValue};
+use axum::{
+    body::Body,
+    http::{HeaderMap, HeaderValue, Request, StatusCode},
+};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::{TimeZone as _, Utc};
+use serde_json::json;
+use tower::ServiceExt as _;
 
-const EXACT: &str = "urn:iam:global:growth:global:corp:workspace/team/project/a/job/1";
-const STAR: &str = "urn:iam:global:growth:global:corp:workspace/team/project/a/job/*";
-const GLOB: &str = "urn:iam:global:growth:global:corp:workspace/team/project/a/job/**";
+const EXACT: &str = "urn:iam:default:growth:job:workspace/team/project/a/job/1";
+const STAR: &str = "urn:iam:default:growth:job:workspace/team/project/a/job/*";
+const GLOB: &str = "urn:iam:default:growth:job:workspace/team/project/a/job/**";
 
 fn definitions() -> PolicyManifest {
     serde_json::from_value(serde_json::json!({
@@ -33,12 +39,12 @@ fn definitions() -> PolicyManifest {
 fn schema_value() -> serde_json::Value {
     serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../etc/authz/schema/entitlement.v1.schema.json"
+        "/../../etc/authz/schema/policy.v1.schema.json"
     )))
     .unwrap()
 }
 
-async fn service() -> (Arc<Entitlement>, String, String, String) {
+async fn service() -> (Arc<PolicyAccess>, String, String, String) {
     let repository = Arc::new(
         AuthzSqliteRepository::connect(&SqliteProperties {
             url: "sqlite::memory:".into(),
@@ -61,14 +67,7 @@ async fn service() -> (Arc<Entitlement>, String, String, String) {
             .await
             .unwrap();
     }
-    let project = serde_json::from_value(serde_json::json!({
-        "display_name": "Business Growth",
-        "boundaries": [{"service": "growth", "partition": "global"}],
-        "request_config": {"max_duration_seconds": 3600}
-    }))
-    .unwrap();
-    repository.register_business_project("corp", &project).await.unwrap();
-    let manifest = serde_json::from_value(serde_json::json!({
+    let manifest: PolicyManifest = serde_json::from_value(serde_json::json!({
         "policies": [
             {"urn": EXACT, "scope": "job.get", "method": "GET"},
             {"urn": STAR, "scope": "job.star", "method": "GET"},
@@ -77,10 +76,17 @@ async fn service() -> (Arc<Entitlement>, String, String, String) {
     }))
     .unwrap();
     repository.import_business(&manifest).await.unwrap();
-    let config =
-        EntitlementProperties { enabled: true, environment: "prod".into(), ..Default::default() };
-    let service = Entitlement::init(&config, repository.clone(), repository).unwrap();
-    service.add_approver(&approver, "corp", None, ApprovalTarget::default()).await.unwrap();
+    let config = PolicyAccessProperties {
+        enabled: true,
+        environment: "prod".into(),
+        request_config: authguard_common::model::policy::PolicyRequestConfig {
+            max_duration_seconds: Some(3600),
+            allow_permanent: false,
+        },
+        ..Default::default()
+    };
+    let service = PolicyAccess::init(&config, repository.clone(), repository).unwrap();
+    service.add_approver(&approver, None, ApprovalTarget::default()).await.unwrap();
     (service, user, approver, other)
 }
 
@@ -89,8 +95,8 @@ fn req_context<'a>(
     query: Option<&str>,
     headers: &'a HeaderMap,
     environment: &str,
-) -> EntitlementRequestContext<'a> {
-    EntitlementRequestContext {
+) -> PolicyRequestContext<'a> {
+    PolicyRequestContext {
         method: method.into(),
         query: query.map(str::to_string),
         headers,
@@ -103,6 +109,66 @@ fn req_context<'a>(
     }
 }
 
+#[tokio::test]
+async fn employee_approval_validates_locally_and_requires_delegation() {
+    let (mut service, user, approver, other) = service().await;
+    let signing_key =
+        jwt::load_signing_key(include_str!("../../sdk/testdata/workload-key.pem")).unwrap();
+    Arc::get_mut(&mut service).unwrap().config.public_key_base64 =
+        STANDARD.encode(jwt::public_key_pem(&signing_key).unwrap());
+    let mut config = AppConfigProperties::default();
+    config.authn.canonical.token.issuer = "https://issuer.invalid".into();
+    let decision = service
+        .request(
+            &user,
+            policy_selector(None, "job.star"),
+            "Need analytics",
+            Some(3600),
+            BindingRestriction::default(),
+        )
+        .await
+        .unwrap();
+    let routes = PolicyAccessRoutes::router(service.clone(), &config).unwrap();
+    let now = Utc::now().timestamp();
+    let send = |user: &str, audience: &str, token_use: &str, kind: &str, expires, same_origin| {
+        let token = jwt::sign(
+            &signing_key,
+            &serde_json::to_vec(&json!({
+                "sub": user, "principal_id": user, "principal_kind": kind,
+                "iss": config.authn.canonical.token.issuer, "aud": audience,
+                "authguard_token_use": token_use, "exp": expires, "auth_time": now - 5, "jti": "test"
+            })).unwrap(),
+        ).unwrap();
+        let request = Request::post(format!("/api/v1/policy/requests/{}/decision", decision.id))
+            .header("host", "account.example")
+            .header(
+                "origin",
+                if same_origin { "https://account.example" } else { "https://other.example" },
+            )
+            .header("cookie", format!("authguard_token={token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"approved":true}"#))
+            .unwrap();
+        routes.clone().oneshot(request)
+    };
+    let expires = now + 60;
+    for (actor, audience, token_use, kind, exp, same_origin, expected) in [
+        (&other, "authguard", "access", "USER", expires, true, StatusCode::FORBIDDEN),
+        (&approver, "authguard", "access", "USER", expires, false, StatusCode::FORBIDDEN),
+        (&approver, "other-api", "access", "USER", expires, true, StatusCode::UNAUTHORIZED),
+        (&approver, "authguard", "session", "USER", expires, true, StatusCode::UNAUTHORIZED),
+        (&approver, "authguard", "access", "WORKLOAD", expires, true, StatusCode::UNAUTHORIZED),
+        (&approver, "authguard", "access", "USER", now - 1, true, StatusCode::UNAUTHORIZED),
+        (&approver, "authguard", "access", "USER", expires, true, StatusCode::OK),
+    ] {
+        assert_eq!(
+            send(actor, audience, token_use, kind, exp, same_origin).await.unwrap().status(),
+            expected
+        );
+    }
+    assert_eq!(service.active_grants(&user).await.unwrap().len(), 1);
+}
+
 #[test]
 fn definitions_reject_duplicate_scopes_bad_urns_wildcards_and_unsafe_filters() {
     definitions().validate().unwrap();
@@ -110,13 +176,13 @@ fn definitions_reject_duplicate_scopes_bad_urns_wildcards_and_unsafe_filters() {
     invalid.policies.push(invalid.policies[0].clone());
     assert!(invalid.validate().is_err(), "duplicate scope");
     for urn in [
-        "urn:iam:global:prod:global:growth:corp:workspace/team",
-        "urn:iam:customer-growth:example-corp:global:workspace/team/job/1",
-        "urn:iam:*:growth:global:corp:workspace/team/job/1",
-        "urn:iam:global:growth:global:*:workspace/team/job/1",
-        "urn:iam:global:growth:global:corp:workspace/team/job/*x",
-        "urn:iam:global:growth:global:corp:workspace/team/**/logs",
-        "urn:iam:global:growth:global:corp:workspace/team/**/**",
+        "urn:iam:default:prod:job:corp:workspace/team",
+        "urn:iam:customer-growth:example-corp:global:default:workspace/team/job/1",
+        "urn:iam:*:growth:job:workspace/team/job/1",
+        "urn:iam:default:growth:*:workspace/team/job/1",
+        "urn:iam:default:growth:job:workspace/team/job/*x",
+        "urn:iam:default:growth:job:workspace/team/**/logs",
+        "urn:iam:default:growth:job:workspace/team/**/**",
     ] {
         let mut invalid = definitions();
         invalid.policies[0].urn = urn.into();
@@ -140,15 +206,15 @@ fn definitions_reject_duplicate_scopes_bad_urns_wildcards_and_unsafe_filters() {
         });
     assert!(invalid.validate().is_err(), "invalid regex must be rejected");
     let mut invalid = definitions();
-    invalid.policies[0].resource_mapping = Some(authguard_common::model::ResourceFilter {
-        table: "jobs; DROP TABLE jobs".into(),
-        field_map: BTreeMap::new(),
+    invalid.policies[0].resource_filter = Some(authguard_common::model::ResourceFilter {
+        selector: Some("jobs; DROP TABLE jobs".into()),
+        key_map: BTreeMap::new(),
     });
     assert!(invalid.validate().is_err(), "unsafe table identifier");
     let mut invalid = definitions();
-    invalid.policies[0].resource_mapping = Some(authguard_common::model::ResourceFilter {
-        table: "jobs".into(),
-        field_map: BTreeMap::from([("job".into(), "job_id = 'x'".into())]),
+    invalid.policies[0].resource_filter = Some(authguard_common::model::ResourceFilter {
+        selector: Some("jobs".into()),
+        key_map: BTreeMap::from([("job".into(), "job_id = 'x'".into())]),
     });
     assert!(invalid.validate().is_err(), "unsafe column identifier");
 }
@@ -158,11 +224,22 @@ fn l0_schema_accepts_the_record_contract() {
     let validator = jsonschema::validator_for(&schema_value()).unwrap();
     let simplified =
         serde_json::json!({"policies":[{"urn":EXACT,"scope":"job.get","method":"GET"}]});
-    assert!(validator.is_valid(&simplified));
+    assert!(validator.is_valid(&serde_json::json!({
+        "schemaVersion": "v1",
+        "kind": "Policy",
+        "policyVersion": "v1",
+        "metadata": {"name": "growth-policy-v1", "description": "Growth policies."},
+        "data": simplified,
+    })));
     let expanded = serde_json::json!({"policies":[{
         "urn":EXACT,"scope":"job.get","method":"GET","statements":[{"effect":"ALLOW"}]
     }]});
-    let parse = authguard_authz::handler::PolicyHandler::parse_manifest;
+    let parse = |policies| {
+        authguard_authz::handler::PolicyHandler::parse_manifest(json!({
+            "schemaVersion":"v1","kind":"Policy","policyVersion":"v1",
+            "metadata":{"name":"test-policy-v1","description":"Policy test."},"data":policies,
+        }))
+    };
     assert_eq!(parse(simplified.clone()).unwrap(), parse(expanded).unwrap());
     for invalid in [serde_json::Value::Null, serde_json::json!([])] {
         let mut payload = simplified.clone();
@@ -173,8 +250,9 @@ fn l0_schema_accepts_the_record_contract() {
     invalid["policies"][0]["request_config"] = serde_json::json!({});
     assert!(parse(invalid).is_err());
     let mut invalid = simplified;
-    invalid["policies"][0]["urn"] =
-        serde_json::json!("urn:iam:customer-growth:example-corp:global:workspace/team/job/1");
+    invalid["policies"][0]["urn"] = serde_json::json!(
+        "urn:iam:customer-growth:example-corp:global:default:workspace/team/job/1"
+    );
     assert!(parse(invalid).is_err());
 }
 
@@ -183,13 +261,79 @@ fn builtin_authguard_manifest_owns_all_system_routes() {
     let catalog = authguard_authz::handler::PolicyHandler::parse_manifest(
         serde_yaml::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../etc/authz/entitlement.base.yaml"
+            "/../../etc/authz/manifest/authguard-authz.v1.policy.yaml"
         )))
         .unwrap(),
     )
     .unwrap();
     catalog.validate_system().unwrap();
-    assert_eq!(catalog.policies.len(), 103);
+    assert_eq!(catalog.policies.len(), 104);
+
+    let binding_schema = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../etc/authz/schema/binding.v1.schema.json"
+    )))
+    .unwrap();
+    let validator = jsonschema::validator_for(&binding_schema).unwrap();
+    let bindings: serde_json::Value = serde_yaml::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../etc/authz/manifest/authguard-authz.v1.binding.yaml"
+    )))
+    .unwrap();
+    assert!(validator.is_valid(&bindings));
+    for binding in bindings["data"]["bindings"].as_array().unwrap() {
+        assert!(catalog
+            .policies
+            .iter()
+            .any(|policy| binding["policy"].as_str() == Some(policy.scope.as_str())));
+    }
+    let mut invalid = bindings;
+    invalid["data"]["bindings"][0]["members"] = json!(["data-analysts@my-corporate.com"]);
+    assert!(!validator.is_valid(&invalid));
+}
+
+#[tokio::test]
+async fn policy_delivers_named_parameter_positions_with_the_resolved_resource() {
+    let (service, user, _, _) = service().await;
+    let manifest = authguard_authz::handler::PolicyHandler::parse_manifest(json!({
+        "schemaVersion": "v1",
+        "kind": "Policy",
+        "policyVersion": "v1",
+        "metadata": {"name": "growth-policy-v1", "description": "Report access policies."},
+        "data": {"policies": [{
+            "scope": "report.get",
+            "urn": "urn:iam:default:growth:job:workspace/team/reports/{reportId}",
+            "method": "GET",
+            "conditions": {"environment": ["prod"]},
+            "resource_filter": {"selector": "reports", "key_map": {"reportId": "report_id"}}
+        }]}
+    }))
+    .unwrap();
+    service.repository.import_business(&manifest).await.unwrap();
+    service
+        .grant(
+            &user,
+            policy_selector(Some("growth"), "report.get"),
+            BindingRestriction::default(),
+            None,
+        )
+        .await
+        .unwrap();
+    let uri = "urn:iam:default:growth:job:workspace/team/reports/42";
+    let target = ResourceUrn::from_str(uri).unwrap();
+    let headers = HeaderMap::new();
+    let mut context = req_context("GET", None, &headers, "prod");
+    context.now = Utc::now();
+    let principals = [user];
+    let (_, scope, _) =
+        service.authorize_policy(&target, &context, &principals).await.unwrap().unwrap();
+    assert_eq!(scope.policies[0].urn, uri);
+    assert_eq!(scope.policies[0].path_parameters, BTreeMap::from([("reportId".into(), 3)]));
+    context.environment = "dev".into();
+    assert!(matches!(
+        service.authorize_policy(&target, &context, &principals).await,
+        Err(PolicyAccessError::Forbidden)
+    ));
 }
 
 #[tokio::test]
@@ -198,7 +342,7 @@ async fn policy_route_isolated_by_partition_service_region_and_project() {
     service
         .grant(
             &user,
-            policy_selector(Some("corp"), Some("growth"), "job.get"),
+            policy_selector(Some("growth"), "job.get"),
             BindingRestriction::default(),
             None,
         )
@@ -214,8 +358,7 @@ async fn policy_route_isolated_by_partition_service_region_and_project() {
     for boundary in [
         ResourceUrn { partition: "cn".into(), ..resource.clone() },
         ResourceUrn { service: "other-service".into(), ..resource.clone() },
-        ResourceUrn { region: "eu-west-1".into(), ..resource.clone() },
-        ResourceUrn { project: "other-project".into(), ..resource },
+        ResourceUrn { resource_type: "other-type".into(), ..resource },
     ] {
         assert!(service
             .authorize_policy(&boundary, &context, &principals)
@@ -228,15 +371,15 @@ async fn policy_route_isolated_by_partition_service_region_and_project() {
 #[tokio::test]
 async fn create_binding_authorizes_only_its_workspace_and_project_route() {
     let (service, editor, _, reader) = service().await;
-    let urn = "urn:iam:global:growth:global:corp:growth/workspace/team/project/retention/jobs";
-    let manifest = serde_json::from_value(serde_json::json!({
+    let urn = "urn:iam:default:growth:job:growth/workspace/team/project/retention/jobs";
+    let manifest: PolicyManifest = serde_json::from_value(serde_json::json!({
         "policies": [{
             "urn": urn,
             "scope": "job.create",
             "method": "POST",
-            "resource_mapping": {
-                "table": "jobs",
-                "field_map": {"workspace": "workspace_id", "project": "project_id"}
+            "resource_filter": {
+                "selector": "jobs",
+                "key_map": {"workspace": "workspace_id", "project": "project_id"}
             }
         }]
     }))
@@ -245,7 +388,7 @@ async fn create_binding_authorizes_only_its_workspace_and_project_route() {
     service
         .grant(
             &editor,
-            policy_selector(Some("corp"), Some("growth"), "job.create"),
+            policy_selector(Some("growth"), "job.create"),
             BindingRestriction::default(),
             None,
         )
@@ -262,18 +405,18 @@ async fn create_binding_authorizes_only_its_workspace_and_project_route() {
         .unwrap()
         .unwrap();
     assert_eq!(scope, "job.create");
-    assert_eq!(access.entitlement[0].urn, urn);
-    assert_eq!(access.entitlement[0].resource_filter.as_ref().unwrap().field_map.len(), 2);
+    assert_eq!(access.policies[0].urn, urn);
+    assert_eq!(access.policies[0].resource_filter.as_ref().unwrap().key_map.len(), 2);
     assert!(matches!(
         service.authorize_policy(&route, &context, &[reader]).await,
-        Err(EntitlementError::Forbidden)
+        Err(PolicyAccessError::Forbidden)
     ));
     for path in [
         "growth/workspace/team/project/forecast/jobs",
         "growth/workspace/other/project/retention/jobs",
         "growth/jobs",
     ] {
-        let other = format!("urn:iam:global:growth:global:corp:{path}").parse().unwrap();
+        let other = format!("urn:iam:default:growth:job:{path}").parse().unwrap();
         assert!(service
             .authorize_policy(&other, &context, std::slice::from_ref(&editor))
             .await
@@ -288,7 +431,7 @@ fn condition_matchers_cover_all_operators_and_timezones() {
 
     let mut headers = HeaderMap::new();
     headers.insert("x-trace", HeaderValue::from_static("trace-abc"));
-    let conditions = EntitlementConditions {
+    let conditions = PolicyConditions {
         http: Some(HttpConditions {
             query_params: vec![
                 HttpMatch { name: "eq".into(), op: MatchOp::Equals, value: Some("1".into()) },
@@ -313,7 +456,7 @@ fn condition_matchers_cover_all_operators_and_timezones() {
                 value: Some("trace-".into()),
             }],
         }),
-        ..EntitlementConditions::default()
+        ..PolicyConditions::default()
     };
     let query = "eq=1&contains=midway&prefix=prelude&suffix=thesuf&regex=r42&present=yes";
     let context = req_context("GET", Some(query), &headers, "prod");
@@ -332,12 +475,8 @@ fn condition_matchers_cover_all_operators_and_timezones() {
     assert!(!window.contains(Utc.with_ymd_and_hms(2026, 12, 10, 12, 0, 0).unwrap()));
 }
 
-fn policy_selector<'a>(
-    project: Option<&'a str>,
-    service: Option<&'a str>,
-    scope: &'a str,
-) -> PolicySelector<'a> {
-    PolicySelector { project, service, scope, role_id: None }
+fn policy_selector<'a>(service: Option<&'a str>, scope: &'a str) -> PolicySelector<'a> {
+    PolicySelector { service, scope, role_id: None }
 }
 
 #[tokio::test]
@@ -359,7 +498,7 @@ async fn deny_only_policy_is_not_requestable() {
     assert!(service
         .request(
             &user,
-            policy_selector(Some("corp"), Some("growth"), "job.get"),
+            policy_selector(Some("growth"), "job.get"),
             "read the job",
             Some(120),
             BindingRestriction::default()
@@ -375,67 +514,67 @@ async fn requests_and_grants_are_keyed_by_scope_and_minted_into_token_access() {
         service
             .request(
                 &user,
-                policy_selector(None, None, "unknown.scope"),
+                policy_selector(None, "unknown.scope"),
                 "reason",
                 Some(3600),
                 BindingRestriction::default()
             )
             .await,
-        Err(EntitlementError::Invalid(_))
+        Err(PolicyAccessError::Invalid(_))
     ));
     for duration in [None, Some(0), Some(3601)] {
         assert!(matches!(
             service
                 .request(
                     &user,
-                    policy_selector(Some("corp"), None, "job.star"),
+                    policy_selector(None, "job.star"),
                     "Need analytics",
                     duration,
                     BindingRestriction::default()
                 )
                 .await,
-            Err(EntitlementError::Invalid(_))
+            Err(PolicyAccessError::Invalid(_))
         ));
     }
     assert!(matches!(
         service
             .request(
                 &user,
-                policy_selector(Some("other"), None, "job.star"),
+                policy_selector(Some("other-service"), "job.star"),
                 "Need analytics",
                 Some(3600),
                 BindingRestriction::default()
             )
             .await,
-        Err(EntitlementError::Invalid(_))
+        Err(PolicyAccessError::Invalid(_))
     ));
     let request = service
         .request(
             &user,
-            policy_selector(Some("corp"), None, "job.star"),
+            policy_selector(None, "job.star"),
             "Need analytics",
             Some(3600),
             BindingRestriction::default(),
         )
         .await
         .unwrap();
-    assert_eq!(request.project.as_deref(), Some("corp"));
+    assert_eq!(request.service.as_deref(), Some("growth"));
     assert_eq!(request.scope, "job.star");
     assert!(matches!(
         service
             .request(
                 &user,
-                policy_selector(Some("corp"), None, "job.star"),
+                policy_selector(None, "job.star"),
                 "duplicate",
                 Some(3600),
                 BindingRestriction::default()
             )
             .await,
-        Err(EntitlementError::Conflict)
+        Err(PolicyAccessError::Conflict)
     ));
     assert!(matches!(
         service.decide(&other, &request.id, true, "nope").await,
-        Err(EntitlementError::Forbidden)
+        Err(PolicyAccessError::Forbidden)
     ));
     let (first, second) = tokio::join!(
         service.decide(&approver, &request.id, true, "approved"),
@@ -443,7 +582,7 @@ async fn requests_and_grants_are_keyed_by_scope_and_minted_into_token_access() {
     );
     assert_ne!(first.is_ok(), second.is_ok());
     let decided = first.or(second).unwrap();
-    assert_eq!(decided.status, EntitlementRequestStatus::Approved);
+    assert_eq!(decided.status, PolicyBindingRequestStatus::Approved);
     let grants = service.active_grants(&user).await.unwrap();
     assert_eq!(grants.len(), 1);
     assert_eq!(grants[0].scope, "job.star");
@@ -451,10 +590,8 @@ async fn requests_and_grants_are_keyed_by_scope_and_minted_into_token_access() {
     let access = service.access_for_principal(&user).await.unwrap();
     assert_eq!(access.len(), 1);
     assert_eq!(access[0].scope, "job.star");
-    assert_eq!(access[0].partition, "global");
+    assert_eq!(access[0].partition, "default");
     assert_eq!(access[0].service, "growth");
-    assert_eq!(access[0].tenant, "corp");
-    assert_eq!(access[0].region, "global");
     assert!(service
         .repository
         .revoke(&grants[0].id, &approver, chrono::Utc::now().timestamp_millis())
@@ -474,7 +611,7 @@ async fn selected_policy_enforces_pinned_versions_and_fails_closed_on_unknown_ip
     service
         .grant(
             &user,
-            policy_selector(Some("corp"), Some("growth"), "job.star"),
+            policy_selector(Some("growth"), "job.star"),
             BindingRestriction::default(),
             None,
         )
@@ -482,12 +619,12 @@ async fn selected_policy_enforces_pinned_versions_and_fails_closed_on_unknown_ip
         .unwrap();
     assert!(matches!(
         service.authorize_policy(&resource, &context, &principal_ids).await,
-        Err(EntitlementError::Forbidden)
+        Err(PolicyAccessError::Forbidden)
     ));
     service
         .grant(
             &user,
-            policy_selector(Some("corp"), Some("growth"), "job.get"),
+            policy_selector(Some("growth"), "job.get"),
             BindingRestriction::default(),
             None,
         )
@@ -530,12 +667,12 @@ async fn selected_policy_enforces_pinned_versions_and_fails_closed_on_unknown_ip
         .unwrap();
     assert!(matches!(
         service.authorize_policy(&resource, &context, &principal_ids).await,
-        Err(EntitlementError::Forbidden)
+        Err(PolicyAccessError::Forbidden)
     ));
     service
         .grant(
             &user,
-            policy_selector(Some("corp"), Some("growth"), "job.get"),
+            policy_selector(Some("growth"), "job.get"),
             BindingRestriction::default(),
             None,
         )
@@ -549,18 +686,18 @@ async fn selected_policy_enforces_pinned_versions_and_fails_closed_on_unknown_ip
     context.source_ip = Some("10.9.0.9".parse().unwrap());
     assert!(matches!(
         service.authorize_policy(&resource, &context, &principal_ids).await,
-        Err(EntitlementError::Forbidden)
+        Err(PolicyAccessError::Forbidden)
     ));
     context.source_ip = None;
     assert!(matches!(
         service.authorize_policy(&resource, &context, &principal_ids).await,
-        Err(EntitlementError::Forbidden)
+        Err(PolicyAccessError::Forbidden)
     ));
 }
 
 #[test]
 fn daily_policy_window_uses_local_time_and_can_cross_midnight() {
-    let window: authguard_common::model::entitlement::TimeWindow = serde_json::from_value(
+    let window: authguard_common::model::policy_access::TimeWindow = serde_json::from_value(
         serde_json::json!({"start":"22:00","end":"06:00","timezone":"Asia/Shanghai"}),
     )
     .unwrap();
@@ -575,16 +712,16 @@ fn daily_policy_window_uses_local_time_and_can_cross_midnight() {
 #[tokio::test]
 async fn mapped_collection_preserves_row_grants_and_scoped_denies() {
     let (service, user, _, broad_reader) = service().await;
-    let selector = policy_selector(Some("corp"), Some("growth"), "jobs.list");
-    let root = "urn:iam:global:growth:global:corp:api/workspace/team/project/retention/jobs";
+    let selector = policy_selector(Some("growth"), "jobs.list");
+    let root = "urn:iam:default:growth:job:api/workspace/team/project/retention/jobs";
     let one = format!("{root}/one");
     let two = format!("{root}/two");
     let details = format!("{root}/three/details");
     let mut policy = serde_json::json!({
-        "urn": "urn:iam:global:growth:global:corp:api/workspace/*/project/*/jobs/**",
+        "urn": "urn:iam:default:growth:job:api/workspace/*/project/*/jobs/**",
         "scope": "jobs.list",
         "method": "GET",
-        "resource_mapping": {"table": "jobs", "field_map": {
+        "resource_filter": {"selector": "jobs", "key_map": {
             "workspace": "workspace_id", "project": "project_id", "jobs": "job_id"
         }}
     });
@@ -599,10 +736,10 @@ async fn mapped_collection_preserves_row_grants_and_scoped_denies() {
         service
             .grant(
                 &user,
-                policy_selector(selector.project, selector.service, selector.scope),
+                policy_selector(selector.service, selector.scope),
                 BindingRestriction {
                     resource_urn: Some(row.clone()),
-                    conditions: authguard_common::model::EntitlementConditions::default(),
+                    conditions: authguard_common::model::PolicyConditions::default(),
                 },
                 None,
             )
@@ -610,7 +747,7 @@ async fn mapped_collection_preserves_row_grants_and_scoped_denies() {
             .unwrap();
     }
     service.grant(&broad_reader, selector, BindingRestriction::default(), None).await.unwrap();
-    let selector = policy_selector(Some("corp"), Some("growth"), "jobs.list");
+    let selector = policy_selector(Some("growth"), "jobs.list");
     policy["version"] = 2.into();
     policy["statements"] = serde_json::json!([{"effect": "DENY"}]);
     service
@@ -626,7 +763,7 @@ async fn mapped_collection_preserves_row_grants_and_scoped_denies() {
             selector,
             BindingRestriction {
                 resource_urn: Some(two.clone()),
-                conditions: authguard_common::model::EntitlementConditions::default(),
+                conditions: authguard_common::model::PolicyConditions::default(),
             },
             None,
         )
@@ -642,11 +779,11 @@ async fn mapped_collection_preserves_row_grants_and_scoped_denies() {
         .unwrap()
         .unwrap();
     assert_eq!(rows.allow_resource_urns, [one]);
-    assert_eq!(rows.entitlement[0].resource_filter.as_ref().unwrap().field_map["jobs"], "job_id");
+    assert_eq!(rows.policies[0].resource_filter.as_ref().unwrap().key_map["jobs"], "job_id");
     let forecast = root.replace("/retention/", "/forecast/");
     assert!(matches!(
         service.authorize_policy(&forecast.parse().unwrap(), &context, &principals).await,
-        Err(EntitlementError::Forbidden)
+        Err(PolicyAccessError::Forbidden)
     ));
     let (_, broad_rows, _) = service
         .authorize_policy(&forecast.parse().unwrap(), &context, &[broad_reader])
@@ -656,13 +793,13 @@ async fn mapped_collection_preserves_row_grants_and_scoped_denies() {
     assert_eq!(broad_rows.allow_resource_urns, [format!("{forecast}/**")]);
     assert!(matches!(
         service.authorize_policy(&two.parse().unwrap(), &context, &principals).await,
-        Err(EntitlementError::Forbidden)
+        Err(PolicyAccessError::Forbidden)
     ));
     assert!(matches!(
         service
             .authorize_policy(&format!("{root}/three").parse().unwrap(), &context, &principals)
             .await,
-        Err(EntitlementError::Forbidden)
+        Err(PolicyAccessError::Forbidden)
     ));
     assert!(service
         .authorize_policy(&details.parse().unwrap(), &context, &principals)
@@ -673,10 +810,10 @@ async fn mapped_collection_preserves_row_grants_and_scoped_denies() {
 
 #[test]
 fn subject_conditions_use_verified_principal_kind_and_token_scope() {
-    let manifest = authguard_authz::handler::PolicyHandler::parse_manifest(serde_json::json!({
+    let manifest: PolicyManifest = serde_json::from_value(serde_json::json!({
         "policies": [{
             "scope": "notification.send",
-            "urn": "urn:iam:default:notifications:global:corp:notify",
+            "urn": "urn:iam:default:notifications:notification:notify",
             "statements": [{
                 "effect": "ALLOW",
                 "conditions": {"subject": {"claims": {"principal_kind": "WORKLOAD", "scope": "api"}}}
@@ -708,14 +845,14 @@ fn subject_conditions_use_verified_principal_kind_and_token_scope() {
 }
 
 #[tokio::test]
-async fn approver_delegation_is_scoped_to_a_project_and_revocable() {
+async fn approver_delegation_is_scoped_to_a_policy_and_revocable() {
     let (service, user, approver, other) = service().await;
     assert!(service.is_approver(&approver).await.unwrap());
     assert!(!service.is_approver(&other).await.unwrap());
     let request = service
         .request(
             &user,
-            policy_selector(Some("corp"), None, "job.star"),
+            policy_selector(None, "job.star"),
             "testing",
             Some(3600),
             BindingRestriction::default(),
@@ -723,24 +860,12 @@ async fn approver_delegation_is_scoped_to_a_project_and_revocable() {
         .await
         .unwrap();
     assert!(matches!(
-        service.add_approver(&other, "system", None, ApprovalTarget::default()).await,
-        Err(EntitlementError::Conflict)
-    ));
-    let definition = serde_json::from_value(serde_json::json!({
-        "display_name": "Other",
-        "boundaries": [{"service": "growth"}]
-    }))
-    .unwrap();
-    service.repository.register_business_project("other", &definition).await.unwrap();
-    service.add_approver(&other, "other", None, ApprovalTarget::default()).await.unwrap();
-    assert!(matches!(
-        service.decide(&other, &request.id, true, "outside project").await,
-        Err(EntitlementError::Forbidden)
+        service.decide(&other, &request.id, true, "no delegation").await,
+        Err(PolicyAccessError::Forbidden)
     ));
     let scoped = service
         .add_approver(
             &other,
-            "corp",
             None,
             ApprovalTarget {
                 policy_id: request.policy_id.clone(),
@@ -752,17 +877,17 @@ async fn approver_delegation_is_scoped_to_a_project_and_revocable() {
         .unwrap();
     assert!(matches!(
         service.decide(&other, &request.id, true, "outside delegated resource").await,
-        Err(EntitlementError::Forbidden)
+        Err(PolicyAccessError::Forbidden)
     ));
     let narrow = service
         .request(
             &user,
-            policy_selector(Some("corp"), None, "job.star"),
+            policy_selector(None, "job.star"),
             "Investigate this job",
             Some(3600),
             BindingRestriction {
                 resource_urn: Some(EXACT.into()),
-                conditions: authguard_common::model::EntitlementConditions::default(),
+                conditions: authguard_common::model::PolicyConditions::default(),
             },
         )
         .await
@@ -770,13 +895,13 @@ async fn approver_delegation_is_scoped_to_a_project_and_revocable() {
     let decision =
         service.decide(&other, &narrow.id, true, "within delegated resource").await.unwrap();
     assert_eq!(decision.restriction.resource_urn.as_deref(), Some(EXACT));
-    service.remove_approver(&other, "corp", Some(&scoped.id)).await.unwrap();
+    service.remove_approver(&other, Some(&scoped.id)).await.unwrap();
     assert!(matches!(
         service.decide(&other, &request.id, true, "revoked").await,
-        Err(EntitlementError::Forbidden)
+        Err(PolicyAccessError::Forbidden)
     ));
     service.decide(&approver, &request.id, true, "allowed").await.unwrap();
-    service.remove_approver(&approver, "corp", None).await.unwrap();
+    service.remove_approver(&approver, None).await.unwrap();
     assert!(!service.is_approver(&approver).await.unwrap());
     assert_eq!(service.active_grants(&user).await.unwrap().len(), 2);
 }
@@ -784,12 +909,11 @@ async fn approver_delegation_is_scoped_to_a_project_and_revocable() {
 #[test]
 fn resource_urn_parses_the_order_without_an_environment_segment() {
     let urn = ResourceUrn::from_str(
-        "urn:iam:global:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/1",
+        "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/1",
     )
     .unwrap();
-    assert_eq!(urn.partition, "global");
-    assert_eq!(urn.region, "global");
+    assert_eq!(urn.partition, "default");
+    assert_eq!(urn.resource_type, "job");
     assert_eq!(urn.service, "customer-growth");
-    assert_eq!(urn.project, "example-corp");
-    assert_eq!(urn.to_string(), "urn:iam:global:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/1");
+    assert_eq!(urn.to_string(), "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/1");
 }

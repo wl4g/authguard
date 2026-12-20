@@ -1,6 +1,6 @@
 use authguard_authz::{AuthorizationConditionSpec, EvaluationContext, PrincipalKind};
 use authguard_common::model::{
-    AuthenticatedPrincipalContext, EntitlementConditions, EntitlementRequestContext,
+    AuthenticatedPrincipalContext, PolicyConditions, PolicyRequestContext,
 };
 use serde::Deserialize;
 
@@ -47,10 +47,9 @@ fn shared_business_conditions_match_gateway_decisions() {
             partitions: Vec::new(),
             tenants: Vec::new(),
             regions: Vec::new(),
-            scopes: Vec::new(),
         };
         let method = context.request_method.unwrap_or_default().to_ascii_uppercase();
-        let conditions = EntitlementConditions {
+        let conditions = PolicyConditions {
             ip_range: source.in_cidr,
             ip_exclude: source.not_in_cidr,
             secure_transport: condition.request.secure_transport,
@@ -63,7 +62,7 @@ fn shared_business_conditions_match_gateway_decisions() {
             || condition.request.methods.iter().any(|value| value.eq_ignore_ascii_case(&method));
         let allowed = matches_route
             && conditions
-                .evaluate_verified(&EntitlementRequestContext {
+                .evaluate_verified(&PolicyRequestContext {
                     method,
                     query: None,
                     headers: &axum::http::HeaderMap::new(),
@@ -82,7 +81,7 @@ fn shared_business_conditions_match_gateway_decisions() {
 
 #[test]
 fn malformed_excluded_network_is_rejected() {
-    assert!(EntitlementConditions { ip_exclude: vec!["10.0.0.0/99".into()], ..Default::default() }
+    assert!(PolicyConditions { ip_exclude: vec!["10.0.0.0/99".into()], ..Default::default() }
         .validate()
         .is_err());
 }

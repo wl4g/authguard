@@ -17,7 +17,6 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
     notification_host = "e2e-authguard-notification.customer-growth.local"
     notification_path = "/notifications/customer-growth"
     notification_action = "customer-growth.notification.send"
-    project = "workload-sa-contract"
     analysis_action = "customer-growth.analysis.execute"
     analysis_path = "/customer-growth/jobs/analysis/execute"
 
@@ -55,46 +54,27 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
 
     def publish_policy(self, user):
         operations = (
-            (self.notification_action, self.project, "notification", self.notification_path),
-            (
-                self.analysis_action,
-                "example-corp",
-                "customer-growth",
-                self.analysis_path,
-            ),
+            (self.notification_action, "notification", "notification", self.notification_path),
+            (self.analysis_action, "customer-growth", "job", self.analysis_path),
         )
         with self._forward_service(self.authguard_authz_service, 9090) as port:
-            assert self.postgres_scalar(
-                f"SELECT count(*) FROM iam_project WHERE name = '{self.project}'"
-            ) == "0"
-            status, body = self._api_http(
-                port,
-                f"/api/v1/projects/{self.project}",
-                method="PUT",
-                json_body={
-                    "display_name": "Workload service-account contract",
-                    "boundaries": [{"partition": "global", "service": "notification",
-                                    "hosts": [self.notification_host]}],
-                },
-            )
-            self._expect_status("register the workload test boundaries", status, 204)
-            self.created_project = True
             policies = [
                 {
                     "scope": scope,
                     "method": "POST",
-                    "urn": f"urn:iam:global:{service}:global:{project}:{path.lstrip('/')}",
+                    "urn": f"urn:iam:default:{service}:{resource_type}:{path.lstrip('/')}",
                 }
-                for scope, project, service, path in operations
+                for scope, service, resource_type, path in operations
             ]
             policies[0]["statements"] = [{
                 "effect": "ALLOW",
-                "conditions": {"subject": {"claims": {"principal_kind": "WORKLOAD", "scope": "api"}}},
+                "conditions": {"subject": {"claims": {"principal_kind": "WORKLOAD"}}},
             }]
             status, body = self._api_http(
-                port, "/api/v1/policy", method="PUT", json_body={"policies": policies},
+                port, "/api/v1/policy", method="PUT", json_body=self.policy_manifest(policies),
             )
             self._expect_status("publish the API-only policies", status, 200)
+            self.published_policy = True
             status, body = self._api_http(port, "/api/v1/policy?published=true")
             self._expect_status("read pinned policy IDs", status, 200)
             ids = {
@@ -109,45 +89,38 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
             ]
             # The USER also receives the notification role. Its verified kind must
             # still fail the policy condition at the gateway.
-            for scope, project, principals in (
-                (self.notification_action, self.project, workload_principals + [user.principal_id]),
-                (self.analysis_action, "example-corp", [user.principal_id]),
+            for scope, principals in (
+                (self.notification_action, workload_principals + [user.principal_id]),
+                (self.analysis_action, [user.principal_id]),
             ):
                 status, body = self._api_http(
                     port, "/api/v1/roles", method="POST",
-                    json_body={"name": scope, "project": project, "policy_ids": [ids[scope]]},
+                    json_body={"name": scope, "policy_ids": [ids[scope]]},
                 )
                 self._expect_status(f"publish role {scope}", status, 201)
                 role_id = json.loads(body)["id"]
                 for principal in principals:
                     status, body = self._api_http(
                         port, "/api/v1/role-bindings", method="POST",
-                        json_body={"principal_id": principal, "project": project, "role_id": role_id},
+                        json_body={"principal_id": principal, "role_id": role_id},
                     )
                     self._expect_status(f"bind the published role {scope}", status, 201)
 
     def _run(self):
-        self.created_project = False
+        self.published_policy = False
         try:
             self.verify_workload_login()
         finally:
-            if self.created_project:
-                project = f"(SELECT id FROM iam_project WHERE name = '{self.project}')"
-                roles = (
-                    "(SELECT id FROM iam_authz_role WHERE "
-                    f"(project_id = {project} AND name = '{self.notification_action}') "
-                    f"OR (project_id = (SELECT id FROM iam_project WHERE name = 'example-corp') "
-                    f"AND name = '{self.analysis_action}'))"
-                )
+            if self.published_policy:
+                names = f"('{self.notification_action}', '{self.analysis_action}')"
+                roles = f"(SELECT id FROM iam_authz_role WHERE name IN {names})"
                 self.postgresql_query(
                     "BEGIN; "
                     f"DELETE FROM iam_authz_binding WHERE role_id IN {roles}; "
                     f"DELETE FROM iam_authz_role_policy WHERE role_id IN {roles}; "
                     f"DELETE FROM iam_authz_role WHERE id IN {roles}; "
-                    f"DELETE FROM iam_authz_policy WHERE project_id = {project} "
-                    f"OR (project_id = (SELECT id FROM iam_project WHERE name = 'example-corp') "
-                    f"AND scope = '{self.analysis_action}'); "
-                    f"DELETE FROM iam_project WHERE id = {project}; "
+                    f"DELETE FROM iam_authz_policy WHERE scope IN {names} "
+                    "AND service IN ('notification', 'customer-growth'); "
                     "COMMIT;"
                 )
 
@@ -159,7 +132,7 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
                 self._jwt_claims(primary.access_token), {},
             )
             self.step(
-                "publish WORKLOAD/scope API policy separately from user row grants",
+                "publish WORKLOAD API policy separately from user row grants",
                 lambda: self.publish_policy(self.user),
             )
             self.step(
@@ -175,7 +148,7 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
                 lambda: self.verify_business_jobs(port),
             )
         self.step(
-            "reject invalid, expired, wrong-audience/scope, ungranted and USER tokens before business arrival",
+            "reject invalid, expired, wrong-audience, ungranted and USER tokens before business arrival",
             self.verify_denials,
         )
         self.details.append(
@@ -231,7 +204,7 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
         assert self.token(port, identity, scope="notifications.admin")[0] == 400
         assert self.token(port, identity, grant_type="password")[0] == 400
 
-    def verify_api_permission(self, port):
+    def verify_api_permission(self, port, token=None):
         before = self.deliveries()
         run_id = self.postgres_scalar("SELECT uuidv7();")
         status, body = self._http(
@@ -239,7 +212,7 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
             self.notification_host,
             self.notification_path,
             method="POST",
-            headers={"Authorization": "Bearer " + self.tokens["go-sqlx"]},
+            headers={"Authorization": "Bearer " + (token or self.tokens["go-sqlx"])},
             json_body={
                 "jobRunId": run_id,
                 "growthRate": 0.25,
@@ -309,11 +282,6 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
     def verify_denials(self):
         identity = self.workload_credentials()["go-sqlx"]
         gateway = self._envoy_proxy_service()
-        with self._forward_service(gateway, 8082) as port:
-            status, response, _ = self.token(port, identity, scope="")
-        assert status == 200 and "scope" not in self._jwt_claims(
-            response["access_token"]
-        )
         expired = self.tokens["expiry-probe"]
         # Envoy permits 60 seconds of JWT clock skew by default. Keep its real policy intact.
         deadline = self._jwt_claims(expired)["exp"] + 62
@@ -327,7 +295,6 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
             ("tampered", ".".join(parts), 401),
             ("expired", expired, 401),
             ("audience", self.tokens["audience-probe"], 403),
-            ("scope", response["access_token"], 403),
             ("ungranted", self.tokens["unprivileged-probe"], 403),
             ("USER kind despite bound role", self.user.access_token, 403),
         ]
@@ -397,4 +364,6 @@ class E2ES24WorkloadSaLoginVerifier(AuthnProtocolVerifier):
             "All token/permission denials and live SA disablement left both business arrivals and delivery ledger unchanged."
         )
         with self._forward_service(gateway, 8082) as port:
-            self.verify_api_permission(port)
+            status, response, _ = self.token(port, identity, scope="")
+            assert status == 200 and "scope" not in self._jwt_claims(response["access_token"])
+            self.verify_api_permission(port, response["access_token"])

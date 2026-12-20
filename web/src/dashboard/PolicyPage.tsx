@@ -11,8 +11,8 @@ type ResourceType = 'published' | 'actions' | 'roles' | 'role-bindings'
 const definitions: Record<ResourceType, { id: string; initial: Resource }> = {
   published: { id: 'scope', initial: { scope: '', urn: '' } },
   actions: { id: 'identifier', initial: { scope: '', urn: '', method: 'GET' } },
-  roles: { id: 'id', initial: { name: '', project: '', policy_ids: [] } },
-  'role-bindings': { id: 'id', initial: { principal_id: '', role_id: '', project: '' } },
+  roles: { id: 'id', initial: { name: '', policy_ids: [] } },
+  'role-bindings': { id: 'id', initial: { principal_id: '', role_id: '' } },
 }
 
 function policyDefinition(resource: Resource): Resource {
@@ -67,7 +67,13 @@ export function PolicyPage() {
   async function publish(resource: Resource) {
     await control('/api/v1/policy', token, {
       method: 'PUT',
-      body: JSON.stringify({ policies: [policyDefinition(resource)] }),
+      body: JSON.stringify({
+        schemaVersion: 'v1',
+        kind: 'Policy',
+        policyVersion: 'v1',
+        metadata: { name: 'dashboard-policy-v1', description: 'Policy published from the AuthGuard dashboard.' },
+        data: { policies: [policyDefinition(resource)] },
+      }),
     })
     if (authguard_is_current()) { setEditing(null); await load() }
   }

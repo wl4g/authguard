@@ -29,10 +29,9 @@ services:
     - --config
     - /etc/authguard/authguard.yaml
     - authn
-    entrypoint: [/bin/sh, /etc/authguard-entrypoint.sh]
+    entrypoint: [/bin/sh, /etc/authguard-entrypoint.sh, /run/secret/authguard/authn.env]
     environment:
       SSL_CERT_FILE: /tmp/authguard-ca.crt
-      AG_RUNTIME_CONFIG_ENV_FILE: /run/secret/authguard/authn.env
       AUTHGUARD__MGMT__OTEL__ENABLED: ${AUTHGUARD_OTEL_ENABLED:-true}
       AUTHGUARD__MGMT__OTEL__ENDPOINT: ${AUTHGUARD_OTEL_ENDPOINT:-https://jaeger:4317}
     volumes:
@@ -55,17 +54,17 @@ services:
     - --config
     - /etc/authguard/authguard.yaml
     - authz
-    entrypoint: [/bin/sh, /etc/authguard-entrypoint.sh]
+    entrypoint: [/bin/sh, /etc/authguard-entrypoint.sh, /run/secret/authguard/authz.env]
     environment:
       SSL_CERT_FILE: /tmp/authguard-ca.crt
-      AG_RUNTIME_CONFIG_ENV_FILE: /run/secret/authguard/authz.env
       AUTHGUARD__MGMT__OTEL__ENABLED: ${AUTHGUARD_OTEL_ENABLED:-true}
       AUTHGUARD__MGMT__OTEL__ENDPOINT: ${AUTHGUARD_OTEL_ENDPOINT:-https://jaeger:4317}
-      AUTHGUARD__AUTHZ__SYSTEM_MANIFEST: /etc/authz/entitlement.yaml
-      AUTHGUARD__AUTHZ__ENTITLEMENT__ENVIRONMENT: ${AUTHGUARD_ENVIRONMENT:-dev}
+      AUTHGUARD__AUTHZ__SYSTEM_MANIFEST: /etc/authz/manifest/authguard-authz.v1.policy.yaml
+      AUTHGUARD__AUTHZ__POLICY__ENVIRONMENT: ${AUTHGUARD_ENVIRONMENT:-dev}
     volumes:
     - ${AUTHGUARD_AUTHZ_ENV_FILE:-./authz.env}:/run/secret/authguard/authz.env:ro
-    - ${AUTHGUARD_SYSTEM_MANIFEST_FILE:-../../etc/authz/entitlement.base.yaml}:/etc/authz/entitlement.yaml:ro
+    - ${AUTHGUARD_SYSTEM_MANIFEST_FILE:-../../etc/authz/manifest/authguard-authz.v1.policy.yaml}:/etc/authz/manifest/authguard-authz.v1.policy.yaml:ro
+    - ${AUTHGUARD_SYSTEM_BINDING_MANIFEST_FILE:-../../etc/authz/manifest/authguard-authz.v1.binding.yaml}:/etc/authz/manifest/authguard-authz.v1.binding.yaml:ro
     - ./config/authguard-entrypoint.sh:/etc/authguard-entrypoint.sh:ro
     - ${AUTHGUARD_CONFIG_FILE:-./config/authguard.yaml}:/etc/authguard/authguard.yaml:ro
     depends_on:

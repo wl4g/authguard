@@ -3,6 +3,8 @@
 from __future__ import annotations
 from verifier.context import BaseVerifier, VerificationContext, VerificationResult
 from util.constant import E2EOtherDefinitions
+from util.images import E2EImagesDefinitions
+from util.process import E2EProcessHelper
 from util.report import E2EReportHelper
 import argparse
 import importlib
@@ -80,10 +82,24 @@ def selected_scenarios(raw_values: list[str]) -> list[str]:
     return selected
 
 
+def check_dirty_storage_cleanup(
+    context: VerificationContext,
+) -> E2EProcessHelper.CommandResult:
+    result = E2EProcessHelper.run_command(
+        E2EImagesDefinitions.dirty_storage_cleanup_command(),
+        cwd=E2EOtherDefinitions.PROJECT_ROOT,
+        timeout_seconds=context.timeout_seconds,
+    )
+    if not result.passed:
+        print("      E2E image cleanup failed. Continuing with the scenario.", flush=True)
+    return result
+
+
 def run_verifier(scenario_id: str, context: VerificationContext) -> VerificationResult:
     title, module_name = E2EOtherDefinitions.SCENARIOS[scenario_id]
     started = time.monotonic()
     verifier: BaseVerifier | None = None
+    cleanup = check_dirty_storage_cleanup(context)
     try:
         module = importlib.import_module(module_name)
         class_name = (
@@ -104,6 +120,7 @@ def run_verifier(scenario_id: str, context: VerificationContext) -> Verification
             )
         if result.scenario_id != scenario_id:
             raise ValueError(f"{module_name}: returned scenario ID {result.scenario_id}, expected {scenario_id}")
+        result.commands = [cleanup, *result.commands]
         result.duration_seconds = time.monotonic() - started
         return result
     except Exception:
@@ -115,7 +132,7 @@ def run_verifier(scenario_id: str, context: VerificationContext) -> Verification
             passed=False,
             duration_seconds=time.monotonic() - started,
             details=details,
-            commands=verifier.commands if verifier is not None else [],
+            commands=[cleanup, *(verifier.commands if verifier is not None else ())],
             evidence=verifier.evidence if verifier is not None else [],
         )
 

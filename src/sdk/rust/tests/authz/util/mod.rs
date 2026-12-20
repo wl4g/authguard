@@ -6,8 +6,8 @@ use authguard_sdk_rust::sdk::authz::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
-const EXACT_JOB: &str = "urn:iam:global:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score";
-const JOB_WILDCARD: &str = "urn:iam:global:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/*";
+const EXACT_JOB: &str = "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score";
+const JOB_WILDCARD: &str = "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/*";
 
 #[test]
 fn compiles_exact_job_resource_to_sql_scope() {
@@ -16,14 +16,8 @@ fn compiles_exact_job_resource_to_sql_scope() {
 
     assert_scope(
         &scope,
-        "tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ? AND job_id = ?",
-        &[
-            "example-corp",
-            "global",
-            "customer-insights",
-            "retention-analytics",
-            "daily-churn-risk-score",
-        ],
+        "workspace_id = ? AND project_id = ? AND job_id = ?",
+        &["customer-insights", "retention-analytics", "daily-churn-risk-score"],
     );
 }
 
@@ -35,8 +29,8 @@ fn compiles_single_segment_job_wildcard_without_job_predicate() {
 
     assert_scope(
         &scope,
-        "tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?",
-        &["example-corp", "global", "customer-insights", "retention-analytics"],
+        "workspace_id = ? AND project_id = ?",
+        &["customer-insights", "retention-analytics"],
     );
 }
 
@@ -46,29 +40,23 @@ fn combines_multiple_allow_scopes_before_explicit_deny() {
         &customer_growth_job_mapping(),
         [
             JOB_WILDCARD,
-            "urn:iam:global:customer-growth:global:example-corp:workspace/campaign-analytics/project/campaign-attribution/job/daily-channel-attribution",
+            "urn:iam:default:customer-growth:job:workspace/campaign-analytics/project/campaign-attribution/job/daily-channel-attribution",
         ],
-        ["urn:iam:global:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"],
+        ["urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit"],
     )
     .unwrap();
 
     assert_scope(
         &scope,
-        "((tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?) OR \
-         (tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ? AND job_id = ?)) \
-         AND NOT (tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ? AND job_id = ?)",
+        "((workspace_id = ? AND project_id = ?) OR \
+         (workspace_id = ? AND project_id = ? AND job_id = ?)) \
+         AND NOT (workspace_id = ? AND project_id = ? AND job_id = ?)",
         &[
-            "example-corp",
-            "global",
             "customer-insights",
             "retention-analytics",
-            "example-corp",
-            "global",
             "campaign-analytics",
             "campaign-attribution",
             "daily-channel-attribution",
-            "example-corp",
-            "global",
             "customer-insights",
             "retention-analytics",
             "vip-retention-risk-audit",
@@ -81,7 +69,7 @@ fn returns_deny_all_when_allow_list_is_empty() {
     let scope = util::compile_scope(
         &customer_growth_job_mapping(),
         [] as [&str; 0],
-        ["urn:iam:global:customer-growth:global:example-corp:**"],
+        ["urn:iam:default:customer-growth:job:**"],
     )
     .unwrap();
 
@@ -92,15 +80,15 @@ fn returns_deny_all_when_allow_list_is_empty() {
 fn compiles_object_key_globstar_to_boundary_safe_prefix() {
     let scope = util::compile_scope(
         &object_mapping(),
-        ["urn:iam:global:object-store:us-west-2:example-corp:bucket/audit-exports/object/2026/08/**"],
+        ["urn:iam:default:object-store:job:bucket/audit-exports/object/2026/08/**"],
         [] as [&str; 0],
     )
     .unwrap();
 
     assert_scope(
         &scope,
-        "account_id = ? AND region = ? AND bucket = ? AND (object_key = ? OR object_key LIKE ?)",
-        &["example-corp", "us-west-2", "audit-exports", "2026/08", "2026/08/%"],
+        "bucket = ? AND (object_key = ? OR object_key LIKE ?)",
+        &["audit-exports", "2026/08", "2026/08/%"],
     );
 }
 
@@ -108,7 +96,7 @@ fn compiles_object_key_globstar_to_boundary_safe_prefix() {
 fn rejects_single_segment_wildcard_inside_remainder_column() {
     let error = util::compile_scope(
         &object_mapping(),
-        ["urn:iam:global:object-store:us-west-2:example-corp:bucket/audit-exports/object/*/report.json"],
+        ["urn:iam:default:object-store:job:bucket/audit-exports/object/*/report.json"],
         [] as [&str; 0],
     )
     .unwrap_err();
@@ -127,12 +115,12 @@ fn access_context_codec_round_trips() {
 }
 
 #[test]
-fn access_context_codec_emits_v4_canonical_fields() {
+fn access_context_codec_emits_v5_canonical_fields() {
     let encoded = util::encode_access_context(&test_context()).unwrap();
     let json: serde_json::Value =
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).unwrap()).unwrap();
 
-    assert_eq!(json["version"], 4);
+    assert_eq!(json["version"], 5);
     assert_eq!(json["principal_id"], "revenue-analyst");
     assert_eq!(json["policy_revision"], 1);
     assert!(json.get("subject_id").is_none());
@@ -143,7 +131,7 @@ fn access_context_codec_emits_v4_canonical_fields() {
 fn access_context_codec_rejects_noncanonical_field_names() {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let noncanonical_json = serde_json::json!({
-        "version": 4,
+        "version": 5,
         "subject_id": "noncanonical-revenue-analyst",
         "action": "customer-growth.job.read",
         "resource_urn": EXACT_JOB,
@@ -167,8 +155,8 @@ fn current_context_compiles_sql_scope() {
 
     assert_scope(
         &scope,
-        "tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?",
-        &["example-corp", "global", "customer-insights", "retention-analytics"],
+        "workspace_id = ? AND project_id = ?",
+        &["customer-insights", "retention-analytics"],
     );
 }
 
@@ -186,8 +174,8 @@ fn current_action_scope_compiles_for_matching_action() {
 
     assert_scope(
         &scope,
-        "tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?",
-        &["example-corp", "global", "customer-insights", "retention-analytics"],
+        "workspace_id = ? AND project_id = ?",
+        &["customer-insights", "retention-analytics"],
     );
 }
 
@@ -211,10 +199,9 @@ fn current_action_scope_rejects_action_mismatch() {
 fn parses_descriptive_resource_urn_components() {
     let pattern = util::parse_urn_pattern(EXACT_JOB).unwrap();
 
-    assert_eq!(pattern.partition, SegmentPattern::Exact("global".to_string()));
-    assert_eq!(pattern.region, SegmentPattern::Exact("global".to_string()));
+    assert_eq!(pattern.partition, SegmentPattern::Exact("default".to_string()));
     assert_eq!(pattern.service, SegmentPattern::Exact("customer-growth".to_string()));
-    assert_eq!(pattern.project, SegmentPattern::Exact("example-corp".to_string()));
+    assert_eq!(pattern.resource_type, SegmentPattern::Exact("job".to_string()));
     assert_eq!(
         pattern.path,
         [
@@ -242,20 +229,20 @@ fn rejects_non_iam_urn_namespace() {
 #[test]
 fn rejects_legacy_service_first_urn_order() {
     assert!(util::parse_urn_pattern(
-        "urn:iam:customer-growth:example-corp:global:workspace/customer-insights/job/1"
+        "urn:iam:customer-growth:example-corp:global:default:workspace/customer-insights/job/1"
     )
     .is_err());
 }
 
 #[test]
 fn rejects_urn_without_resource_path() {
-    assert!(util::parse_urn_pattern("urn:iam:global:customer-growth:global:example-corp:").is_err());
+    assert!(util::parse_urn_pattern("urn:iam:default:customer-growth:job:").is_err());
 }
 
 #[test]
 fn rejects_empty_resource_path_segment() {
     assert!(util::parse_urn_pattern(
-        "urn:iam:global:customer-growth:global:example-corp:workspace//project/retention-analytics"
+        "urn:iam:default:customer-growth:job:workspace//project/retention-analytics"
     )
     .is_err());
 }
@@ -263,7 +250,7 @@ fn rejects_empty_resource_path_segment() {
 #[test]
 fn rejects_partial_segment_wildcard() {
     assert!(util::parse_urn_pattern(
-        "urn:iam:global:customer-growth:global:example-corp:workspace/revenue-*/project/retention-analytics"
+        "urn:iam:default:customer-growth:job:workspace/revenue-*/project/retention-analytics"
     )
     .is_err());
 }
@@ -271,7 +258,7 @@ fn rejects_partial_segment_wildcard() {
 #[test]
 fn rejects_non_terminal_globstar() {
     assert!(util::parse_urn_pattern(
-        "urn:iam:global:customer-growth:global:example-corp:workspace/**/job/daily-churn-risk-score"
+        "urn:iam:default:customer-growth:job:workspace/**/job/daily-churn-risk-score"
     )
     .is_err());
 }
@@ -280,7 +267,7 @@ fn rejects_non_terminal_globstar() {
 fn ignores_allow_for_different_service() {
     let scope = util::compile_scope(
         &customer_growth_job_mapping(),
-        ["urn:iam:global:billing:global:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"],
+        ["urn:iam:default:billing:job:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score"],
         [] as [&str; 0],
     )
     .unwrap();
@@ -293,20 +280,14 @@ fn ignores_deny_for_different_service() {
     let scope = util::compile_scope(
         &customer_growth_job_mapping(),
         [EXACT_JOB],
-        ["urn:iam:global:billing:global:example-corp:**"],
+        ["urn:iam:default:billing:job:**"],
     )
     .unwrap();
 
     assert_scope(
         &scope,
-        "tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ? AND job_id = ?",
-        &[
-            "example-corp",
-            "global",
-            "customer-insights",
-            "retention-analytics",
-            "daily-churn-risk-score",
-        ],
+        "workspace_id = ? AND project_id = ? AND job_id = ?",
+        &["customer-insights", "retention-analytics", "daily-churn-risk-score"],
     );
 }
 
@@ -314,7 +295,7 @@ fn ignores_deny_for_different_service() {
 fn compiles_all_segment_wildcards_to_allow_all() {
     let scope = util::compile_scope(
         &customer_growth_job_mapping(),
-        ["urn:iam:global:*:*:*:**"],
+        ["urn:iam:default:*:job:**"],
         [] as [&str; 0],
     )
     .unwrap();
@@ -327,7 +308,7 @@ fn global_deny_wildcard_collapses_scope_to_deny_all() {
     let scope = util::compile_scope(
         &customer_growth_job_mapping(),
         [EXACT_JOB],
-        ["urn:iam:global:*:*:*:**"],
+        ["urn:iam:default:*:job:**"],
     )
     .unwrap();
 
@@ -338,15 +319,15 @@ fn global_deny_wildcard_collapses_scope_to_deny_all() {
 fn compiles_exact_object_key_into_single_equality() {
     let scope = util::compile_scope(
         &object_mapping(),
-        ["urn:iam:global:object-store:us-west-2:example-corp:bucket/audit-exports/object/2026/08/report.json"],
+        ["urn:iam:default:object-store:job:bucket/audit-exports/object/2026/08/report.json"],
         [] as [&str; 0],
     )
     .unwrap();
 
     assert_scope(
         &scope,
-        "account_id = ? AND region = ? AND bucket = ? AND object_key = ?",
-        &["example-corp", "us-west-2", "audit-exports", "2026/08/report.json"],
+        "bucket = ? AND object_key = ?",
+        &["audit-exports", "2026/08/report.json"],
     );
 }
 
@@ -366,8 +347,8 @@ fn test_context() -> AccessContext {
             action: "customer-growth.job.read".to_string(),
             resource_urn: EXACT_JOB.to_string(),
             allow_resource_urns: vec![JOB_WILDCARD.to_string()],
-            deny_resource_urns: vec!["urn:iam:global:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit".to_string()],
-            entitlement: Vec::new(),
+            deny_resource_urns: vec!["urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit".to_string()],
+            policies: Vec::new(),
             policy_revision: 1,
         },
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(),
@@ -412,18 +393,20 @@ fn assert_scope(scope: &SqlScope, where_clause: &str, params: &[&str]) {
 }
 
 #[test]
-fn compiles_entitlement_records_into_parameterized_row_filters() {
-    use authguard_sdk_rust::sdk::authz::model::{EntitlementAccessRecord, ResourceFilter};
+fn compiles_policy_records_into_parameterized_row_filters() {
+    use authguard_sdk_rust::sdk::authz::model::{PolicyAccessRecord, ResourceFilter};
     use std::collections::BTreeMap;
 
-    let records = vec![EntitlementAccessRecord {
-        urn: "urn:iam:global:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
+    let records = vec![PolicyAccessRecord {
+        urn: "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/*"
             .to_string(),
         scope: "job.get".to_string(),
         method: Some("GET".to_string()),
+        row_constraints: BTreeMap::from([("tenant_id".into(), "example-corp".into()), ("region".into(), "global".into())]),
+        path_parameters: BTreeMap::new(),
         resource_filter: Some(ResourceFilter {
-            table: "jobs".to_string(),
-            field_map: BTreeMap::from([
+            selector: Some("jobs".to_string()),
+            key_map: BTreeMap::from([
                 ("workspace".to_string(), "workspace_id".to_string()),
                 ("project".to_string(), "project_id".to_string()),
                 ("job".to_string(), "job_id".to_string()),
@@ -431,7 +414,7 @@ fn compiles_entitlement_records_into_parameterized_row_filters() {
         }),
     }];
     let scope =
-        util::compile_entitlement_scope(&records, "jobs", &customer_growth_job_mapping()).unwrap();
+        util::compile_policy_scope(&records, "jobs", &customer_growth_job_mapping()).unwrap();
     assert_eq!(
         scope.where_clause,
         "tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?"
@@ -441,25 +424,28 @@ fn compiles_entitlement_records_into_parameterized_row_filters() {
         vec!["example-corp", "global", "customer-insights", "retention-analytics"]
     );
     assert_eq!(
-        util::compile_entitlement_scope(&records, "runs", &customer_growth_job_mapping())
+        util::compile_policy_scope(&records, "runs", &customer_growth_job_mapping())
             .unwrap()
             .where_clause,
         "0=1"
     );
 
-    let collection_rows = ["daily", "weekly"].map(|id| EntitlementAccessRecord {
-        urn: format!(
-            "urn:iam:global:customer-growth:global:example-corp:customer-growth/jobs/{id}"
-        ),
+    let collection_rows = ["daily", "weekly"].map(|id| PolicyAccessRecord {
+        urn: format!("urn:iam:default:customer-growth:job:customer-growth/jobs/{id}"),
         scope: "job.get".to_owned(),
         method: Some("GET".to_owned()),
+        row_constraints: BTreeMap::from([
+            ("tenant_id".into(), "example-corp".into()),
+            ("region".into(), "global".into()),
+        ]),
+        path_parameters: BTreeMap::from([("jobId".to_owned(), 2)]),
         resource_filter: Some(ResourceFilter {
-            table: "jobs".to_owned(),
-            field_map: BTreeMap::from([("jobs".to_owned(), "job_id".to_owned())]),
+            selector: Some("jobs".to_owned()),
+            key_map: BTreeMap::from([("jobId".to_owned(), "job_id".to_owned())]),
         }),
     });
     let scope =
-        util::compile_entitlement_scope(&collection_rows, "jobs", &customer_growth_job_mapping())
+        util::compile_policy_scope(&collection_rows, "jobs", &customer_growth_job_mapping())
             .unwrap();
     assert_scope(
         &scope,
@@ -467,33 +453,39 @@ fn compiles_entitlement_records_into_parameterized_row_filters() {
         &["example-corp", "global", "daily", "example-corp", "global", "weekly"],
     );
 
-    let default = vec![EntitlementAccessRecord {
-        urn: "urn:iam:global:customer-growth:global:example-corp:workspace/ws/project/p/jobs"
-            .to_string(),
+    let default = vec![PolicyAccessRecord {
+        urn: "urn:iam:default:customer-growth:jobs:workspace/ws/project/p/jobs".to_string(),
         scope: "job.list".to_string(),
         method: None,
+        row_constraints: BTreeMap::from([
+            ("tenant_id".into(), "example-corp".into()),
+            ("region".into(), "global".into()),
+        ]),
+        path_parameters: BTreeMap::new(),
         resource_filter: None,
     }];
     assert_eq!(
-        util::compile_entitlement_scope(&default, "jobs", &customer_growth_job_mapping())
+        util::compile_policy_scope(&default, "jobs", &customer_growth_job_mapping())
             .unwrap()
             .where_clause,
-        "tenant_id = ? AND region = ? AND workspace = ? AND project = ?"
+        "tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?"
     );
 
-    let unsafe_record = vec![EntitlementAccessRecord {
-        urn: "urn:iam:global:customer-growth:global:example-corp:job/1".to_string(),
+    let unsafe_record = vec![PolicyAccessRecord {
+        urn: "urn:iam:default:customer-growth:job:job/1".to_string(),
         scope: "job.unsafe".to_string(),
         method: None,
+        row_constraints: BTreeMap::from([
+            ("tenant_id".into(), "example-corp".into()),
+            ("region".into(), "global".into()),
+        ]),
+        path_parameters: BTreeMap::new(),
         resource_filter: Some(ResourceFilter {
-            table: "jobs".to_string(),
-            field_map: BTreeMap::from([("job".to_string(), "job_id = 'x'".to_string())]),
+            selector: Some("jobs".to_string()),
+            key_map: BTreeMap::from([("job".to_string(), "unregistered_id".to_string())]),
         }),
     }];
-    assert!(util::compile_entitlement_scope(
-        &unsafe_record,
-        "jobs",
-        &customer_growth_job_mapping()
-    )
-    .is_err());
+    assert!(
+        util::compile_policy_scope(&unsafe_record, "jobs", &customer_growth_job_mapping()).is_err()
+    );
 }

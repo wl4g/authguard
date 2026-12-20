@@ -1,0 +1,12 @@
+schemaVersion: v1
+kind: Binding
+metadata:
+  name: authguard-authz-binding-v1
+  description: "This manifest defines AuthGuard AuthZ bindings."
+data:
+  bindings:
+    - members:
+        - account:authguard-authz-selftest@system.iam.agserviceaccount.com
+      policy: authz.providers.list
+      conditions:
+        environment: ["prod"]

@@ -1,12 +1,18 @@
-//! `AuthGuard` administrative console client.
+//! In-process `AuthGuard` administrative console.
 
 use std::io::{self, BufRead as _, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context as _};
+use axum::{
+    body::{to_bytes, Body},
+    http::{Method, Request},
+    response::Response,
+    Router,
+};
 use clap::{Args, CommandFactory as _, Parser, Subcommand, ValueEnum};
-use reqwest::{Method, Response};
 use serde_json::Value;
+use tower::ServiceExt as _;
 
 #[derive(Debug, Args)]
 pub struct ConsoleOptions {
@@ -91,7 +97,10 @@ enum PolicyOperation {
         #[arg(short, long)]
         file: PathBuf,
     },
-    Reset,
+    Reset {
+        #[arg(long)]
+        service: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -132,9 +141,7 @@ enum PrincipalState {
 }
 
 struct ConsoleClient {
-    endpoint: String,
-    token: String,
-    http: reqwest::Client,
+    routes: Router,
 }
 
 #[derive(Debug, Parser)]
@@ -149,28 +156,8 @@ impl ConsoleOptions {
         self,
         config: &authguard_common::config::AppConfigProperties,
     ) -> anyhow::Result<()> {
-        let api = &config.server.authz;
-        if api.api_key.trim().is_empty() {
-            bail!("server.authz.api_key is required");
-        }
-        let bind =
-            api.api_http_bind.context("server.authz.api_http_bind is required for the console")?;
-        let host = if bind.ip().is_unspecified() {
-            std::net::IpAddr::from([127, 0, 0, 1])
-        } else {
-            bind.ip()
-        };
-        let endpoint = format!("https://{}", std::net::SocketAddr::new(host, bind.port()));
-        let mut client = ConsoleClient::new(&endpoint, api.api_key.clone())?;
-        let mut http = reqwest::Client::builder();
-        let chain = authguard_common::utils::key_material::material_bytes(
-            &config.server.tls.certificate_base64,
-        )?
-        .context("console TLS trust certificate is required")?;
-        for certificate in reqwest::Certificate::from_pem_bundle(&chain)? {
-            http = http.add_root_certificate(certificate);
-        }
-        client.http = http.build()?;
+        let routes = authguard_authz::server::AuthzServer::console_router(config).await?;
+        let client = ConsoleClient { routes };
         match self.operation {
             Some(operation) => client.execute(operation).await,
             None if io::stdin().is_terminal() => client.repl().await,
@@ -180,21 +167,6 @@ impl ConsoleOptions {
 }
 
 impl ConsoleClient {
-    fn new(endpoint: &str, token: String) -> anyhow::Result<Self> {
-        let endpoint = endpoint.trim_end_matches('/').to_string();
-        let url = reqwest::Url::parse(&endpoint).context("parse AuthZ API endpoint")?;
-        if url.scheme() != "https"
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || url.path() != "/"
-        {
-            bail!("AuthZ API endpoint must be an HTTPS origin without credentials");
-        }
-        Ok(Self { endpoint, token, http: reqwest::Client::new() })
-    }
-
     async fn repl(&self) -> anyhow::Result<()> {
         println!("AuthGuard administrative console. Type 'help' or 'quit'.");
         let stdin = io::stdin();
@@ -237,40 +209,42 @@ impl ConsoleClient {
                     ListResource::Roles => "/api/v1/roles",
                     ListResource::RoleBindings => "/api/v1/role-bindings",
                 };
-                let mut request = self.request(Method::GET, path);
+                let mut path = path.to_string();
                 if matches!(resource, ListResource::Principals) {
-                    request = request.query(&[
-                        ("query", query),
-                        ("after_id", after_id.unwrap_or_default()),
-                        ("limit", limit.to_string()),
-                    ]);
+                    let mut query_params = url::form_urlencoded::Serializer::new(String::new());
+                    query_params.append_pair("query", &query);
+                    if let Some(after_id) = after_id.as_deref() {
+                        query_params.append_pair("after_id", after_id);
+                    }
+                    query_params.append_pair("limit", &limit.to_string());
+                    path.push('?');
+                    path.push_str(&query_params.finish());
                 }
-                request.send().await?
+                self.request(Method::GET, &path, None).await?
             }
             ConsoleOperation::Get { resource, id } => {
-                self.request(Method::GET, &item_path(resource, &id)).send().await?
+                self.request(Method::GET, &item_path(resource, &id), None).await?
             }
             ConsoleOperation::Create { resource, file } => {
-                self.mutate(Method::POST, collection_path(resource), Some(&file)).await?
+                self.json_request(Method::POST, collection_path(resource), &file).await?
             }
             ConsoleOperation::Update { resource, id, file } => {
-                self.mutate(Method::PUT, &mutable_item_path(resource, &id), Some(&file)).await?
-            }
-            ConsoleOperation::Delete { resource: DeleteResource::Principal, id } => {
-                self.request(Method::DELETE, &format!("/api/v1/principals/{id}")).send().await?
+                self.json_request(Method::PUT, &mutable_item_path(resource, &id), &file).await?
             }
             ConsoleOperation::Delete { resource, id } => {
-                self.mutate(Method::DELETE, &delete_item_path(resource, &id), None).await?
+                self.request(Method::DELETE, &delete_item_path(resource, &id), None).await?
             }
             ConsoleOperation::PrincipalStatus { principal_id, status } => {
                 let status = match status {
                     PrincipalState::Active => "ACTIVE",
                     PrincipalState::Disabled => "DISABLED",
                 };
-                self.request(Method::PATCH, &format!("/api/v1/principals/{principal_id}"))
-                    .json(&serde_json::json!({ "status": status }))
-                    .send()
-                    .await?
+                self.request(
+                    Method::PATCH,
+                    &format!("/api/v1/principals/{principal_id}"),
+                    Some(serde_json::json!({ "status": status })),
+                )
+                .await?
             }
             ConsoleOperation::Discover { file } => {
                 self.json_request(Method::POST, "/api/v1/principal-discovery/search", &file).await?
@@ -280,34 +254,23 @@ impl ConsoleClient {
                     .await?
             }
             ConsoleOperation::Policy { operation: PolicyOperation::Get } => {
-                self.request(Method::GET, "/api/v1/policy").send().await?
+                self.request(Method::GET, "/api/v1/policy", None).await?
             }
             ConsoleOperation::Policy { operation: PolicyOperation::Replace { file } } => {
-                self.mutate(Method::PUT, "/api/v1/policy", Some(&file)).await?
+                self.json_request(Method::PUT, "/api/v1/policy", &file).await?
             }
-            ConsoleOperation::Policy { operation: PolicyOperation::Reset } => {
-                self.mutate(Method::DELETE, "/api/v1/policy", None).await?
+            ConsoleOperation::Policy { operation: PolicyOperation::Reset { service } } => {
+                let query = url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("service", &service)
+                    .finish();
+                self.request(Method::DELETE, &format!("/api/v1/policy?{query}"), None).await?
             }
             ConsoleOperation::Authorize { file } => {
                 self.json_request(Method::POST, "/api/v1/authorize", &file).await?
             }
-            ConsoleOperation::Status => self.request(Method::GET, "/api/v1/status").send().await?,
+            ConsoleOperation::Status => self.request(Method::GET, "/api/v1/status", None).await?,
         };
         print_response(response).await
-    }
-
-    async fn mutate(
-        &self,
-        method: Method,
-        path: &str,
-        file: Option<&Path>,
-    ) -> anyhow::Result<Response> {
-        let revision = self.current_revision().await?;
-        let mut request = self.request(method, path).header("if-match", revision);
-        if let Some(file) = file {
-            request = request.json(&read_json(file)?);
-        }
-        Ok(request.send().await?)
     }
 
     async fn json_request(
@@ -316,24 +279,23 @@ impl ConsoleClient {
         path: &str,
         file: &Path,
     ) -> anyhow::Result<Response> {
-        Ok(self.request(method, path).json(&read_json(file)?).send().await?)
+        self.request(method, path, Some(read_json(file)?)).await
     }
 
-    async fn current_revision(&self) -> anyhow::Result<String> {
-        let response = self.request(Method::GET, "/api/v1/status").send().await?;
-        if !response.status().is_success() {
-            return response_error(response).await;
-        }
-        response
-            .headers()
-            .get("x-authguard-policy-revision")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string)
-            .context("AuthZ status response omitted x-authguard-policy-revision")
-    }
-
-    fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
-        self.http.request(method, format!("{}{path}", self.endpoint)).bearer_auth(&self.token)
+    async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        json: Option<Value>,
+    ) -> anyhow::Result<Response> {
+        let mut request = Request::builder().method(method).uri(path);
+        let body = if let Some(json) = json {
+            request = request.header("content-type", "application/json");
+            Body::from(serde_json::to_vec(&json)?)
+        } else {
+            Body::empty()
+        };
+        Ok(self.routes.clone().oneshot(request.body(body)?).await?)
     }
 }
 
@@ -375,25 +337,20 @@ fn read_json(path: &Path) -> anyhow::Result<Value> {
 }
 
 async fn print_response(response: Response) -> anyhow::Result<()> {
-    if !response.status().is_success() {
-        return response_error(response).await;
-    }
     let status = response.status();
-    let body = response.text().await?;
+    let body = to_bytes(response.into_body(), usize::MAX).await?;
+    let body = std::str::from_utf8(&body)?;
+    if !status.is_success() {
+        bail!("AuthZ API returned {status}: {body}");
+    }
     if body.trim().is_empty() {
         println!("{status}");
-    } else if let Ok(json) = serde_json::from_str::<Value>(&body) {
+    } else if let Ok(json) = serde_json::from_str::<Value>(body) {
         println!("{}", serde_json::to_string_pretty(&json)?);
     } else {
         println!("{body}");
     }
     Ok(())
-}
-
-async fn response_error<T>(response: Response) -> anyhow::Result<T> {
-    let status = response.status();
-    let body = response.text().await.unwrap_or_default();
-    bail!("AuthZ API returned {status}: {body}")
 }
 
 #[cfg(test)]

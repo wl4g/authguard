@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import time
 from typing import Literal, Sequence
 
-ACCESS_CONTEXT_VERSION = 4
+ACCESS_CONTEXT_VERSION = 5
 
 
 @dataclass(frozen=True)
@@ -15,23 +15,25 @@ class SqlScope:
 
 @dataclass(frozen=True)
 class ResourceFilter:
-    table: str
-    field_map: dict[str, str]
+    selector: str | None
+    key_map: dict[str, str]
 
 
 @dataclass(frozen=True)
-class EntitlementAccessRecord:
+class PolicyAccessRecord:
     urn: str
     scope: str
     method: str | None = None
     resource_filter: ResourceFilter | None = None
+    path_parameters: dict[str, int] = field(default_factory=dict)
+    row_constraints: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class AccessGrantSet:
     allow_resource_urns: tuple[str, ...] = ()
     deny_resource_urns: tuple[str, ...] = ()
-    entitlement: tuple[EntitlementAccessRecord, ...] = ()
+    policies: tuple[PolicyAccessRecord, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -54,7 +56,7 @@ class AccessContext:
     resource_urn: str
     allow_resource_urns: tuple[str, ...] = ()
     deny_resource_urns: tuple[str, ...] = ()
-    entitlement: tuple[EntitlementAccessRecord, ...] = ()
+    policies: tuple[PolicyAccessRecord, ...] = ()
     policy_revision: int = 0
     issued_at_epoch_seconds: int = 0
     expires_at_epoch_seconds: int = 0
@@ -69,7 +71,7 @@ class AccessContext:
         *,
         policy_revision: int = 1,
         ttl_seconds: int = 30,
-        entitlement: tuple[EntitlementAccessRecord, ...] = (),
+        policies: tuple[PolicyAccessRecord, ...] = (),
     ) -> AccessContext:
         now = int(time.time())
         return AccessContext(
@@ -79,14 +81,14 @@ class AccessContext:
             resource_urn,
             allow_resource_urns,
             deny_resource_urns,
-            entitlement,
+            policies,
             policy_revision,
             now,
             now + ttl_seconds,
         )
 
     def grant_set(self) -> AccessGrantSet:
-        return AccessGrantSet(self.allow_resource_urns, self.deny_resource_urns, self.entitlement)
+        return AccessGrantSet(self.allow_resource_urns, self.deny_resource_urns, self.policies)
 
     def request_access(self) -> RequestAccess:
         return RequestAccess(self.principal_id, self.action, self.resource_urn, self.grant_set())
@@ -95,9 +97,8 @@ class AccessContext:
 @dataclass(frozen=True)
 class UrnPattern:
     partition: str
-    region: str
     service: str
-    project: str
+    resource_type: str
     path: tuple[str, ...]
 
 

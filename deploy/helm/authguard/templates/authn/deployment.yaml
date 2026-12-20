@@ -27,6 +27,9 @@ spec:
         {{- end }}
       labels:
         {{- include "authguard.authnSelectorLabels" . | nindent 8 }}
+        {{- if eq $provider "azure" }}
+        azure.workload.identity/use: "true"
+        {{- end }}
     spec:
       serviceAccountName: {{ include "authguard.serviceAccountName" $role }}
       automountServiceAccountToken: false
@@ -46,13 +49,15 @@ spec:
           args:
             - --config
             - /etc/authguard/authguard.yaml
+            - --env-file
+            - {{ include "authguard.roleEnvFile" $role }}
             - authn
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
           env:
-            {{- include "authguard.roleSecretEnv" $role | nindent 12 }}
+            {{- include "authguard.roleRuntimeEnv" $role | nindent 12 }}
           ports:
             - name: http
               containerPort: {{ include "authguard.serverPort" (dict "root" . "role" "authn" "bind" "api_http_bind") }}

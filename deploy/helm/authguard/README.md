@@ -57,27 +57,28 @@ credentials and optional allowed-decision re-signing key. The latter has the log
 
 ## 2. Initialise credential sources
 
-The Kubernetes helper creates one role Secret per invocation:
+Use `bootstrap/secret-setup.sh` once per role. The `kubernetes` subcommand writes
+a Secret manifest for an existing namespace. Pipe it directly to `kubectl`:
 
 ```bash
-deploy/helm/authguard/bootstrap/setup-secret-k8s.sh --component authn --secret-file "$PWD/authguard-authn.env"
-deploy/helm/authguard/bootstrap/setup-secret-k8s.sh --component authz --secret-file "$PWD/authguard-authz.env"
+for role in authn authz; do
+  deploy/helm/authguard/bootstrap/secret-setup.sh \
+    --component "$role" --env-file "$PWD/authguard-$role.env" \
+    kubernetes --namespace authguard | kubectl apply --server-side -f -
+done
 ```
 
-Cloud/Vault helpers use the same `--component authn|authz` selection and produce one
-role-specific values override. Merge both role overrides when installing the Chart.
-Their optional Kubernetes mirrors require `--kubernetes-mirror`; middleware passwords
-and cloud-backed app credentials do not require copying complete role payloads.
+The `gcp`, `aws`, `azure`, `alicloud`, and `vault` subcommands provision one
+role payload and write a Helm values fragment containing references. Pass both
+role fragments to Helm with `-f`. Use `--dry-run` to review the plan and
+`--help` for encryption, replication, and identity options. Choose `gcp` or
+`gke` with `secrets.gcp.providerName` to match the installed CSI provider.
+Azure uses `secrets.azure.authnClientId` and `authzClientId` or the corresponding
+ServiceAccount workload identity annotations. Vault selects the KV version per role.
 
-| Source | Role helper | Generated values |
-| --- | --- | --- |
-| GCP | `setup-secret-gcp.sh --component ROLE --project PROJECT --account ACCOUNT --secret-file FILE` | `authguard-gcp-ROLE-values.yaml` |
-| AWS | `setup-secret-aws.sh --component ROLE --profile PROFILE --region REGION --cluster CLUSTER --secret-file FILE` | `authguard-aws-ROLE-values.yaml` |
-| Vault | `setup-secret-vault.sh --component ROLE --secret-file FILE` | `authguard-vault-ROLE-values.yaml` |
-
-The scripts live under `bootstrap/`; `--help` documents identities, encryption policy
-and platform prerequisites. They do not print secret values. Role-specific GCP/AWS
-SecretProviderClasses and Vault annotations prevent mounting the other role's payload.
+AuthGuard reads the assembled role file via `--env-file` (`-E`). Its init
+container reads cert-manager TLS files and bundled PostgreSQL/Redis passwords
+from read-only projected volumes and adds them to the role file.
 
 ## 3. Install or upgrade
 
@@ -245,11 +246,10 @@ Runtime addresses come from `server.authn` and `server.authz`: `service_name`,
 `api_http_bind`, `ext_auth_grpc_bind` and `scope_grpc_bind`. The shared YAML uses snake_case
 keys throughout. A null AuthZ `api_http_bind` disables its administration HTTP API; in default
 Chart values, setting `authguard.authz.service.apiPort=null` generates that configuration.
-The console derives the HTTPS origin from this binding and uses the configured certificate
-chain; service certificates include loopback SANs unless explicitly overridden.
+Run the console inside the AuthZ pod. The console opens the role's configured storage and invokes administration handlers in-process.
 
 AuthN configuration is ordered `canonical`, `resign`, `standalone`, `federation`; AuthZ is
-ordered `principal_discovery`, `identity`, `scope_delivery`. LDAP federation and AuthZ principal discovery use individual configurations. Redirect-based
+ordered `principal_discovery`, `policy`, `scope_delivery`. LDAP federation and AuthZ principal discovery use individual configurations. Redirect-based
 federation protocols each define a `static_providers` list. Protocol field
 names and attribute values such as SCIM `displayName` retain their wire spelling.
 `etc/authguard.yaml` is the fully expanded reference, including disabled features and
@@ -349,8 +349,8 @@ DNS membership is refreshed to follow Envoy Pod replacement; no Kubernetes API c
 or client certificates are required in AuthN. Configure any trusted HTTP load-balancer
 hops explicitly; the managed edge defaults to using the actual downstream peer.
 
-### Employee resource entitlement
+### Employee resource policy
 
-The Chart mounts the [AuthGuard System Manifest](../../../etc/authz/entitlement.base.yaml) at `authguard.entitlement.mountPath`. AuthZ reconciles the reserved AuthGuard policies from this manifest at startup. Register business projects through the authenticated `PUT /api/v1/projects/{project}` API and import business policies using JSON at `PUT /api/v1/policy`.
+The Chart mounts the [AuthGuard System Manifest](../../../etc/authz/manifest/authguard-authz.v1.policy.yaml) at `authguard.policyManifest.mountPath`. AuthZ reconciles the reserved AuthGuard policies from this manifest at startup. Map business hosts in `backend-apps` and import business Policy manifests as JSON with authenticated `PUT /api/v1/policy`. The built-in Binding manifest is mounted at `/etc/authz/manifest/authguard-authz.v1.binding.yaml`. Set `authz.system_binding_manifest` to this path after provisioning the referenced workload account to opt in.
 
-Enable `authz.entitlement` in `authguard.authguard-config` to expose employee requests and approvals. Configure TLS trust for the AuthN `/auth/session` endpoint. Set request duration limits on the project and delegate approval with the management API at `/api/v1/entitlement/approvers`. The `authguard/Profile` and `ProfileMenuItem` remotes use canonical USER sessions. Keep the management API credential server-side. See the [architecture contract](../../../docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md) for binding and revocation semantics.
+Enable `authz.policy` in `authguard.authguard-config` to expose employee requests and approvals. Set `authz.policy.public_key_base64` to the base64-encoded AuthN canonical JWT signing public key PEM. The default configuration reads it from `AG_AUTHZ_CANONICAL_TOKEN_PUBLIC_KEY_BASE64` in the AuthZ role bundle. Set direct Policy request limits in `authz.policy.request_config` and delegate approval with the management API at `/api/v1/policy/approvers`. The `authguard/Profile` and `ProfileMenuItem` remotes use canonical USER sessions. Keep the management API credential server-side. See the [architecture contract](../../../docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md) for binding and revocation semantics.

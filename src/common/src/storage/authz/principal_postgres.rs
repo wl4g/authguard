@@ -7,7 +7,8 @@ use super::{
     AuthzPostgresRepository, PrincipalIdentityConflict, PrincipalReferenced, PrincipalRepository,
 };
 use crate::model::{
-    ExternalIdentityKey, IamPrincipalIdentityInfo, IamPrincipalInfo, PrincipalStatus,
+    AuthenticatedPrincipalContext, ExternalIdentityKey, IamPrincipalIdentityInfo, IamPrincipalInfo,
+    PrincipalStatus,
 };
 use crate::storage::base_postgres::{
     postgres_delete, postgres_select, postgres_update, postgres_upsert,
@@ -137,6 +138,36 @@ impl PrincipalRepository for AuthzPostgresRepository {
              FROM iam_principal WHERE id = ANY($1) ORDER BY id",
         )
         .bind(ids.iter().map(|id| parse_id(id)).collect::<Result<Vec<_>, _>>()?)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    async fn request_principals(
+        &self,
+        identity: &AuthenticatedPrincipalContext,
+    ) -> anyhow::Result<Vec<IamPrincipalInfo>> {
+        let (kind, tenants) = super::membership_context(identity);
+        // Persisted group memberships take precedence over legacy signed group claims.
+        Ok(sqlx::query_as::<_, IamPrincipalInfo>(
+            "SELECT p.id, p.kind, p.display_name, p.status, p.authorization_state
+             FROM iam_principal p
+             WHERE p.id = $1 OR (p.kind = 'GROUP' AND (
+                EXISTS (SELECT 1 FROM iam_group_member m JOIN iam_group g ON g.id = m.group_id
+                        WHERE m.member_id = $1 AND m.member_type = $3 AND g.id = p.id
+                          AND (g.tenant_id IS NULL OR g.tenant_id = ANY($4)))
+                OR (p.id = ANY($2) AND NOT EXISTS (SELECT 1 FROM iam_group g WHERE g.id = p.id))
+             )) ORDER BY p.id",
+        )
+        .bind(parse_id(&identity.principal_id)?)
+        .bind(
+            identity
+                .stable_group_ids
+                .iter()
+                .map(|id| parse_id(id))
+                .collect::<Result<Vec<_>, _>>()?,
+        )
+        .bind(kind)
+        .bind(tenants)
         .fetch_all(&self.pool)
         .await?)
     }

@@ -16,6 +16,7 @@ from pathlib import Path
 class E2EImagesDefinitions:
     DEFAULT_PLATFORM = "linux/amd64"
     CERT_MANAGER_VERSION = "v1.21.3"
+    OWNER_LABEL = "com.wl4g.e2e.project=e2e-authguard-customer-growth"
     WORKLOADS = (
         "go-sqlx",
         "rust-sqlx",
@@ -294,6 +295,19 @@ class E2EImagesDefinitions:
                 for name in names
                 for value in ("--build-arg", f"{name}={environment[name]}")
             )
+        )
+
+    @classmethod
+    def dirty_storage_cleanup_command(cls) -> tuple[str, ...]:
+        context = ("--context", "colima") if cls.host_system() == "Darwin" else ()
+        return (
+            "docker",
+            *context,
+            "image",
+            "prune",
+            "--force",
+            "--filter",
+            f"label={cls.OWNER_LABEL}",
         )
 
     @classmethod

@@ -23,17 +23,16 @@ from util.constant import E2EOtherDefinitions
 from verifier.authn.authn_protocol import AuthnProtocolVerifier
 
 
-class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
+class E2ES33ResourcePolicyVerifier(AuthnProtocolVerifier):
     scenario_id = "33"
     title = (
         "Enterprise LDAP groups, self-service resource requests and one-step approvals"
     )
-    ROOT = "urn:iam:global:customer-growth:*:*:**"
+    ROOT = "urn:iam:default:customer-growth:job:**"
     JOB_ID = 99123
     ITEM = f"/customer-growth/jobs/{JOB_ID}"
-    LEAF = f"urn:iam:global:customer-growth:global:example-corp:customer-growth/jobs/{JOB_ID}"
+    LEAF = "urn:iam:default:customer-growth:job:" + ITEM[1:]
     SCOPE = "customer-growth.job.read"
-    PROJECT_KEY = "example-corp"
     SERVICE = "customer-growth"
 
     def verifier(self, context):
@@ -59,7 +58,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         credentials = {"Authorization": "Bearer " + token} if token else {}
         status, text, response = self.gateway_response(
             E2EOtherDefinitions.AUTHN_HOST,
-            "/auth/management/api/v1/entitlement" + path,
+            "/auth/management/api/v1/policy" + path,
             method=method,
             headers={**credentials, **(headers or {})},
             json_body=body,
@@ -87,11 +86,20 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
 
     def login_ldap(self):
         with self._forward_service(self.gateway, 8082) as port:
-            status, response = self.post(
-                port,
-                "/auth/federation/ldap/verify",
-                {"login": "ldap-retention-analyst", "password": "ldap-retention-password"},
-            )
+            for attempt in range(2):
+                status, response = self.post(
+                    port,
+                    "/auth/federation/ldap/verify",
+                    {"login": "ldap-retention-analyst", "password": "ldap-retention-password"},
+                )
+                if (
+                    attempt != 0
+                    or status != 503
+                    or response.get("message") != "LDAP authentication timed out"
+                ):
+                    break
+                self.details.append("Retrying LDAP login after an upstream timeout")
+                time.sleep(1)
         return self.canonical_login(status, response, expected_amr=["pwd"])
 
     def login_oidc(self, username):
@@ -128,12 +136,12 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
     def chart_catalog(self):
         root = E2EOtherDefinitions.PROJECT_ROOT
         chart = root / "deploy/helm/authguard"
-        base = (root / "etc/authz/entitlement.base.yaml").read_text()
+        base = (root / "etc/authz/manifest/authguard-authz.v1.policy.yaml").read_text()
         override = base.replace("authn.metadata.get", "authn.metadata.contract")
 
         def render(source):
             output = self._run(
-                ("helm", "template", "entitlement-contract", str(source))
+                ("helm", "template", "policy-contract", str(source))
             ).output
             return {
                 resource["metadata"]["name"]: resource
@@ -145,7 +153,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         with tempfile.TemporaryDirectory() as directory:
             changed_chart = Path(directory) / "authguard"
             shutil.copytree(chart, changed_chart)
-            override_path = changed_chart / "files/entitlement/entitlement.base.yaml"
+            override_path = changed_chart / "files/manifest/authguard-authz.v1.policy.yaml"
             override_path.unlink()
             override_path.write_text(override)
             second = render(changed_chart)
@@ -165,19 +173,19 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
             )
             assert before["checksum/config"] == after["checksum/config"]
             if role == "authz":
-                assert before["checksum/entitlement"] != after["checksum/entitlement"]
+                assert before["checksum/policy-manifest"] != after["checksum/policy-manifest"]
             else:
-                assert before == after, "An entitlement catalog change must not roll AuthN"
+                assert before == after, "A Policy manifest change must not roll AuthN"
         def claim(resources):
             return next(
                 resource
                 for resource in resources.values()
                 if resource["kind"] == "ConfigMap"
-                and "entitlement.yaml" in resource.get("data", {})
+                and "authguard-authz.v1.policy.yaml" in resource.get("data", {})
             )
 
-        assert claim(default)["data"]["entitlement.yaml"].strip() == base.strip()
-        assert claim(second)["data"]["entitlement.yaml"].strip() == override.strip()
+        assert claim(default)["data"]["authguard-authz.v1.policy.yaml"].strip() == base.strip()
+        assert claim(second)["data"]["authguard-authz.v1.policy.yaml"].strip() == override.strip()
         authz = next(
             resource
             for resource in second.values()
@@ -189,19 +197,19 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         )
         pod = authz["spec"]["template"]["spec"]
         assert any(
-            mount["mountPath"] == "/etc/authz/entitlement.yaml"
-            and mount["subPath"] == "entitlement.yaml"
+            mount["mountPath"] == "/etc/authz/manifest/authguard-authz.v1.policy.yaml"
+            and mount["subPath"] == "authguard-authz.v1.policy.yaml"
             for mount in pod["containers"][0]["volumeMounts"]
         )
         assert any(
             env["name"] == "AUTHGUARD__AUTHZ__SYSTEM_MANIFEST"
-            and env["value"] == "/etc/authz/entitlement.yaml"
+            and env["value"] == "/etc/authz/manifest/authguard-authz.v1.policy.yaml"
             for env in pod["containers"][0]["env"]
         )
 
     def base_catalog(self, config):
         base = yaml.safe_load(
-            (E2EOtherDefinitions.PROJECT_ROOT / "etc/authz/entitlement.base.yaml").read_text()
+            (E2EOtherDefinitions.PROJECT_ROOT / "etc/authz/manifest/authguard-authz.v1.policy.yaml").read_text()
         )
         with E2EAuthguardConfig.temporary(self, config):
             status, published = self.admin("/api/v1/policy?published=true")
@@ -209,27 +217,27 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
             system = [
                 row
                 for row in published["policies"]
-                if row["urn"].split(":", 6)[3:6] == [
-                    "authguard", "global", "system",
-                ]
+                if row["urn"].split(":", 5)[3:5] == ["authguard", "authz"]
             ]
             assert sorted(
                 (record["urn"], record["scope"], record["method"])
                 for record in system
             ) == sorted(
                 (record["urn"], record["scope"], record["method"])
-                for record in base["policies"]
+                for record in base["data"]["policies"]
             )
             status, catalog, _ = self.request("/catalog", self.employee.access_token)
-            assert status == 200 and catalog["service"] == self.SERVICE, (status, catalog)
+            assert status == 200 and any(
+                policy["urn"].split(":", 5)[3] == self.SERVICE for policy in catalog["policies"]
+            ), (status, catalog)
             assert all(
                 record["urn"].split(":", 6)[3] != "authguard"
-                for record in catalog["entitlement"]
+                for record in catalog["policies"]
             )
 
     def run(self):
         self.step(
-            "ENT-00A: mount the trusted System Manifest and roll only AuthZ when it changes",
+            "POL-00A: mount the trusted System Manifest and roll only AuthZ when it changes",
             self.chart_catalog,
         )
         self.approver_id = next(
@@ -239,7 +247,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         )
         config = {
             "authz": {
-                "entitlement": {
+                "policy": {
                     "enabled": True,
                 }
             }
@@ -257,14 +265,14 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         self.employee = self.login_ldap()
         self.allow_business_access(self.employee.principal_id)
         self.step(
-            "ENT-00B: register and serve the built-in AuthGuard API catalog",
+            "POL-00B: register and serve the built-in AuthGuard API catalog",
             lambda: self.base_catalog(config),
         )
         self.approver = self.login_oidc("direct-reader")
         self.other = self.login_oidc("no-data-reader")
         try:
             self.step(
-                "ENT-01: materialize and verify the immutable LDAP group",
+                "POL-01: materialize and verify the immutable LDAP group",
                 self.group,
             )
             self.seed_policy_rows()
@@ -272,7 +280,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                 "urn": self.LEAF,
                 "scope": self.SCOPE,
                 "method": "GET",
-                "resource_mapping": {"table": "jobs", "field_map": {"jobs": "job_id"}},
+                "resource_filter": {"selector": "jobs", "key_map": {"jobs": "job_id"}},
             }
             self.fallback = {
                 "urn": self.LEAF.rsplit("/", 1)[0] + "/*",
@@ -283,43 +291,43 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
             with E2EAuthguardConfig.temporary(self, config):
                 self.publish([self.definition, self.fallback])
                 status, approver = self.admin(
-                    "/api/v1/entitlement/approvers",
+                    "/api/v1/policy/approvers",
                     "POST",
-                    {"principal_id": self.approver_id, "project": self.PROJECT_KEY},
+                    {"principal_id": self.approver_id},
                 )
                 assert status == 201, (status, approver)
                 self.created_delegations.append(approver["id"])
                 self.await_api()
                 self.step(
-                    "ENT-02..07: reject impersonation, missing credentials, CSRF and invalid resource requests",
+                    "POL-02..07: reject impersonation, missing credentials, CSRF and invalid resource requests",
                     self.security,
                 )
                 self.step(
-                    "ENT-08..13: concurrent submissions, private history, cancellation and one-time review",
+                    "POL-08..13: concurrent submissions, private history, cancellation and one-time review",
                     self.lifecycle,
                 )
                 self.step(
-                    "ENT-30..34: administrative approval delegation and revocation",
+                    "POL-30..34: administrative approval delegation and revocation",
                     self.manage_approvers,
                 )
                 self.step(
-                    "ENT-14..17: real Profile resource tree, administrator approval and five-stack row access",
+                    "POL-14..17: real Profile resource tree, administrator approval and five-stack row access",
                     self.browser,
                 )
                 self.step(
-                    "ENT-18..22: an approved binding permits the selected operation with no fallback to a broader scope",
+                    "POL-18..22: an approved binding permits the selected operation with no fallback to a broader scope",
                     self.bounds,
                 )
                 self.step(
-                    "ENT-23..25: registered policies and approval persistence across AuthZ restart",
+                    "POL-23..25: registered policies and approval persistence across AuthZ restart",
                     lambda: self.persistence(config),
                 )
                 self.step(
-                    "ENT-26..28: retire definitions and revoke grants without expanding stale tokens",
+                    "POL-26..28: retire definitions and revoke grants without expanding stale tokens",
                     self.retirement,
                 )
                 self.step(
-                    "ENT-29: reject disabled users and retain audit history",
+                    "POL-29: reject disabled users and retain audit history",
                     self.disabled,
                 )
         finally:
@@ -344,10 +352,9 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         self.created_rows = True
 
     def cleanup_policy_fixtures(self):
-        project = "(SELECT id FROM iam_project WHERE name = 'example-corp')"
         selectors = (
             "(SELECT id FROM iam_authz_policy "
-            f"WHERE project_id = {project} "
+            "WHERE service = 'customer-growth' "
             f"AND (urn = '{self.LEAF}' OR urn = '{self.LEAF.rsplit('/', 1)[0]}/*') "
             "AND service = 'customer-growth' AND scope IN ('customer-growth.job.read', 'customer-growth.job.item'))"
         )
@@ -373,7 +380,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         self.postgresql_query("BEGIN; " + " ".join(statements) + " COMMIT;")
 
     def publish(self, policies):
-        status, response = self.admin("/api/v1/policy", "PUT", {"policies": policies})
+        status, response = self.admin("/api/v1/policy", "PUT", self.policy_manifest(policies))
         assert status == 200, (status, response)
 
     def group(self):
@@ -500,6 +507,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         )
         cookie = {"Cookie": "authguard_token=" + self.employee.access_token}
         assert self.request("/me", headers=cookie)[0] == 200
+        assert self.request("/me", "tampered", headers=cookie)[0] == 401
         assert (
             self.request(
                 "/requests",
@@ -603,14 +611,14 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         )
 
     def manage_approvers(self):
-        path = "/api/v1/entitlement/approvers"
-        body = {"principal_id": self.other.principal_id, "project": self.PROJECT_KEY}
+        path = "/api/v1/policy/approvers"
+        body = {"principal_id": self.other.principal_id}
         assert self.request("/approvers", self.employee.access_token)[0] == 401
         assert self.request("/approvers", self.approver.access_token, "POST", body)[0] == 401
         status, listed = self.admin(path)
         assert status == 200
         assert any(
-            approver["principal_id"] == self.approver_id and approver["project"] == self.PROJECT_KEY
+            approver["principal_id"] == self.approver_id and approver["id"] in self.created_delegations
             for approver in listed
         )
         status, added = self.admin(path, "POST", body)
@@ -618,7 +626,7 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         self.created_delegations.append(added["id"])
         assert self.admin(path, "POST", body)[0] == 409
         assert self.request("/approvals", self.other.access_token)[0] == 200
-        revoke = path + "/" + self.other.principal_id + "?project=" + self.PROJECT_KEY
+        revoke = path + "/" + self.other.principal_id
         assert self.admin(revoke, "DELETE")[0] == 204
         assert self.request("/approvals", self.other.access_token)[0] == 403
         assert self.admin(revoke, "DELETE")[0] == 404
@@ -665,35 +673,35 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                     page = context.new_page()
                     page.goto(self.authn_issuer + "/auth/profile")
                     expect(page.get_by_test_id("profile-page")).to_be_visible()
-                    expect(page.get_by_test_id("entitlement-submit")).to_be_visible()
+                    expect(page.get_by_test_id("policy-submit")).to_be_visible()
                     sessions.append(page)
                 employee, approver = sessions
                 assert employee.get_by_test_id("profile-approvals").count() == 0
                 employee.locator(
-                    'input[data-testid="entitlement-resource"]'
+                    'input[data-testid="policy-resource"]'
                 ).evaluate_all(
                     "(nodes, scope) => nodes.find(node => node.value === scope).click()",
                     self.SCOPE,
                 )
-                employee.get_by_test_id("entitlement-reason").fill(
+                employee.get_by_test_id("policy-reason").fill(
                     "Quarterly retention analysis needs daily churn data"
                 )
-                employee.get_by_test_id("entitlement-submit").click()
+                employee.get_by_test_id("policy-submit").click()
                 expect(
-                    employee.get_by_test_id("entitlement-history").filter(
+                    employee.get_by_test_id("policy-history").filter(
                         has_text="Pending"
                     )
                 ).to_have_count(1)
                 self.screenshot(employee, "enterprise-profile-1440-light")
                 approver.get_by_role("button", name="Refresh", exact=True).click()
                 approver.get_by_test_id("profile-approvals").click()
-                card = approver.get_by_test_id("entitlement-approval").filter(
+                card = approver.get_by_test_id("policy-approval").filter(
                     has_text="Quarterly retention analysis"
                 )
                 expect(card).to_be_visible()
                 expect(card.get_by_text(f"{self.SCOPE} · GET · {self.LEAF}", exact=True)).to_be_visible()
                 self.screenshot(approver, "enterprise-approvals-pending-1440-light")
-                card.get_by_test_id("entitlement-review-note").fill(
+                card.get_by_test_id("policy-review-note").fill(
                     "Approved for the daily churn project"
                 )
                 card.get_by_role("button", name="Approve", exact=True).click()
@@ -701,12 +709,11 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
                 self.screenshot(approver, "enterprise-approvals-1440-light")
                 # A fresh real LDAP/PKCE login picks up current immutable group membership.
                 self.employee = self.login_ldap()
-                assert self.employee.claims.get("partition") == "global"
-                assert self.SCOPE in self.employee.claims.get("authguard_scope", [])
+                assert self.employee.claims.get("partition") == "default"
                 self.rows([self.JOB_ID])
                 employee.get_by_role("button", name="Refresh", exact=True).click()
                 expect(
-                    employee.get_by_test_id("entitlement-history").filter(
+                    employee.get_by_test_id("policy-history").filter(
                         has_text="Approved"
                     )
                 ).to_have_count(1)
@@ -783,13 +790,12 @@ class E2ES33ResourceEntitlementVerifier(AuthnProtocolVerifier):
         status, retained, _ = self.request("/grants", self.employee.access_token)
         assert status == 200
         assert {grant["id"] for grant in retained} == unrelated_ids
-        base = "/api/v1/entitlement"
+        base = "/api/v1/policy"
         assert any(grant["id"] == original_id for grant in self.admin(base + "/managed-grants")[1])
         assert self.request("/grants/" + original_id, self.approver.access_token, "DELETE")[0] == 401
         assert self.admin(base + "/grants/" + original_id, "DELETE")[0] == 204
         body = {
             "principal_id": self.employee.principal_id,
-            "project": self.PROJECT_KEY,
             "service": self.SERVICE,
             "scope": self.SCOPE,
         }

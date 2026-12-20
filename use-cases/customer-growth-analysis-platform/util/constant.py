@@ -17,7 +17,7 @@ class E2EOtherDefinitions:
     }
     JOB_LIST_SCOPE = "customer-growth.job.list"
     JOB_LIST_ROLE = "Customer Growth Collection Reader"
-    CUSTOMER_GROWTH_URN = "urn:iam:global:customer-growth:global:example-corp:"
+    CUSTOMER_GROWTH_URN = "urn:iam:default:customer-growth:job:"
     JOB_PROJECT_PATH = "/customer-growth/workspace/customer-insights/project/{project}/jobs"
     RETENTION_JOBS = JOB_PROJECT_PATH.format(project="retention-analytics")
     FORECAST_JOBS = JOB_PROJECT_PATH.format(project="lifetime-value-forecasting")
@@ -29,12 +29,11 @@ class E2EOtherDefinitions:
     USE_CASE_DIR = E2E_DIR
     PROJECT_ROOT = USE_CASE_DIR.parents[1]
     DEPLOY_DIR = E2E_DIR / "deploy"
-    AUTHGUARD_DOCKERFILE = DEPLOY_DIR / "mock-biz-gateway-service" / "Dockerfile"
-    AUTHGUARD_WEB_DOCKERFILE = (
-        DEPLOY_DIR / "mock-biz-gateway-service" / "web" / "Dockerfile"
-    )
-    AUTHGUARD_CONFIG_DIR = DEPLOY_DIR / "mock-biz-gateway-service" / "config"
-    ENTITLEMENT_CATALOG_PATH = AUTHGUARD_CONFIG_DIR / "entitlement.json"
+    AUTHGUARD_DEPLOY_DIR = DEPLOY_DIR / "mock-biz-gateway-service"
+    AUTHGUARD_DOCKERFILE = AUTHGUARD_DEPLOY_DIR / "Dockerfile"
+    AUTHGUARD_WEB_DOCKERFILE = AUTHGUARD_DEPLOY_DIR / "web" / "Dockerfile"
+    AUTHGUARD_CONFIG_DIR = AUTHGUARD_DEPLOY_DIR / "config"
+    POLICY_FIXTURE_PATH = AUTHGUARD_CONFIG_DIR / "customer-growth.v1.policy.json"
     AUTHGUARD_INIT_SQL_PATH = AUTHGUARD_CONFIG_DIR / "init.sql"
     SCENARIOS_PATH = E2E_DIR / "verifier" / "scenarios.json"
     AUTHGUARD_JWT_KEYS_DIR = AUTHGUARD_CONFIG_DIR / "jwt-keys"
@@ -147,8 +146,8 @@ class E2EOtherDefinitions:
             "verifier.authz.s32_identity_bindings",
         ),
         "33": (
-            "Enterprise LDAP groups and self-service resource entitlement",
-            "verifier.authz.s33_resource_entitlement",
+            "Enterprise LDAP groups and self-service resource policy",
+            "verifier.authz.s33_resource_policy",
         ),
         "31": (
             "AuthZ: gateway and all five business CRUD stacks",
@@ -296,6 +295,7 @@ class E2EOtherDefinitions:
                     "authnClientSecret",
                     "realmSigningPrivateKey",
                     "realmSigningCertificate",
+                    "realmSigningPublicKeyBase64",
                     "resignJwtPrivateKey",
                     "discoveryJwtPrivateKeyBase64",
                     "discoveryJwtJwks",
@@ -342,9 +342,19 @@ class E2EOtherDefinitions:
                 for name, file in keys.items()
             }
         )
+        from cryptography import x509
         from cryptography.hazmat.primitives import serialization
         import base64
         import json
+
+        realm_certificate = x509.load_pem_x509_certificate(
+            values["keycloak"]["realmSigningCertificate"].encode()
+        )
+        values["keycloak"]["realmSigningPublicKeyBase64"] = base64.b64encode(
+            realm_certificate.public_key().public_bytes(
+                serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+            )
+        ).decode()
 
         private = (cls.PROJECT_ROOT / "src/sdk/testdata/workload-key.pem").read_bytes()
         public = (

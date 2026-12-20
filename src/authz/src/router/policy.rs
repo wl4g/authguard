@@ -3,13 +3,13 @@
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::handler::{AuthorizeRequest, PolicyHandler, PolicyHandlerError};
-use authguard_common::model::policy::{PolicyManifest, ProjectDefinition, PublishedPolicy};
+use authguard_common::model::policy::{PolicyManifest, PublishedPolicy};
 use authguard_common::model::role::{PublishedRole, RoleDefinition, RoleGrantInput};
 
 use super::ApiError;
@@ -20,7 +20,6 @@ pub struct PolicyRoutes(PolicyHandler);
 struct CatalogQuery {
     #[serde(default)]
     published: bool,
-    project: Option<String>,
     service: Option<String>,
 }
 
@@ -36,7 +35,7 @@ impl PolicyRoutes {
                 "/api/v1/policy",
                 get(Self::policies).put(Self::import).delete(Self::disable_policies),
             )
-            .route("/api/v1/projects/{project}", put(Self::register_project))
+            .route("/api/v1/bindings", axum::routing::put(Self::import_bindings))
             .route("/api/v1/actions", get(Self::actions).post(Self::create_action))
             .route(
                 "/api/v1/actions/{id}",
@@ -84,15 +83,25 @@ impl PolicyRoutes {
         Ok(Json(manifest))
     }
 
+    async fn import_bindings(
+        State(handler): State<PolicyHandler>,
+        Query(query): Query<CatalogQuery>,
+        Json(body): Json<Value>,
+    ) -> Result<StatusCode, ApiFailure> {
+        let service =
+            query.service.as_deref().ok_or_else(|| invalid("binding service is required"))?;
+        handler.import_bindings(service, body).await?;
+        Ok(StatusCode::NO_CONTENT)
+    }
+
     async fn disable_policies(
         State(handler): State<PolicyHandler>,
         Query(query): Query<CatalogQuery>,
     ) -> Result<StatusCode, ApiFailure> {
-        let (Some(project), Some(service)) = (query.project.as_deref(), query.service.as_deref())
-        else {
-            return Err(invalid("project and service are required to disable a policy catalog"));
+        let Some(service) = query.service.as_deref() else {
+            return Err(invalid("service is required to disable a policy catalog"));
         };
-        if service == "authguard" || project == "system" {
+        if service == "authguard" {
             return Err(invalid("the system policy catalog is managed by its manifest"));
         }
         let entries = handler.published_definitions().await?;
@@ -101,7 +110,7 @@ impl PolicyRoutes {
             .filter_map(|entry| {
                 let mut definition = entry.definition;
                 let route = definition.route().ok()?;
-                if !definition.active || route.project != project || route.service != service {
+                if !definition.active || route.service != service {
                     return None;
                 }
                 definition.active = false;
@@ -111,15 +120,6 @@ impl PolicyRoutes {
         if !policies.is_empty() {
             handler.import_policies(&PolicyManifest { policies }).await?;
         }
-        Ok(StatusCode::NO_CONTENT)
-    }
-
-    async fn register_project(
-        State(handler): State<PolicyHandler>,
-        Path(project): Path<String>,
-        Json(body): Json<ProjectDefinition>,
-    ) -> Result<StatusCode, ApiFailure> {
-        handler.register_project(&project, &body).await?;
         Ok(StatusCode::NO_CONTENT)
     }
 
@@ -145,7 +145,9 @@ impl PolicyRoutes {
         State(handler): State<PolicyHandler>,
         Json(body): Json<Value>,
     ) -> Result<impl IntoResponse, ApiFailure> {
-        let manifest = decode_manifest(json!({"policies": [body]}))?;
+        let definition =
+            serde_json::from_value(body).map_err(|error| invalid(error.to_string()))?;
+        let manifest = PolicyManifest { policies: vec![definition] };
         handler.import_policies(&manifest).await?;
         Ok((StatusCode::CREATED, Json(manifest)))
     }
@@ -156,7 +158,9 @@ impl PolicyRoutes {
         Json(body): Json<Value>,
     ) -> Result<Json<PolicyManifest>, ApiFailure> {
         let previous = find_policy(&handler, &id).await?.definition;
-        let manifest = decode_manifest(json!({"policies": [body]}))?;
+        let definition =
+            serde_json::from_value(body).map_err(|error| invalid(error.to_string()))?;
+        let manifest = PolicyManifest { policies: vec![definition] };
         let revised = &manifest.policies[0];
         if revised.scope != previous.scope
             || revised.urn != previous.urn
@@ -213,8 +217,8 @@ impl PolicyRoutes {
         Json(body): Json<RoleDefinition>,
     ) -> Result<Json<PublishedRole>, ApiFailure> {
         let previous = find_role(&handler, &id).await?.definition;
-        if previous.project != body.project || previous.name != body.name {
-            return Err(invalid("a role revision must retain its project and name"));
+        if previous.name != body.name {
+            return Err(invalid("a role revision must retain its name"));
         }
         Ok(Json(handler.publish_role(&body).await?))
     }

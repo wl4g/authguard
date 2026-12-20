@@ -416,6 +416,7 @@ authn:
 
 # Authguard AuthZ principal discovery and binding policies for canonical JWTs.
 authz:
+  # system_binding_manifest: /etc/authz/manifest/authguard-authz.v1.binding.yaml
   # principal_discovery:
     # # The principal discovery of LDAP configuration.
     # ldap:
@@ -533,13 +534,12 @@ authz:
   # JWT verification belongs to the Gateway; every Principal must still exist
   # and be active in canonical IAM storage before authorization can succeed.
   # Employee access requests and project-scoped approvals.
-  entitlement:
+  policy:
     enabled: false
     environment: dev
-    tls:
-      enabled: true
-      trust_ca_cert_base64: "${AG_AUTHZ_ENTITLEMENT_TLS_CA}"
-    request_timeout: 3s
+    request_config:
+      max_duration_seconds: 3600
+    public_key_base64: "${AG_AUTHZ_CANONICAL_TOKEN_PUBLIC_KEY_BASE64}"
   # The consumes scope granted URNs resources APIs for biz apps.
   scope_delivery:
     direct_urn_limit: 32

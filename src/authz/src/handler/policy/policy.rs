@@ -3,6 +3,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Instant;
 
+use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -17,7 +18,7 @@ pub struct PolicyHandler {
     repository: Arc<dyn PolicyRepository>,
     principals: Arc<dyn PrincipalRepository>,
     metrics: AuthzMetrics,
-    entitlement: Option<Arc<super::super::entitlement::Entitlement>>,
+    policy_access: Option<Arc<super::super::policy_access::PolicyAccess>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,17 +79,22 @@ impl PolicyHandler {
     /// Rejects unreadable or invalid manifests and failed database reconciliation.
     pub async fn reconcile_system_manifest(
         manifest_path: Option<&str>,
-        repository: &dyn authguard_common::storage::EntitlementRepository,
+        repository: &dyn authguard_common::storage::PolicyAccessRepository,
     ) -> anyhow::Result<()> {
         let contents = match manifest_path {
             Some(path) => std::borrow::Cow::Owned(std::fs::read_to_string(path)?),
             None => std::borrow::Cow::Borrowed(include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../../etc/authz/entitlement.base.yaml"
+                "/../../etc/authz/manifest/authguard-authz.v1.policy.yaml"
             ))),
         };
         anyhow::ensure!(contents.len() <= 1_048_576, "system policy manifest exceeds 1 MiB");
-        let manifest = Self::parse_manifest(serde_yaml::from_str(&contents)?)?;
+        let resource: serde_json::Value = serde_yaml::from_str(&contents)?;
+        anyhow::ensure!(
+            resource["metadata"]["name"].as_str() == Some("authguard-authz-policy-v1"),
+            "system policy manifest must be named authguard-authz-policy-v1"
+        );
+        let manifest = Self::parse_policy_resource(resource, true)?;
         repository.reconcile_system(&manifest).await
     }
 
@@ -99,11 +105,18 @@ impl PolicyHandler {
     pub fn parse_manifest(
         body: serde_json::Value,
     ) -> anyhow::Result<authguard_common::model::policy::PolicyManifest> {
+        Self::parse_policy_resource(body, false)
+    }
+
+    fn parse_policy_resource(
+        mut body: serde_json::Value,
+        versioned: bool,
+    ) -> anyhow::Result<authguard_common::model::policy::PolicyManifest> {
         static SCHEMA: std::sync::LazyLock<jsonschema::Validator> =
             std::sync::LazyLock::new(|| {
                 let schema: serde_json::Value = serde_json::from_str(include_str!(concat!(
                     env!("CARGO_MANIFEST_DIR"),
-                    "/../../etc/authz/schema/entitlement.v1.schema.json"
+                    "/../../etc/authz/schema/policy.v1.schema.json"
                 )))
                 .expect("embedded policy schema is valid JSON");
                 jsonschema::validator_for(&schema).expect("embedded policy schema is valid")
@@ -111,7 +124,27 @@ impl PolicyHandler {
         if let Err(error) = SCHEMA.validate(&body) {
             anyhow::bail!("{}: {}", error.instance_path, error);
         }
-        Ok(serde_json::from_value(body)?)
+        let version: u32 = body["policyVersion"]
+            .as_str()
+            .and_then(|version| version.strip_prefix('v'))
+            .context("invalid policyVersion")?
+            .parse()
+            .context("invalid policyVersion")?;
+        i32::try_from(version).context("policyVersion exceeds the supported range")?;
+        let mut data = body["data"].take();
+        let policies = data["policies"].as_array_mut().context("missing policy records")?;
+        for policy in policies {
+            let revision = policy
+                .as_object_mut()
+                .context("invalid policy record")?
+                .entry("version")
+                .or_insert(serde_json::Value::from(version));
+            anyhow::ensure!(
+                !versioned || revision.as_u64() == Some(u64::from(version)),
+                "policy revision must match policyVersion within a manifest"
+            );
+        }
+        Ok(serde_json::from_value(data)?)
     }
 
     /// Connects the management handler to its repositories.
@@ -124,20 +157,20 @@ impl PolicyHandler {
         metrics: AuthzMetrics,
     ) -> Result<Self, PolicyHandlerError> {
         repository.ping().await.map_err(PolicyHandlerError::Storage)?;
-        Ok(Self { repository, principals, metrics, entitlement: None })
+        Ok(Self { repository, principals, metrics, policy_access: None })
     }
 
     #[must_use]
-    pub fn with_entitlement(
+    pub fn with_policy_access(
         mut self,
-        entitlement: Arc<super::super::entitlement::Entitlement>,
+        policy_access: Arc<super::super::policy_access::PolicyAccess>,
     ) -> Self {
-        self.entitlement = Some(entitlement);
+        self.policy_access = Some(policy_access);
         self
     }
 
-    pub(crate) fn entitlement(&self) -> Option<&super::super::entitlement::Entitlement> {
-        self.entitlement.as_deref()
+    pub(crate) fn policy_access(&self) -> Option<&super::super::policy_access::PolicyAccess> {
+        self.policy_access.as_deref()
     }
 
     /// Returns the latest catalog change timestamp in UTC milliseconds.
@@ -180,7 +213,7 @@ impl PolicyHandler {
         self.repository.published_roles().await.map_err(PolicyHandlerError::Storage)
     }
 
-    /// Creates a version-pinned role binding for an active principal and project.
+    /// Creates a version-pinned role binding for an active principal.
     ///
     /// # Errors
     /// Rejects invalid grants and reports persistence failures.
@@ -233,7 +266,7 @@ impl PolicyHandler {
         &self,
         grant: authguard_common::model::role::RoleGrantInput,
     ) -> Result<authguard_common::model::role::PublishedRoleBinding, PolicyHandlerError> {
-        let actor = super::super::entitlement::management_principal(self.principals.as_ref())
+        let actor = super::super::policy_access::management_principal(self.principals.as_ref())
             .await
             .map_err(|error| PolicyHandlerError::InvalidRequest(error.to_string()))?;
         Ok(authguard_common::model::role::PublishedRoleBinding {
@@ -257,7 +290,7 @@ impl PolicyHandler {
     pub async fn revoke_role(&self, id: &str) -> Result<(), PolicyHandlerError> {
         authguard_common::utils::parse_id(id)
             .map_err(|error| PolicyHandlerError::InvalidRequest(error.to_string()))?;
-        let actor = super::super::entitlement::management_principal(self.principals.as_ref())
+        let actor = super::super::policy_access::management_principal(self.principals.as_ref())
             .await
             .map_err(|error| PolicyHandlerError::InvalidRequest(error.to_string()))?;
         if !self
@@ -272,7 +305,7 @@ impl PolicyHandler {
         Ok(())
     }
 
-    /// Imports business policies into registered project boundaries.
+    /// Imports business policies into the service policy catalog.
     ///
     /// # Errors
     /// Rejects invalid declarations, unauthorized boundaries and conflicting versions.
@@ -290,19 +323,71 @@ impl PolicyHandler {
         result.map_err(|error| PolicyHandlerError::InvalidRequest(error.to_string()))
     }
 
-    /// Registers project ownership before policy import.
+    /// Loads an explicitly configured set of `AuthGuard` service-account bindings.
     ///
     /// # Errors
-    /// Rejects untrusted or conflicting boundaries.
-    pub async fn register_project(
+    /// Rejects unreadable manifests or bindings to missing principals or policies.
+    pub async fn import_system_bindings(&self, path: &str) -> anyhow::Result<()> {
+        let contents = std::fs::read_to_string(path)?;
+        anyhow::ensure!(contents.len() <= 1_048_576, "system binding manifest exceeds 1 MiB");
+        let resource: serde_json::Value = serde_yaml::from_str(&contents)?;
+        anyhow::ensure!(
+            resource["metadata"]["name"].as_str() == Some("authguard-authz-binding-v1"),
+            "system binding manifest must be named authguard-authz-binding-v1"
+        );
+        self.import_bindings_inner("authguard", resource, true).await
+    }
+
+    /// Imports bindings for a business service using canonical member references.
+    ///
+    /// # Errors
+    /// Rejects reserved services, invalid schemas, and unresolved members or policies.
+    pub async fn import_bindings(
         &self,
-        key: &str,
-        project: &authguard_common::model::policy::ProjectDefinition,
+        service: &str,
+        resource: serde_json::Value,
     ) -> Result<(), PolicyHandlerError> {
-        self.repository
-            .register_project(key, project)
+        self.import_bindings_inner(service, resource, false)
             .await
             .map_err(|error| PolicyHandlerError::InvalidRequest(error.to_string()))
+    }
+
+    async fn import_bindings_inner(
+        &self,
+        service: &str,
+        mut resource: serde_json::Value,
+        system: bool,
+    ) -> anyhow::Result<()> {
+        static SCHEMA: std::sync::LazyLock<jsonschema::Validator> =
+            std::sync::LazyLock::new(|| {
+                let schema: serde_json::Value = serde_json::from_str(include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../etc/authz/schema/binding.v1.schema.json"
+                )))
+                .expect("embedded binding schema is valid JSON");
+                jsonschema::validator_for(&schema).expect("embedded binding schema is valid")
+            });
+        anyhow::ensure!(
+            !service.is_empty() && (system || service != "authguard"),
+            "invalid binding service"
+        );
+        if let Err(error) = SCHEMA.validate(&resource) {
+            anyhow::bail!("{}: {}", error.instance_path, error);
+        }
+        let manifest: authguard_common::model::policy::BindingManifest =
+            serde_json::from_value(resource["data"].take())?;
+        if system {
+            anyhow::ensure!(
+                manifest.bindings.iter().all(|binding| binding
+                    .members
+                    .iter()
+                    .all(|member| member.starts_with("account:"))),
+                "system bindings require service accounts"
+            );
+        }
+        let access = self.policy_access().context("binding storage is unavailable")?;
+        let actor = access.management_principal().await?;
+        access.repository.import_bindings(service, &manifest, &actor.id).await
     }
 
     /// Returns counts of the published catalog records.
@@ -392,10 +477,10 @@ impl PolicyHandler {
             reason: "no effective policy binding permits this operation".into(),
             role_binding_id: None,
         };
-        let Some(entitlement) = &self.entitlement else { return denied() };
+        let Some(policy_access) = &self.policy_access else { return denied() };
         let mut principals = request.group_principal_ids.clone();
         principals.push(request.principal_id.clone());
-        let context = authguard_common::model::EntitlementRequestContext {
+        let context = authguard_common::model::PolicyRequestContext {
             method: request.context.request_method.clone().unwrap_or_default(),
             query: None,
             headers: &axum::http::HeaderMap::new(),
@@ -403,10 +488,10 @@ impl PolicyHandler {
             subject: None,
             source_ip: None,
             secure_transport: None,
-            environment: entitlement.config.environment.clone(),
+            environment: policy_access.config.environment.clone(),
             now: chrono::Utc::now(),
         };
-        match entitlement.authorize_policy(&request.resource_urn, &context, &principals).await {
+        match policy_access.authorize_policy(&request.resource_urn, &context, &principals).await {
             Ok(Some((scope, _, _))) if scope == request.action => AuthorizationDecision {
                 allowed: true,
                 reason: "matched policy binding".into(),

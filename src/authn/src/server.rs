@@ -10,9 +10,7 @@ use crate::provider::password::totp::TotpService;
 use crate::provider::principal::PrincipalProvider;
 use authguard_common::cache::ICache;
 use authguard_common::storage::authn::federation::FederationRepository;
-use authguard_common::storage::{
-    CredentialRepository, EntitlementRepository, IdentityBindingRepository,
-};
+use authguard_common::storage::{CredentialRepository, IdentityBindingRepository};
 use std::sync::Arc;
 
 pub struct AuthnServer {
@@ -88,7 +86,6 @@ impl AuthnServer {
     ) -> anyhow::Result<(
         Arc<dyn IdentityBindingRepository>,
         Arc<dyn CredentialRepository>,
-        Arc<dyn EntitlementRepository>,
         Arc<dyn FederationRepository>,
     )> {
         Ok(match storage.provider.to_ascii_lowercase().as_str() {
@@ -97,22 +94,14 @@ impl AuthnServer {
                     authguard_common::storage::AuthnSqliteRepository::connect(&storage.sqlite)
                         .await?,
                 );
-                let entitlement = Arc::new(
-                    authguard_common::storage::AuthzSqliteRepository::connect(&storage.sqlite)
-                        .await?,
-                );
-                (repository.clone(), repository.clone(), entitlement, repository)
+                (repository.clone(), repository.clone(), repository)
             }
             "postgres" => {
                 let repository = Arc::new(
                     authguard_common::storage::AuthnPostgresRepository::connect(&storage.postgres)
                         .await?,
                 );
-                let entitlement = Arc::new(
-                    authguard_common::storage::AuthzPostgresRepository::connect(&storage.postgres)
-                        .await?,
-                );
-                (repository.clone(), repository.clone(), entitlement, repository)
+                (repository.clone(), repository.clone(), repository)
             }
             provider => anyhow::bail!("unsupported IAM storage provider `{provider}`"),
         })
@@ -123,12 +112,10 @@ impl AuthnServer {
     pub(crate) async fn init() -> anyhow::Result<Self> {
         let config = AppConfig::get();
         let authn = config.get_authn();
-        let (identities, credentials, entitlements, federation) =
+        let (identities, credentials, federation) =
             Self::open_repositories(config.get_storage()).await?;
-        let principals = Arc::new(
-            PrincipalProvider::new(authn.canonical.account_linking.clone(), identities)
-                .with_entitlements(entitlements),
-        );
+        let principals =
+            Arc::new(PrincipalProvider::new(authn.canonical.account_linking.clone(), identities));
         let federation_admin_key = config.server.authn.federation_admin_secret_ref.as_ref().map(|reference| {
             anyhow::ensure!(
                 reference.starts_with("AG_AUTHN_") && reference.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_'),

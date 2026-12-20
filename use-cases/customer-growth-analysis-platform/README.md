@@ -165,7 +165,7 @@ All five business workloads list and create jobs at
 `/customer-growth/workspace/{workspace}/project/{project}/jobs`.
 The HTTP method selects the list or create policy. The create policy uses that
 route as its URN resource path, for example
-`urn:iam:global:customer-growth:global:example-corp:customer-growth/workspace/customer-insights/project/retention-analytics/jobs`.
+`urn:iam:default:customer-growth:job:customer-growth/workspace/customer-insights/project/retention-analytics/jobs`.
 The workload checks that the body identifies the same workspace and project
 before writing a job. The verifier checks each requested project separately and
 compares the union of its authorized rows with the fixture's expected set.
@@ -197,6 +197,18 @@ By default, every round cleans the selected deployment, builds its service image
 and verifies the deployed request path. `--skip-clean` is available for local
 diagnosis. Reports are written to `reports/`; previous reports are archived
 before the next invocation.
+
+Scenario 04 creates its disposable configuration, SQLite database, and TLS
+materials in a `.authguard-oidc-e2e-*` directory under
+`deploy/mock-biz-gateway-service/`. The scenario removes its own directory when
+the processes stop. Reports and archived evidence remain under `reports/`.
+
+Before each selected scenario, the runner prunes dangling Docker images labelled
+`com.wl4g.e2e.project=e2e-authguard-customer-growth`. The E2E build applies this
+label to its output images so ownership survives the loss of a tag. Docker keeps
+tagged images and images referenced by a container. On macOS the cleanup uses
+the `colima` Docker context.
+
 Deployment resources are retained by default for troubleshooting. Add
 `--cleanup-after-run` to remove resources owned by the selected backend after
 success, failure, or interruption.
@@ -555,8 +567,8 @@ one LDAP, OIDC and SAML server plus the `oauth2.providers` registry. AuthZ conta
 `principal_discovery` connectors, `identity`, and `scope_delivery`.
 
 Cryptographic values use only `*_base64: ${AG_...}` and reject invalid Base64.
-`AG_RUNTIME_CONFIG_ENV_FILE` selects one role-specific `KEY=VALUE` bundle; it is a
-deployment input, not a runtime YAML `secrets` block. Hardcoded credential references use names such
+`--env-file` (`-E`) selects one role-specific literal `KEY=VALUE` bundle.
+Hardcoded credential references use names such
 as `${AG_AUTHN_OAUTH2_GITHUB_SECRET}`, `${AG_AUTHN_RESIGN_PRIVATE_KEY_BASE64}` and
 `${AG_AUTHZ_DISCOVERY_KEYCLOAK_CLIENT_ID}`. Automatic structural overrides retain the
 `AUTHGUARD__` separator, for example `AUTHGUARD__SERVER__AUTHZ__API_HTTP_BIND` and
@@ -610,7 +622,7 @@ identities. Public ACME replaces only the Gateway leaf's issuer and adds its ACM
 internal services continue trusting the same private Root CA.
 
 Credential providers select separate `authnSecretName` and `authzSecretName` references under
-`secrets.kubernetes`, `secrets.gcp`, `secrets.aws`, or `secrets.vault`. Private JWT signing keys,
+`secrets.kubernetes`, `secrets.gcp`, `secrets.aws`, `secrets.azure`, `secrets.alicloud`, or `secrets.vault`. Private JWT signing keys,
 passwords and externally supplied certificate material use these role-specific sources; managed
 server identities are issued by cert-manager. Upstream CA values belong to the consuming role env bundle; there is no generic
 credential-file mount. Each service has its own key,

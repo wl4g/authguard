@@ -7,9 +7,12 @@ use anyhow::Context as _;
 use authguard_common::cache::ICache;
 use authguard_common::config::{AuthnProperties, OidcClientAuthMethod, OidcClientProperties};
 use authguard_common::config::{PRINCIPAL_GROUPS_CLAIM, PRINCIPAL_ID_CLAIM, PRINCIPAL_KIND_CLAIM};
-use authguard_common::model::{AuthenticatedPrincipalContext, AuthenticationResult};
+use authguard_common::model::{
+    identity::access_token, AuthenticatedPrincipalContext, AuthenticationResult,
+};
 use authguard_common::utils::jwt::{
-    load_signing_key, public_key_jwk_components, public_key_pem, verify, JwtSigningKey,
+    load_signing_key, public_key_jwk_components, public_key_pem, verify_canonical_token,
+    JwtSigningKey,
 };
 use authguard_common::utils::validate_canonical;
 use axum::http::{header, HeaderMap};
@@ -40,16 +43,7 @@ pub(crate) struct TokenProfile<'a> {
     pub not_after: Option<u64>,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub(crate) struct TokenSession {
-    #[serde(default)]
-    pub federated: bool,
-    pub principal: AuthenticatedPrincipalContext,
-    pub auth_time: u64,
-    pub expires_at: u64,
-    pub scope: String,
-    pub session_id: String,
-}
+pub(crate) use authguard_common::utils::jwt::CanonicalToken as TokenSession;
 
 #[derive(Clone, Copy, Debug, Error)]
 pub enum TokenError {
@@ -98,10 +92,8 @@ impl OidcIssuer {
         &self,
         headers: &HeaderMap,
     ) -> Result<AuthenticatedPrincipalContext, TokenError> {
-        if !headers.contains_key(axum::http::header::AUTHORIZATION) {
-            return self.authenticate_cookie(headers);
-        }
-        let principal = self.bearer_session(headers)?.principal;
+        let token = access_token(headers).ok_or(TokenError::InvalidToken)?;
+        let principal = self.verified_session(token, false)?.principal;
         if principal.kind != authguard_common::model::PrincipalKind::User {
             return Err(TokenError::InvalidToken);
         }
@@ -243,19 +235,7 @@ impl OidcIssuer {
         if !profile.scope.is_empty() {
             claims.insert("scope".into(), json!(profile.scope));
         }
-        if !principal.scopes.is_empty() {
-            claims.insert("authguard_scope".into(), json!(principal.scopes));
-        }
-        if !principal.partitions.is_empty() {
-            claims.insert(
-                "partition".into(),
-                if principal.partitions.len() == 1 {
-                    json!(principal.partitions[0])
-                } else {
-                    json!(principal.partitions)
-                },
-            );
-        }
+        claims.insert("partition".into(), json!(self.config.canonical.token.partition));
         if !principal.tenants.is_empty() {
             claims.insert(
                 "tenant".into(),
@@ -410,60 +390,26 @@ impl OidcIssuer {
     }
 
     fn verified_session(&self, token: &str, sso: bool) -> Result<TokenSession, TokenError> {
-        let payload =
-            verify(self.public_key.as_deref().ok_or(TokenError::SigningUnavailable)?, token)
-                .map_err(|_| TokenError::InvalidToken)?;
-        let claims: Value =
-            serde_json::from_slice(&payload).map_err(|_| TokenError::InvalidToken)?;
-        let claims = claims.as_object().ok_or(TokenError::InvalidToken)?;
-        let principal_id = claims
-            .get(PRINCIPAL_ID_CLAIM)
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .ok_or(TokenError::InvalidToken)?;
-        if claims.get("sub").and_then(Value::as_str) != Some(principal_id)
-            || claims.get("iss").and_then(Value::as_str)
-                != Some(self.config.canonical.token.issuer.as_str())
-            || !(if sso {
-                OidcIssuer::audience_matches(claims.get("aud"), &self.session_audience())
-            } else {
-                OidcIssuer::audience_matches(
-                    claims.get("aud"),
-                    &self.config.canonical.token.audience,
-                ) || self.config.standalone.oidc_server.clients.values().any(|client| {
-                    !client.audience.is_empty()
-                        && OidcIssuer::audience_matches(claims.get("aud"), &client.audience)
-                })
-            })
-            || (sso && claims.get("authguard_token_use").and_then(Value::as_str) != Some("session"))
-            || (!sso && claims.get("authguard_token_use").and_then(Value::as_str) != Some("access"))
-            || claims
-                .get("exp")
-                .and_then(Value::as_u64)
-                .is_none_or(|exp| exp <= OidcIssuer::epoch_seconds())
-        {
-            return Err(TokenError::InvalidToken);
+        let key = self.public_key.as_deref().ok_or(TokenError::SigningUnavailable)?;
+        let issuer = &self.config.canonical.token.issuer;
+        if sso {
+            verify_canonical_token(
+                key,
+                token,
+                issuer,
+                [self.session_audience().as_str()],
+                "session",
+            )
+        } else {
+            verify_canonical_token(
+                key,
+                token,
+                issuer,
+                self.config.canonical_access_audiences(),
+                "access",
+            )
         }
-        Ok(TokenSession {
-            federated: claims.get("authguard_session_federated").and_then(Value::as_str)
-                == Some("true"),
-            principal: AuthenticatedPrincipalContext::from_verified_jwt(token)
-                .map_err(|_| TokenError::InvalidToken)?,
-            auth_time: claims
-                .get("auth_time")
-                .and_then(Value::as_u64)
-                .ok_or(TokenError::InvalidToken)?,
-            expires_at: claims
-                .get("exp")
-                .and_then(Value::as_u64)
-                .ok_or(TokenError::InvalidToken)?,
-            scope: claims.get("scope").and_then(Value::as_str).unwrap_or_default().to_string(),
-            session_id: claims
-                .get("jti")
-                .and_then(Value::as_str)
-                .ok_or(TokenError::InvalidToken)?
-                .to_string(),
-        })
+        .map_err(|_| TokenError::InvalidToken)
     }
 }
 
@@ -480,16 +426,6 @@ impl OidcIssuer {
                 .and_then(|entry| entry.strip_prefix('='))
                 .filter(|token| !token.is_empty())
         })
-    }
-
-    fn audience_matches(value: Option<&Value>, expected: &str) -> bool {
-        match value {
-            Some(Value::String(value)) => value == expected,
-            Some(Value::Array(values)) => {
-                values.iter().any(|value| value.as_str() == Some(expected))
-            }
-            _ => false,
-        }
     }
 
     fn epoch_seconds() -> u64 {
@@ -596,6 +532,7 @@ impl OidcIssuer {
                 | "authguardOrigin"
                 | "client_id"
                 | "scope"
+                | "partition"
                 | "authguard_token_use"
                 | "authguard_session_federated"
         )
@@ -694,7 +631,7 @@ impl OidcIssuer {
         client: &OidcClientProperties,
         request: &TokenRequest,
     ) -> Result<(), ProviderError> {
-        use authguard_common::utils::jwt::{public_key_from_jwk, verify_client_assertion};
+        use authguard_common::utils::jwt::client_assertion::ClientAssertion;
         if request.assertion_type.as_deref()
             != Some("urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
         {
@@ -705,23 +642,14 @@ impl OidcIssuer {
             .as_deref()
             .filter(|value| value.len() <= 12_288)
             .ok_or(ProviderError::InvalidIdentityToken)?;
-        let header: serde_json::Value = assertion
-            .split('.')
-            .next()
-            .and_then(|value| URL_SAFE_NO_PAD.decode(value).ok())
-            .and_then(|value| serde_json::from_slice(&value).ok())
-            .ok_or(ProviderError::InvalidIdentityToken)?;
-        let kid = header
-            .get("kid")
-            .and_then(serde_json::Value::as_str)
-            .ok_or(ProviderError::InvalidIdentityToken)?;
+        let assertion =
+            ClientAssertion::parse(assertion).map_err(|_| ProviderError::InvalidIdentityToken)?;
+        let kid = assertion.key_id().ok_or(ProviderError::InvalidIdentityToken)?;
         let key = client.jwks["keys"]
             .as_array()
             .and_then(|keys| keys.iter().find(|key| key["kid"].as_str() == Some(kid)))
             .ok_or(ProviderError::InvalidIdentityToken)?;
-        let pem = public_key_from_jwk(key).map_err(|_| ProviderError::InvalidIdentityToken)?;
-        let body = verify_client_assertion(&pem, assertion)
-            .map_err(|_| ProviderError::InvalidIdentityToken)?;
+        let body = assertion.verify(key).map_err(|_| ProviderError::InvalidIdentityToken)?;
         let claims: serde_json::Value =
             serde_json::from_slice(&body).map_err(|_| ProviderError::InvalidIdentityToken)?;
         let now = authguard_common::epoch_seconds();

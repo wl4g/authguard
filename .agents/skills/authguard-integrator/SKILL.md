@@ -12,7 +12,7 @@ description: >-
 # AuthGuard Integrator
 
 Integrate the complete AuthGuard release lifecycle into a business service and its React
-application, including OIDC user/workload identity and resource entitlements. Treat Hosted Login
+application, including OIDC user/workload identity and resource policies. Treat Hosted Login
 theme customization as an optional extension, not the purpose of the integration.
 
 ## React UI integration (default)
@@ -26,7 +26,7 @@ If no React UI exists, report that fact and complete the applicable Chart work.
 
 For fine data access, follow [references/contract.md](references/contract.md) section 9 to register
 project boundaries and import business policies through the authenticated JSON API. Compile effective bindings into driver-bound row predicates with
-the AuthZ SDK entitlement scope entry points (`currentScopeForTable`/`compileEntitlementScope` and
+the AuthZ SDK policy scope entry points (`currentScopeForTable`/`compilePolicyScope` and
 language equivalents); never concatenate URN values into SQL.
 
 For native user/workload authentication, also follow the OIDC section of

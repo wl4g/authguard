@@ -60,59 +60,41 @@ fn document_sql_scope_scenarios() {
 
     let scenarios: Vec<DocumentScenario<'_>> = vec![
         (
-            "exact default security fixer",
-            vec!["urn:iam:global:documents:global:default:document/security-autonomy-fixer"],
-            vec![],
+            "exact default security fixer", vec!["urn:iam:default:documents:document:workspace/default/security-autonomy-fixer"], vec![],
             vec!["default/security-autonomy-fixer"],
         ),
         (
-            "default workspace_id wildcard",
-            vec!["urn:iam:global:documents:global:default:document/*"],
-            vec![],
+            "default workspace_id wildcard", vec!["urn:iam:default:documents:document:workspace/default/*"], vec![],
             default_all.clone(),
         ),
         (
-            "security workspace_id wildcard",
-            vec!["urn:iam:global:documents:global:security:document/*"],
-            vec![],
+            "security workspace_id wildcard", vec!["urn:iam:default:documents:document:workspace/security/*"], vec![],
             security_all.clone(),
         ),
-        ("tenant wildcard", vec!["urn:iam:global:documents:global:*:document/*"], vec![], all.clone()),
+        ("workspace wildcard", vec!["urn:iam:default:documents:document:workspace/*/*"], vec![], all.clone()),
         (
-            "service wildcard exact",
-            vec!["urn:iam:global:*:global:default:document/security-autonomy-fixer"],
-            vec![],
+            "exact path in a specific service", vec!["urn:iam:default:documents:document:workspace/default/security-autonomy-fixer"], vec![],
             vec!["default/security-autonomy-fixer"],
         ),
         (
-            "exact payment risk fixer",
-            vec!["urn:iam:global:documents:global:default:document/payment-risk-fixer"],
-            vec![],
+            "exact payment risk fixer", vec!["urn:iam:default:documents:document:workspace/default/payment-risk-fixer"], vec![],
             vec!["default/payment-risk-fixer"],
         ),
         (
-            "region wildcard default all",
-            vec!["urn:iam:global:documents:*:default:document/*"],
-            vec![],
+            "default workspace prefix", vec!["urn:iam:default:documents:document:workspace/default/*"], vec![],
             default_all.clone(),
         ),
         (
-            "globstar default all",
-            vec!["urn:iam:global:documents:global:default:**"],
-            vec![],
+            "globstar default all", vec!["urn:iam:default:documents:document:workspace/default/**"], vec![],
             default_all.clone(),
         ),
-        ("globstar platform all", vec!["urn:iam:global:documents:global:*:**"], vec![], all.clone()),
+        ("globstar platform all", vec!["urn:iam:default:documents:document:workspace/**"], vec![], all.clone()),
         (
-            "allow default deny payroll",
-            vec!["urn:iam:global:documents:global:default:document/*"],
-            vec!["urn:iam:global:documents:global:default:document/payroll-fixer"],
+            "allow default deny payroll", vec!["urn:iam:default:documents:document:workspace/default/*"], vec!["urn:iam:default:documents:document:workspace/default/payroll-fixer"],
             vec!["default/payment-risk-fixer", "default/security-autonomy-fixer"],
         ),
         (
-            "allow all deny security workspace_id",
-            vec!["urn:iam:global:documents:global:*:document/*"],
-            vec!["urn:iam:global:documents:global:security:document/*"],
+            "allow all deny security workspace_id", vec!["urn:iam:default:documents:document:workspace/*/*"], vec!["urn:iam:default:documents:document:workspace/security/*"],
             vec![
                 "default/payment-risk-fixer",
                 "default/payroll-fixer",
@@ -121,27 +103,15 @@ fn document_sql_scope_scenarios() {
             ],
         ),
         (
-            "allow security deny bot",
-            vec!["urn:iam:global:documents:global:security:document/*"],
-            vec!["urn:iam:global:documents:global:security:document/bot-fixer"],
+            "allow security deny bot", vec!["urn:iam:default:documents:document:workspace/security/*"], vec!["urn:iam:default:documents:document:workspace/security/bot-fixer"],
             vec!["security/security-autonomy-fixer"],
         ),
         (
-            "two exact allows",
-            vec![
-                "urn:iam:global:documents:global:default:document/security-autonomy-fixer",
-                "urn:iam:global:documents:global:security:document/bot-fixer",
-            ],
-            vec![],
+            "two exact allows", vec!["urn:iam:default:documents:document:workspace/default/security-autonomy-fixer", "urn:iam:default:documents:document:workspace/security/bot-fixer"], vec![],
             vec!["default/security-autonomy-fixer", "security/bot-fixer"],
         ),
         (
-            "two workspace_id allows",
-            vec![
-                "urn:iam:global:documents:global:default:document/*",
-                "urn:iam:global:documents:global:risk:document/*",
-            ],
-            vec![],
+            "two workspace_id allows", vec!["urn:iam:default:documents:document:workspace/default/*", "urn:iam:default:documents:document:workspace/risk/*"], vec![],
             vec![
                 "default/payment-risk-fixer",
                 "default/payroll-fixer",
@@ -150,87 +120,55 @@ fn document_sql_scope_scenarios() {
             ],
         ),
         (
-            "deny without allow denies all",
-            vec![],
-            vec!["urn:iam:global:documents:global:default:document/*"],
+            "deny without allow denies all", vec![], vec!["urn:iam:default:documents:document:workspace/default/*"],
             vec![],
         ),
-        ("non matching service", vec!["urn:iam:global:github:global:default:document/*"], vec![], vec![]),
-        ("non matching path type", vec!["urn:iam:global:documents:global:default:repo/*"], vec![], vec![]),
+        ("non matching service", vec!["urn:iam:default:github:document:workspace/*/*"], vec![], vec![]),
+        ("non matching path", vec!["urn:iam:default:documents:document:workspace/repo/*"], vec![], vec![]),
+        ("non matching workspace", vec!["urn:iam:default:documents:document:workspace/other/*"], vec![], vec![]),
         (
-            "non matching region",
-            vec!["urn:iam:global:documents:us-west-2:default:document/*"],
-            vec![],
+            "exact missing resource", vec!["urn:iam:default:documents:document:workspace/default/01a2347d-6773-791e-b45a-82a641391a27"], vec![],
             vec![],
         ),
         (
-            "exact missing resource",
-            vec!["urn:iam:global:documents:global:default:document/01a2347d-6773-791e-b45a-82a641391a27"],
-            vec![],
+            "allow all deny all", vec!["urn:iam:default:documents:document:workspace/*/*"], vec!["urn:iam:default:documents:document:workspace/*/*"],
             vec![],
         ),
         (
-            "allow all deny all",
-            vec!["urn:iam:global:documents:global:*:document/*"],
-            vec!["urn:iam:global:documents:global:*:document/*"],
+            "allow exact deny same exact", vec!["urn:iam:default:documents:document:workspace/default/payroll-fixer"], vec!["urn:iam:default:documents:document:workspace/default/payroll-fixer"],
             vec![],
         ),
         (
-            "allow exact deny same exact",
-            vec!["urn:iam:global:documents:global:default:document/payroll-fixer"],
-            vec!["urn:iam:global:documents:global:default:document/payroll-fixer"],
-            vec![],
-        ),
-        (
-            "deny nonexistent does not change allow",
-            vec!["urn:iam:global:documents:global:default:document/*"],
-            vec!["urn:iam:global:documents:global:default:document/nope"],
+            "deny nonexistent does not change allow", vec!["urn:iam:default:documents:document:workspace/default/*"], vec!["urn:iam:default:documents:document:workspace/default/nope"],
             default_all.clone(),
         ),
         (
-            "allow all deny default",
-            vec!["urn:iam:global:documents:global:*:document/*"],
-            vec!["urn:iam:global:documents:global:default:document/*"],
+            "allow all deny default", vec!["urn:iam:default:documents:document:workspace/*/*"], vec!["urn:iam:default:documents:document:workspace/default/*"],
             vec!["risk/fraud-fixer", "security/bot-fixer", "security/security-autonomy-fixer"],
         ),
         (
-            "risk workspace_id exact",
-            vec!["urn:iam:global:documents:global:risk:document/fraud-fixer"],
-            vec![],
+            "risk workspace_id exact", vec!["urn:iam:default:documents:document:workspace/risk/fraud-fixer"], vec![],
             vec!["risk/fraud-fixer"],
         ),
         (
-            "path first segment wildcard",
-            vec!["urn:iam:global:documents:global:*:*/security-autonomy-fixer"],
-            vec![],
+            "path first segment wildcard", vec!["urn:iam:default:documents:document:workspace/*/security-autonomy-fixer"], vec![],
             vec!["default/security-autonomy-fixer", "security/security-autonomy-fixer"],
         ),
         (
-            "document_id wildcard all tenants",
-            vec!["urn:iam:global:documents:global:*:document/*"],
-            vec![],
+            "document_id wildcard all tenants", vec!["urn:iam:default:documents:document:workspace/*/*"], vec![],
             all.clone(),
         ),
         (
-            "all colon wildcards exact path",
-            vec!["urn:iam:global:*:*:*:document/security-autonomy-fixer"],
-            vec![],
+            "workspace wildcard with exact document", vec!["urn:iam:default:documents:document:workspace/*/security-autonomy-fixer"], vec![],
             vec!["default/security-autonomy-fixer", "security/security-autonomy-fixer"],
         ),
         (
-            "trailing globstar after literal",
-            vec!["urn:iam:global:documents:global:default:document/**"],
-            vec![],
+            "trailing globstar after literal", vec!["urn:iam:default:documents:document:workspace/default/**"], vec![],
             default_all.clone(),
         ),
-        ("star star path", vec!["urn:iam:global:documents:global:*:*/*"], vec![], all.clone()),
+        ("star star path", vec!["urn:iam:default:documents:document:workspace/*/*"], vec![], all.clone()),
         (
-            "allow default and security deny default payment",
-            vec![
-                "urn:iam:global:documents:global:default:document/*",
-                "urn:iam:global:documents:global:security:document/*",
-            ],
-            vec!["urn:iam:global:documents:global:default:document/payment-risk-fixer"],
+            "allow default and security deny default payment", vec!["urn:iam:default:documents:document:workspace/default/*", "urn:iam:default:documents:document:workspace/security/*"], vec!["urn:iam:default:documents:document:workspace/default/payment-risk-fixer"],
             vec![
                 "default/payroll-fixer",
                 "default/security-autonomy-fixer",
@@ -239,9 +177,7 @@ fn document_sql_scope_scenarios() {
             ],
         ),
         (
-            "allow all deny exact in security",
-            vec!["urn:iam:global:documents:global:*:document/*"],
-            vec!["urn:iam:global:documents:global:security:document/security-autonomy-fixer"],
+            "allow all deny exact in security", vec!["urn:iam:default:documents:document:workspace/*/*"], vec!["urn:iam:default:documents:document:workspace/security/security-autonomy-fixer"],
             vec![
                 "default/payment-risk-fixer",
                 "default/payroll-fixer",
@@ -251,9 +187,7 @@ fn document_sql_scope_scenarios() {
             ],
         ),
         (
-            "tenant globstar risk",
-            vec!["urn:iam:global:documents:global:risk:**"],
-            vec![],
+            "risk workspace globstar", vec!["urn:iam:default:documents:document:workspace/risk/**"], vec![],
             vec!["risk/fraud-fixer"],
         ),
     ];
@@ -300,13 +234,13 @@ fn s3_object_scope_scenarios() {
     let cases = vec![
         (
             "exact object",
-            vec!["urn:iam:global:s3:global:111122223333:bucket/company-audit-logs/object/2026/08/22/report.json"],
+            vec!["urn:iam:default:s3:object:account/111122223333/region/global/bucket/company-audit-logs/object/2026/08/22/report.json"],
             vec![],
             vec!["global/111122223333/company-audit-logs/2026/08/22/report.json"],
         ),
         (
             "prefix reports",
-            vec!["urn:iam:global:s3:global:111122223333:bucket/company-audit-logs/object/2026/08/**"],
+            vec!["urn:iam:default:s3:object:account/111122223333/region/global/bucket/company-audit-logs/object/2026/08/**"],
             vec![],
             vec![
                 "global/111122223333/company-audit-logs/2026/08/21/report.json",
@@ -315,7 +249,7 @@ fn s3_object_scope_scenarios() {
         ),
         (
             "region wildcard app data",
-            vec!["urn:iam:global:s3:*:111122223333:bucket/app-data/object/**"],
+            vec!["urn:iam:default:s3:object:account/111122223333/region/*/bucket/app-data/object/**"],
             vec![],
             vec![
                 "us-east-1/111122223333/app-data/tenant-b/state.json",
@@ -324,13 +258,13 @@ fn s3_object_scope_scenarios() {
         ),
         (
             "deny one prefix",
-            vec!["urn:iam:global:s3:*:111122223333:bucket/app-data/object/**"],
-            vec!["urn:iam:global:s3:us-east-1:111122223333:bucket/app-data/object/**"],
+            vec!["urn:iam:default:s3:object:account/111122223333/region/*/bucket/app-data/object/**"],
+            vec!["urn:iam:default:s3:object:account/111122223333/region/us-east-1/bucket/app-data/object/**"],
             vec!["us-west-2/111122223333/app-data/tenant-a/state.json"],
         ),
         (
             "account isolation",
-            vec!["urn:iam:global:s3:global:999900001111:bucket/company-audit-logs/object/**"],
+            vec!["urn:iam:default:s3:object:account/999900001111/region/global/bucket/company-audit-logs/object/**"],
             vec![],
             vec!["global/999900001111/company-audit-logs/2026/08/22/report.json"],
         ),
@@ -346,7 +280,11 @@ fn document_mapping() -> ResourceSqlMapping {
         service: SegmentMap::constant("documents"),
         tenant: SegmentMap::column("workspace_id"),
         region: SegmentMap::constant("global"),
-        path: vec![PathMap::literal("document"), PathMap::column("document_id")],
+        path: vec![
+            PathMap::literal("workspace"),
+            PathMap::column("workspace_id"),
+            PathMap::column("document_id"),
+        ],
     }
 }
 
@@ -356,6 +294,10 @@ fn s3_object_mapping() -> ResourceSqlMapping {
         tenant: SegmentMap::column("account_id"),
         region: SegmentMap::column("region"),
         path: vec![
+            PathMap::literal("account"),
+            PathMap::column("account_id"),
+            PathMap::literal("region"),
+            PathMap::column("region"),
             PathMap::literal("bucket"),
             PathMap::column("bucket"),
             PathMap::literal("object"),

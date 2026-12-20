@@ -7,7 +7,6 @@ use crate::ResourceUrn;
 #[serde(deny_unknown_fields)]
 pub struct RoleDefinition {
     pub name: String,
-    pub project: Option<String>,
     #[serde(default = "first_version")]
     pub version: u32,
     #[serde(default = "default_active")]
@@ -30,11 +29,10 @@ pub struct PublishedRole {
 #[serde(deny_unknown_fields)]
 pub struct RoleGrantInput {
     pub principal_id: String,
-    pub project: String,
     pub role_id: String,
     pub resource_urn: Option<String>,
     #[serde(default)]
-    pub conditions: super::EntitlementConditions,
+    pub conditions: super::PolicyConditions,
     pub valid_from: Option<i64>,
     pub expires_at: Option<i64>,
 }
@@ -81,7 +79,7 @@ pub struct AuthorizationScope {
     pub allow_resource_urns: Vec<String>,
     pub deny_resource_urns: Vec<String>,
     #[serde(default)]
-    pub entitlement: Vec<crate::model::EntitlementAccessRecord>,
+    pub policies: Vec<crate::model::PolicyAccessRecord>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

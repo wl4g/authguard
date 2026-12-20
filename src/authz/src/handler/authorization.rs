@@ -71,6 +71,7 @@ pub struct DefaultAuthorizationHandler {
     /// Re-signs the JWT for the business microservice when enabled; `None`
     /// strips the original token header without replacement.
     resign: Option<ResignSigner>,
+    services: std::collections::HashMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -118,7 +119,37 @@ impl DefaultAuthorizationHandler {
         direct_context_signer: AccessContextSigner,
         resign: Option<ResignSigner>,
     ) -> Self {
-        Self { policy, principals, cache, metrics, scope_delivery, direct_context_signer, resign }
+        let services = resign
+            .as_ref()
+            .map_or_else(std::collections::HashMap::new, |signer| signer.applications.clone());
+        Self {
+            policy,
+            principals,
+            cache,
+            metrics,
+            scope_delivery,
+            direct_context_signer,
+            resign,
+            services,
+        }
+    }
+
+    #[must_use]
+    pub fn with_backend_apps(
+        mut self,
+        applications: &std::collections::BTreeMap<
+            String,
+            authguard_common::config::ApplicationProperties,
+        >,
+    ) -> Self {
+        self.services = applications
+            .iter()
+            .flat_map(|(id, app)| {
+                let service = app.policy_service.as_ref().unwrap_or(id);
+                app.hosts.iter().map(move |host| (host.clone(), service.clone()))
+            })
+            .collect();
+        self
     }
 }
 
@@ -278,7 +309,7 @@ impl DefaultAuthorizationHandler {
                 resource_urn: route.resource_urn.to_string(),
                 allow_resource_urns: scoped.allow_resource_urns,
                 deny_resource_urns: scoped.deny_resource_urns,
-                entitlement: scoped.entitlement,
+                policies: scoped.policies,
                 policy_revision,
             },
             now,
@@ -358,7 +389,7 @@ impl DefaultAuthorizationHandler {
                 resource_urn: direct_context.resource_urn,
                 allow_resource_urns: direct_context.allow_resource_urns,
                 deny_resource_urns: direct_context.deny_resource_urns,
-                entitlement: direct_context.entitlement,
+                policies: direct_context.policies,
                 policy_revision: direct_context.policy_revision,
             },
             now,
@@ -653,7 +684,7 @@ impl CheckFailure {
         Self {
             status: HttpStatusCode::Forbidden,
             metric_reason: "policy denied",
-            code: "entitlement_denied",
+            code: "policy_denied",
             message: "no effective policy binding permits the request",
         }
     }
@@ -822,32 +853,19 @@ impl DefaultAuthorizationHandler {
             .transpose()
     }
 
-    async fn project_boundary(
-        &self,
-        authority: &str,
-    ) -> Result<Option<(String, authguard_common::model::policy::ProjectBoundary)>, CheckFailure>
-    {
-        let (Some(policies), Some(host)) = (
-            self.policy.entitlement(),
-            authguard_common::config::ApplicationProperties::request_host(authority),
-        ) else {
-            return Ok(None);
-        };
-        policies.repository.project_boundary(&host).await.map_err(|error| {
-            tracing::error!(%error, "could not resolve the authorization project");
-            CheckFailure::policy_denied()
-        })
-    }
-
-    async fn authorize_policy(
+    async fn authorize_http(
         &self,
         request: &WorkloadRequest,
-        boundary: &authguard_common::model::ResourceUrn,
+        service: &str,
         principals: &[String],
         identity: &AuthenticatedPrincipalContext,
-    ) -> Result<Option<(String, AuthorizationScope, u64)>, CheckFailure> {
-        let Some(policies) = self.policy.entitlement() else { return Ok(None) };
-        let context = authguard_common::model::EntitlementRequestContext {
+    ) -> Result<(MatchedPolicy, AuthorizationScope, u64), CheckFailure> {
+        let policies = self.policy.policy_access().ok_or_else(CheckFailure::policy_denied)?;
+        let [partition] = identity.partitions.as_slice() else {
+            return Err(CheckFailure::policy_denied());
+        };
+        let path = request.path.strip_prefix('/').ok_or_else(CheckFailure::policy_denied)?;
+        let context = authguard_common::model::PolicyRequestContext {
             method: request.method.clone(),
             query: request.query.clone(),
             headers: &request.headers,
@@ -858,41 +876,17 @@ impl DefaultAuthorizationHandler {
             environment: policies.config.environment.clone(),
             now: chrono::Utc::now(),
         };
-        policies
-            .authorize_policy(boundary, &context, principals)
+        let (action, resource_urn, scope, revision) = policies
+            .authorize_http(partition, service, path, &context, principals)
             .await
-            .map_err(|_| CheckFailure::policy_denied())
-    }
-
-    async fn resolve_project_policy(
-        &self,
-        request: &WorkloadRequest,
-        project: &str,
-        boundary: &authguard_common::model::policy::ProjectBoundary,
-        principals: &[String],
-        identity: &AuthenticatedPrincipalContext,
-    ) -> Result<(MatchedPolicy, AuthorizationScope, u64), CheckFailure> {
-        let resource: authguard_common::model::ResourceUrn = format!(
-            "urn:iam:{}:{}:{}:{}:{}",
-            boundary.partition,
-            boundary.service,
-            boundary.region,
-            project,
-            request.path.strip_prefix('/').ok_or_else(CheckFailure::policy_denied)?,
-        )
-        .parse()
-        .map_err(|_| CheckFailure::policy_denied())?;
-        let (action, scope, revision) = self
-            .authorize_policy(request, &resource, principals, identity)
-            .await?
+            .map_err(|_| CheckFailure::policy_denied())?
             .ok_or(CheckFailure {
                 status: HttpStatusCode::Forbidden,
                 metric_reason: "route not mapped",
                 code: "route_not_mapped",
                 message: "request route has no authorization mapping",
             })?;
-        let route = MatchedPolicy { action, resource_urn: resource };
-        Ok((route, scope, revision))
+        Ok((MatchedPolicy { action, resource_urn }, scope, revision))
     }
 
     async fn evaluate_request(
@@ -900,11 +894,10 @@ impl DefaultAuthorizationHandler {
         request: &WorkloadRequest,
     ) -> Result<RequestEvaluation, CheckFailure> {
         let identity = Self::request_identity(request)?;
-        let project_boundary = self.project_boundary(&request.host).await?;
-        let backend_audience = self.request_audience(
-            request,
-            project_boundary.as_ref().map(|(_, boundary)| boundary.service.as_str()),
-        )?;
+        let host = authguard_common::config::ApplicationProperties::request_host(&request.host)
+            .ok_or_else(CheckFailure::policy_denied)?;
+        let service = self.services.get(&host).ok_or_else(CheckFailure::policy_denied)?;
+        let backend_audience = self.request_audience(request, Some(service))?;
         let source_expires_at_epoch_seconds =
             self.source_token_expiry(request, backend_audience.as_deref())?;
         let span = tracing::Span::current();
@@ -922,10 +915,8 @@ impl DefaultAuthorizationHandler {
         );
         let mut principals = resolved.group_principal_ids.clone();
         principals.push(resolved.principal_id.clone());
-        let (project, boundary) = project_boundary.ok_or_else(CheckFailure::policy_denied)?;
-        let (route, authorization_scope, policy_revision) = self
-            .resolve_project_policy(request, &project, &boundary, &principals, &identity)
-            .await?;
+        let (route, authorization_scope, policy_revision) =
+            self.authorize_http(request, service, &principals, &identity).await?;
         span.record("authguard.policy.revision", policy_revision);
         span.record("authguard.route.id", route.action.as_str());
         span.record("authguard.resource.service", route.resource_urn.service.as_str());

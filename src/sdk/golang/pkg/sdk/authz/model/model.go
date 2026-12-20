@@ -4,7 +4,7 @@ import (
 	"time"
 )
 
-const AccessContextVersion = 4
+const AccessContextVersion = 5
 
 type SqlScope struct {
 	Where string
@@ -12,34 +12,36 @@ type SqlScope struct {
 }
 
 type ResourceFilter struct {
-	Table    string            `json:"table"`
-	FieldMap map[string]string `json:"field_map"`
+	Selector string            `json:"selector,omitempty"`
+	KeyMap   map[string]string `json:"key_map"`
 }
 
-type EntitlementAccessRecord struct {
-	URN            string          `json:"urn"`
-	Scope          string          `json:"scope"`
-	Method         string          `json:"method,omitempty"`
-	ResourceFilter *ResourceFilter `json:"resource_filter,omitempty"`
+type PolicyAccessRecord struct {
+	URN            string            `json:"urn"`
+	Scope          string            `json:"scope"`
+	Method         string            `json:"method,omitempty"`
+	ResourceFilter *ResourceFilter   `json:"resource_filter,omitempty"`
+	RowConstraints map[string]string `json:"row_constraints,omitempty"`
+	PathParameters map[string]int    `json:"path_parameters,omitempty"`
 }
 
 type AccessGrantSet struct {
 	AllowResourceURNs []string
 	DenyResourceURNs  []string
-	Entitlement       []EntitlementAccessRecord
+	Policies          []PolicyAccessRecord
 }
 
 type AccessContext struct {
-	Version           int                       `json:"version"`
-	PrincipalID       string                    `json:"principal_id"`
-	Action            string                    `json:"action"`
-	ResourceURN       string                    `json:"resource_urn"`
-	AllowResourceURNs []string                  `json:"allow_resource_urns"`
-	DenyResourceURNs  []string                  `json:"deny_resource_urns"`
-	Entitlement       []EntitlementAccessRecord `json:"entitlement"`
-	PolicyRevision    uint64                    `json:"policy_revision"`
-	IssuedAtEpochSec  uint64                    `json:"issued_at_epoch_seconds"`
-	ExpiresAtEpochSec uint64                    `json:"expires_at_epoch_seconds"`
+	Version           int                  `json:"version"`
+	PrincipalID       string               `json:"principal_id"`
+	Action            string               `json:"action"`
+	ResourceURN       string               `json:"resource_urn"`
+	AllowResourceURNs []string             `json:"allow_resource_urns"`
+	DenyResourceURNs  []string             `json:"deny_resource_urns"`
+	Policies          []PolicyAccessRecord `json:"policies"`
+	PolicyRevision    uint64               `json:"policy_revision"`
+	IssuedAtEpochSec  uint64               `json:"issued_at_epoch_seconds"`
+	ExpiresAtEpochSec uint64               `json:"expires_at_epoch_seconds"`
 }
 
 func NewAccessContext(
@@ -50,13 +52,13 @@ func NewAccessContext(
 	denyResourceURNs []string,
 	policyRevision uint64,
 	ttl time.Duration,
-	entitlement ...EntitlementAccessRecord,
+	policy ...PolicyAccessRecord,
 ) AccessContext {
 	now := uint64(time.Now().Unix())
 	return AccessContext{
 		Version: AccessContextVersion, PrincipalID: principalID, Action: action, ResourceURN: resourceURN,
 		AllowResourceURNs: allowResourceURNs, DenyResourceURNs: denyResourceURNs,
-		Entitlement: entitlement, PolicyRevision: policyRevision, IssuedAtEpochSec: now,
+		Policies: policy, PolicyRevision: policyRevision, IssuedAtEpochSec: now,
 		ExpiresAtEpochSec: now + uint64(ttl/time.Second),
 	}
 }
@@ -72,7 +74,7 @@ func (c AccessContext) GrantSet() AccessGrantSet {
 	return AccessGrantSet{
 		AllowResourceURNs: append([]string(nil), c.AllowResourceURNs...),
 		DenyResourceURNs:  append([]string(nil), c.DenyResourceURNs...),
-		Entitlement:       append([]EntitlementAccessRecord(nil), c.Entitlement...),
+		Policies:          append([]PolicyAccessRecord(nil), c.Policies...),
 	}
 }
 
@@ -100,11 +102,10 @@ type ResourceSQLMapping struct {
 }
 
 type URNPattern struct {
-	Partition string
-	Region    string
-	Service   string
-	Project   string
-	Path      []string
+	Partition    string
+	Service      string
+	ResourceType string
+	Path         []string
 }
 
 type SegmentKind int
@@ -123,7 +124,7 @@ const (
 )
 
 func EmptyAccessGrantSet() AccessGrantSet {
-	return AccessGrantSet{AllowResourceURNs: []string{}, DenyResourceURNs: []string{}, Entitlement: []EntitlementAccessRecord{}}
+	return AccessGrantSet{AllowResourceURNs: []string{}, DenyResourceURNs: []string{}, Policies: []PolicyAccessRecord{}}
 }
 
 func ConstSegment(value string) SegmentMap {

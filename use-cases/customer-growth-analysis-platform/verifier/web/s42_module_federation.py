@@ -57,7 +57,7 @@ class authguard_fixture_handler(BaseHTTPRequestHandler):
                 'actions': [
                     {'identifier': scope, 'definition': {
                         'scope': scope, 'method': method, 'version': 1,
-                        'urn': 'urn:iam:default:customer-growth:global:demo:jobs/*',
+                        'urn': 'urn:iam:default:customer-growth:job:jobs/*',
                     }}
                     for scope, method in (('fixture.read', 'GET'), ('fixture.write', 'PUT'))
                 ],
@@ -978,11 +978,10 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
         self.details.append('Metadata v3 renders static federation providers and one email-based SSO button. LDAP-only TOTP and passkey-only identifiers render correctly.')
 
     def authguard_check_24_profile_remote_and_self_service(self):
-        manifest = json.loads(E2EOtherDefinitions.ENTITLEMENT_CATALOG_PATH.read_text())
+        manifest = json.loads(E2EOtherDefinitions.POLICY_FIXTURE_PATH.read_text())
         catalog = {
-            "service": "customer-growth",
-            "entitlement": manifest["policies"],
-            "project_requests": {"example-corp": {"allow_permanent": True}},
+            "policies": manifest["data"]["policies"],
+            "request_config": {"allow_permanent": True},
         }
         history = []
         pending = []
@@ -990,7 +989,7 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
         approver = {'enabled': False}
         def employee_api(route):
             # Only the employee HTTP contract is a fixture; the remote ESM and React UI are real.
-            path = urlparse(route.request.url).path.rsplit('/entitlement', 1)[-1]
+            path = urlparse(route.request.url).path.rsplit('/policy', 1)[-1]
             assert 'authorization' not in route.request.headers, 'Profile must not send a management token'
             if route.request.method == 'POST' and path == '/requests':
                 body = route.request.post_data_json
@@ -1006,7 +1005,7 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
                 route.fulfill(status=204); return
             result = {'/me': {'principal_id': 'authguard-browser-reviewer', 'display_name': 'Directory employee', 'is_approver': approver['enabled']}, '/catalog': catalog, '/grants': grants, '/approvals': {'items': pending, 'next_cursor': None}, '/requests': {'items': history, 'next_cursor': None}}
             route.fulfill(status=200, json=result[path])
-        self.authguard_page.route('**/auth/management/api/v1/entitlement/**', employee_api)
+        self.authguard_page.route('**/auth/management/api/v1/policy/**', employee_api)
         page = self.authguard_page
         page.goto(self.authguard_origin + '/jobs?menu_items=profile,language,theme,returnToWorkspace')
         page.get_by_test_id('authguard-business-draft').fill('Preserved during Profile')
@@ -1014,15 +1013,15 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
         self.authguard_preferences()
         page.get_by_test_id('authguard-menu-profile').click()
         expect(page.get_by_test_id('profile-page')).to_be_visible()
-        expect(page.get_by_test_id('entitlement-submit')).to_be_visible()
+        expect(page.get_by_test_id('policy-submit')).to_be_visible()
         expect(page.get_by_test_id('authguard-profile-trigger')).to_have_count(0)
         expect(page.get_by_test_id('profile-approvals')).to_have_count(0)
-        page.get_by_test_id('entitlement-resource').first.check()
-        page.get_by_test_id('entitlement-reason').fill('Need approved retention data')
-        page.get_by_test_id('entitlement-submit').click()
-        expect(page.get_by_test_id('entitlement-history')).to_have_text(re.compile('Pending'))
+        page.get_by_test_id('policy-resource').first.check()
+        page.get_by_test_id('policy-reason').fill('Need approved retention data')
+        page.get_by_test_id('policy-submit').click()
+        expect(page.get_by_test_id('policy-history')).to_have_text(re.compile('Pending'))
         page.get_by_role('button', name='Withdraw', exact=True).click()
-        expect(page.get_by_test_id('entitlement-history')).to_have_text(re.compile('Withdrawn'))
+        expect(page.get_by_test_id('policy-history')).to_have_text(re.compile('Withdrawn'))
         for width in (390, 1440, 1920):
             page.set_viewport_size({'width': width, 'height': 1000})
             self.authguard_no_overflow('.authguard-profile-page')
@@ -1049,7 +1048,7 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
         self.authguard_preferences()
         page.get_by_test_id('authguard-menu-profile').click()
         page.get_by_test_id('profile-approvals').click()
-        card = page.get_by_test_id('entitlement-approval')
+        card = page.get_by_test_id('policy-approval')
         expect(card).to_be_visible()
         expect(page.get_by_role('button', name='Grant access', exact=True)).to_have_count(0)
         for width in (390, 1440, 1920):
@@ -1076,19 +1075,19 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
             route.fulfill(status=200, json={'principal': {'principalId': 'authguard-browser-reviewer', 'kind': 'USER', 'stableGroupIds': [], 'trustedClaims': {}, 'amr': ['pwd']}})
         def api(route):
             assert route.request.headers.get('authorization') == 'Bearer ' + canonical
-            path = urlparse(route.request.url).path.rsplit('/entitlement', 1)[-1]
+            path = urlparse(route.request.url).path.rsplit('/policy', 1)[-1]
             seen.append(path)
-            result = {'/me': {'principal_id': 'authguard-browser-reviewer', 'display_name': 'Business user', 'is_approver': False}, '/catalog': {'service': 'customer-growth', 'entitlement': [], 'condition_types': {}}, '/grants': [], '/requests': {'items': [], 'next_cursor': None}}
+            result = {'/me': {'principal_id': 'authguard-browser-reviewer', 'display_name': 'Business user', 'is_approver': False}, '/catalog': {'service': 'customer-growth', 'policies': [], 'request_config': {'allow_permanent': True}}, '/grants': [], '/requests': {'items': [], 'next_cursor': None}}
             route.fulfill(status=200, json=result[path])
         page.route('**/auth/session', session)
-        page.route('**/auth/management/api/v1/entitlement/**', api)
+        page.route('**/auth/management/api/v1/policy/**', api)
         with page.expect_response('**/business/session'):
             page.goto(self.authguard_origin + '/jobs?menu_items=profile&user_fixture=1&policy_fixture=1')
         expect(page.locator('.authguard-business-shell')).to_have_attribute('data-authguard-user-authenticated', 'true')
         self.authguard_preferences()
         page.get_by_test_id('authguard-menu-profile').click()
         expect(page.get_by_role('heading', name='Business user')).to_be_visible()
-        expect(page.get_by_test_id('entitlement-submit')).to_be_visible()
+        expect(page.get_by_test_id('policy-submit')).to_be_visible()
         assert set(seen) == {'/me', '/catalog', '/grants', '/requests'}
         assert page.evaluate('!Object.values(localStorage).includes("' + canonical + '") && !Object.values(sessionStorage).includes("' + canonical + '")')
         page.get_by_test_id('authguard-return').click()

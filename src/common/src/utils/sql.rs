@@ -144,12 +144,6 @@ impl ResourceSqlMapping {
         if !compile_segment(&self.service, &pattern.service, &mut clauses, &mut params) {
             return Ok(None);
         }
-        if !compile_segment(&self.tenant, &pattern.project, &mut clauses, &mut params) {
-            return Ok(None);
-        }
-        if !compile_segment(&self.region, &pattern.region, &mut clauses, &mut params) {
-            return Ok(None);
-        }
         if !self.compile_path(&pattern.path, &mut clauses, &mut params)? {
             return Ok(None);
         }
@@ -179,7 +173,7 @@ impl ResourceSqlMapping {
                     };
                     match segment {
                         PathPattern::Exact(value) if value == expected => {}
-                        PathPattern::Any => {}
+                        PathPattern::Any | PathPattern::Parameter(_) => {}
                         PathPattern::Exact(_) => return Ok(false),
                         PathPattern::GlobStar => return Ok(true),
                     }
@@ -194,7 +188,7 @@ impl ResourceSqlMapping {
                             clauses.push(format!("{column} = ?"));
                             params.push(value.clone());
                         }
-                        PathPattern::Any => {}
+                        PathPattern::Any | PathPattern::Parameter(_) => {}
                         PathPattern::GlobStar => return Ok(true),
                     }
                     pidx += 1;
@@ -255,7 +249,10 @@ fn compile_remainder(
     if remaining == [PathPattern::GlobStar] {
         return Ok(());
     }
-    if remaining.iter().any(|segment| matches!(segment, PathPattern::Any)) {
+    if remaining
+        .iter()
+        .any(|segment| matches!(segment, PathPattern::Any | PathPattern::Parameter(_)))
+    {
         return Err(SqlCompileError::UnsupportedRemainderPattern(format!("{remaining:?}")));
     }
     if matches!(remaining.last(), Some(PathPattern::GlobStar)) {

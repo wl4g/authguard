@@ -159,7 +159,7 @@ AUTHGUARD_REQUIRED_PATHS = (
     "use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/helm/files/authguard-theme/customer-growth.css",
     "deploy/helm/authguard/bootstrap/authguard-authn.env.example",
     "deploy/helm/authguard/bootstrap/authguard-authz.env.example",
-    "deploy/helm/authguard/bootstrap/setup-secret-common.sh",
+    "deploy/helm/authguard/bootstrap/secret-setup.sh",
     "deploy/docker/authn.env.example",
     "deploy/docker/authz.env.example",
     ".agents/skills/authguard-integrator/SKILL.md",
@@ -357,7 +357,7 @@ class E2ES01StructureVerifier(BaseVerifier):
         )
         source_files = (
             source_chart / "values.yaml",
-            source_chart / "files/entitlement/entitlement.base.yaml",
+            *(source_chart / "files/manifest").glob("*.yaml"),
             *(source_chart / "templates").rglob("*.yaml"),
             *(source_chart / "templates").rglob("*.tpl"),
         )
@@ -526,6 +526,21 @@ class E2ES01StructureVerifier(BaseVerifier):
     def _verify_image_sources(errors: list[str]) -> None:
         from unittest.mock import patch
         from urllib import error
+
+        prune = (
+            "image",
+            "prune",
+            "--force",
+            "--filter",
+            "label=com.wl4g.e2e.project=e2e-authguard-customer-growth",
+        )
+        for host, context in (("Darwin", ("--context", "colima")), ("Linux", ())):
+            with patch.object(E2EImagesDefinitions, "host_system", return_value=host):
+                command = E2EImagesDefinitions.dirty_storage_cleanup_command()
+            if command != ("docker", *context, *prune):
+                errors.append(
+                    f"{host}: image cleanup must target only this project's dangling images"
+                )
 
         for environment, source in (
             ({"IS_GFW": "true"}, "aliyun"),
@@ -1300,7 +1315,7 @@ class E2ES01StructureVerifier(BaseVerifier):
                 errors.append(
                     f"authguard.{role} must own its certificate, DNS and service-account settings"
                 )
-            for provider in ("kubernetes", "gcp", "aws", "vault"):
+            for provider in ("kubernetes", "gcp", "aws", "azure", "alicloud", "vault"):
                 if role + "SecretName" not in chart_values["secrets"][provider]:
                     errors.append(f"secrets.{provider} is missing {role}SecretName")
         if (

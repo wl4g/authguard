@@ -4,9 +4,7 @@ use sqlx::PgPool;
 
 mod support;
 
-use support::storage_contract::{
-    assert_repository_contract, assert_shared_policy_contract, MARK_POLICY_SHARED,
-};
+use support::storage_contract::assert_repository_contract;
 
 #[tokio::test]
 #[ignore = "requires a disposable AUTHGUARD_TEST_POSTGRES_URL database"]
@@ -23,7 +21,7 @@ async fn postgres_implements_the_normalized_authorization_repository_contract() 
         "DROP TABLE IF EXISTS _migration, iam_authn_federation_provider, iam_authz_binding, \
          iam_authz_binding_request, iam_authz_policy, iam_authz_approver, \
          iam_authn_credential, iam_authn_principal_link, \
-         iam_authz_role_policy, iam_authz_role, iam_principal, iam_project CASCADE",
+         iam_authz_role_policy, iam_authz_role, iam_group_member, iam_group, iam_principal CASCADE",
     )
     .execute(&pool)
     .await
@@ -57,17 +55,11 @@ async fn postgres_implements_the_normalized_authorization_repository_contract() 
             "iam_authz_policy",
             "iam_authz_role",
             "iam_authz_role_policy",
+            "iam_group",
+            "iam_group_member",
             "iam_principal",
-            "iam_project",
         ]
     );
 
     assert_repository_contract(&repository).await;
-    assert_shared_policy_contract(&repository, async {
-        assert_eq!(
-            sqlx::query(MARK_POLICY_SHARED).execute(&pool).await.unwrap().rows_affected(),
-            1
-        );
-    })
-    .await;
 }

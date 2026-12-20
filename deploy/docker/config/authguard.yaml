@@ -415,6 +415,7 @@ authn:
             enabled: true
             trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_QQ_TLS_CA}
 authz:
+  # system_binding_manifest: /etc/authz/manifest/authguard-authz.v1.binding.yaml
   principal_discovery:
     ldap:
       enabled: false
@@ -528,13 +529,12 @@ authz:
       response_max_bytes: 1m
       max_page_size: 100
       allow_insecure_http: false
-  entitlement:
+  policy:
     enabled: false
     environment: dev
-    tls:
-      enabled: true
-      trust_ca_cert_base64: "${AG_AUTHZ_ENTITLEMENT_TLS_CA}"
-    request_timeout: 3s
+    request_config:
+      max_duration_seconds: 3600
+    public_key_base64: "${AG_AUTHZ_CANONICAL_TOKEN_PUBLIC_KEY_BASE64}"
   scope_delivery:
     direct_urn_limit: 32
     max_direct_header_bytes: 8192

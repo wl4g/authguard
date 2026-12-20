@@ -1,4 +1,4 @@
-from app.authorization.customer_growth_job_resource_mapping import (
+from app.authorization.customer_growth_job_resource_filter import (
     ACTION_CREATE,
     ACTION_DELETE,
     ACTION_LIST,

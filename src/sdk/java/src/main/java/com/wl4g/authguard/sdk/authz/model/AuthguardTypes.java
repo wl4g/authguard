@@ -8,7 +8,7 @@ import java.util.List;
 import java.util.Map;
 
 public final class AuthguardTypes {
-  public static final int ACCESS_CONTEXT_VERSION = 4;
+  public static final int ACCESS_CONTEXT_VERSION = 5;
 
   private AuthguardTypes() {}
 
@@ -62,7 +62,7 @@ public final class AuthguardTypes {
   }
 
   public record UrnPattern(
-      String partition, String region, String service, String project, List<String> path) {
+      String partition, String service, String resourceType, List<String> path) {
     public UrnPattern {
       path = List.copyOf(path);
     }
@@ -80,27 +80,34 @@ public final class AuthguardTypes {
   }
 
   public record ResourceFilter(
-      @JsonProperty("table") String table,
-      @JsonProperty("field_map") Map<String, String> fieldMap) {
+      @JsonProperty("selector") String selector,
+      @JsonProperty("key_map") Map<String, String> keyMap) {
     public ResourceFilter {
-      fieldMap = fieldMap == null ? Map.of() : Map.copyOf(fieldMap);
+      keyMap = keyMap == null ? Map.of() : Map.copyOf(keyMap);
     }
   }
 
-  public record EntitlementAccessRecord(
+  public record PolicyAccessRecord(
       @JsonProperty("urn") String urn,
       @JsonProperty("scope") String scope,
       @JsonProperty("method") String method,
-      @JsonProperty("resource_filter") ResourceFilter resourceFilter) {}
+      @JsonProperty("resource_filter") ResourceFilter resourceFilter,
+      @JsonProperty("path_parameters") Map<String, Integer> pathParameters,
+      @JsonProperty("row_constraints") Map<String, String> rowConstraints) {
+    public PolicyAccessRecord {
+      pathParameters = pathParameters == null ? Map.of() : Map.copyOf(pathParameters);
+      rowConstraints = rowConstraints == null ? Map.of() : Map.copyOf(rowConstraints);
+    }
+  }
 
   public record AccessGrantSet(
       List<String> allowResourceUrns,
       List<String> denyResourceUrns,
-      @JsonProperty("entitlement") List<EntitlementAccessRecord> entitlement) {
+      @JsonProperty("policies") List<PolicyAccessRecord> policies) {
     public AccessGrantSet {
       allowResourceUrns = List.copyOf(allowResourceUrns);
       denyResourceUrns = List.copyOf(denyResourceUrns);
-      entitlement = entitlement == null ? List.of() : List.copyOf(entitlement);
+      policies = policies == null ? List.of() : List.copyOf(policies);
     }
 
     public AccessGrantSet(List<String> allowResourceUrns, List<String> denyResourceUrns) {
@@ -126,14 +133,14 @@ public final class AuthguardTypes {
       @JsonProperty("resource_urn") String resourceUrn,
       @JsonProperty("allow_resource_urns") List<String> allowResourceUrns,
       @JsonProperty("deny_resource_urns") List<String> denyResourceUrns,
-      @JsonProperty("entitlement") List<EntitlementAccessRecord> entitlement,
+      @JsonProperty("policies") List<PolicyAccessRecord> policies,
       @JsonProperty("policy_revision") long policyRevision,
       @JsonProperty("issued_at_epoch_seconds") long issuedAtEpochSeconds,
       @JsonProperty("expires_at_epoch_seconds") long expiresAtEpochSeconds) {
     public AccessContext {
       allowResourceUrns = List.copyOf(allowResourceUrns);
       denyResourceUrns = List.copyOf(denyResourceUrns);
-      entitlement = entitlement == null ? List.of() : List.copyOf(entitlement);
+      policies = policies == null ? List.of() : List.copyOf(policies);
     }
 
     public AccessContext(
@@ -180,7 +187,7 @@ public final class AuthguardTypes {
     }
 
     public AccessGrantSet grantSet() {
-      return new AccessGrantSet(allowResourceUrns, denyResourceUrns, entitlement);
+      return new AccessGrantSet(allowResourceUrns, denyResourceUrns, policies);
     }
 
     public RequestAccess requestAccess() {

@@ -317,12 +317,12 @@ def sample_context() -> AccessContext:
     return AccessContext.active(
         "revenue-analyst",
         "customer-growth.job.read",
-        "urn:iam:global:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
+        "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/daily-churn-risk-score",
         (
-            "urn:iam:global:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/*",
+            "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/*",
         ),
         (
-            "urn:iam:global:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit",
+            "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/vip-retention-risk-audit",
         ),
     )
 

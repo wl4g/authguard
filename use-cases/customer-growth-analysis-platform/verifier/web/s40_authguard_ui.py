@@ -338,7 +338,7 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
             json.dumps(
                 {
                     "scope": self.policy_scope,
-                    "urn": "urn:iam:global:customer-growth:global:example-corp:"
+                    "urn": "urn:iam:default:customer-growth:job:"
                     f"customer-growth/ui/verify/{self.policy_scope}",
                     "method": "GET",
                     "description": "Real Chromium policy revision one",

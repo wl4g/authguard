@@ -10,7 +10,7 @@ import (
 	"authguard/sdk/golang/pkg/sdk/authz/model"
 )
 
-const jobWildcard = "urn:iam:global:customer-growth:global:example-corp:workspace/customer-insights/project/retention-analytics/job/*"
+const jobWildcard = "urn:iam:default:customer-growth:job:workspace/customer-insights/project/retention-analytics/job/*"
 
 func TestCurrentContextCompilesSQLScope(t *testing.T) {
 	ctx := access.WithGrantSet(context.Background(), model.AccessGrantSet{
@@ -24,8 +24,8 @@ func TestCurrentContextCompilesSQLScope(t *testing.T) {
 	assertScope(
 		t,
 		scope,
-		"tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?",
-		[]any{"example-corp", "global", "customer-insights", "retention-analytics"},
+		"workspace_id = ? AND project_id = ?",
+		[]any{"customer-insights", "retention-analytics"},
 	)
 }
 
@@ -44,8 +44,8 @@ func TestCurrentActionScopeCompilesForMatchingAction(t *testing.T) {
 	assertScope(
 		t,
 		scope,
-		"tenant_id = ? AND region = ? AND workspace_id = ? AND project_id = ?",
-		[]any{"example-corp", "global", "customer-insights", "retention-analytics"},
+		"workspace_id = ? AND project_id = ?",
+		[]any{"customer-insights", "retention-analytics"},
 	)
 }
 

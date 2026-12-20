@@ -1,0 +1,14 @@
+{{- if .Values.authguard.authz.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "authguard.fullname" . }}-policy-manifest
+  labels:
+    {{- include "authguard.labels" . | nindent 4 }}
+    app.kubernetes.io/component: authz
+data:
+  authguard-authz.v1.policy.yaml: |
+{{ include "authguard.policyManifestFile" . | trim | indent 4 }}
+  authguard-authz.v1.binding.yaml: |
+{{ include "authguard.bindingManifestFile" . | trim | indent 4 }}
+{{- end }}

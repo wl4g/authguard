@@ -1,6 +1,7 @@
 """Protocol-specific wallet login through Envoy, AuthN, AuthZ and business SQL."""
 import time
 from verifier.authn.authn_protocol import AuthenticatedLogin
+from verifier.authn.federation.oauth2 import OAuth2LoginVerifier
 from verifier.authn.standalone.account import StandaloneAccount
 from verifier.authn.standalone.wallet import (
     WalletProtocolVerifier,
@@ -242,13 +243,15 @@ class E2ES23WalletEvmLoginVerifier(WalletProtocolVerifier):
             raise RuntimeError(
                 "linked wallet did not resolve to the canonical Principal"
             )
+        github = OAuth2LoginVerifier(self.context).fresh_login("github")
+        assert github.principal_id == self.context.state["github_login"].principal_id
         conflicting = self._challenge(port, evm.account_id)
         status, payload = self._verify(
             port,
             conflicting,
             evm.sign(conflicting["message"]),
             link=True,
-            bearer=self.context.state["github_login"].access_token,
+            bearer=github.access_token,
         )
         self.expect_error(status, payload, 409, "conflict")
 

@@ -1,4 +1,4 @@
-//! Business-owned entitlement policy records and small, auditable decisions.
+//! Business policies and their authorization records.
 
 use std::{collections::BTreeMap, net::IpAddr, str::FromStr as _};
 
@@ -13,7 +13,13 @@ use crate::utils::context::SubjectConditionSpec;
 /// Request-context constraints. They only allow or deny; they never generate SQL.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct EntitlementConditions {
+pub struct PolicyConditions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub environment: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -71,25 +77,31 @@ pub enum MatchOp {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResourceFilter {
-    pub table: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
     #[serde(default)]
-    pub field_map: BTreeMap<String, String>,
+    pub key_map: BTreeMap<String, String>,
 }
 
 /// One granted policy record delivered in the signed access context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EntitlementAccessRecord {
+pub struct PolicyAccessRecord {
     pub urn: String,
     pub scope: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource_filter: Option<ResourceFilter>,
+    /// Position of each parameter in the policy path, retained after scope resolution.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub path_parameters: BTreeMap<String, usize>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub row_constraints: BTreeMap<String, String>,
 }
 
 /// Trusted input used to evaluate the conditions of a selected policy and binding.
 #[derive(Debug)]
-pub struct EntitlementRequestContext<'a> {
+pub struct PolicyRequestContext<'a> {
     pub method: String,
     pub query: Option<String>,
     pub headers: &'a HeaderMap,
@@ -108,10 +120,20 @@ const MAX_REGEX_BYTES: usize = 1 << 20;
 const MAX_HTTP_MATCHES: usize = 32;
 const MAX_CONDITIONS: usize = 16;
 
-impl EntitlementConditions {
+impl PolicyConditions {
     /// # Errors
     /// Rejects unbounded or malformed condition values.
     pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            [&self.project_id, &self.tenant_id, &self.region].into_iter().flatten().all(|value| {
+                (1..=128).contains(&value.len())
+                    && value.as_bytes()[0].is_ascii_alphanumeric()
+                    && value.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+                    })
+            }),
+            "invalid project, tenant or region binding condition"
+        );
         anyhow::ensure!(
             self.environment.len() <= MAX_CONDITIONS
                 && self
@@ -150,7 +172,7 @@ impl EntitlementConditions {
         Ok(())
     }
 
-    fn evaluate_request(&self, context: &EntitlementRequestContext<'_>) -> bool {
+    fn evaluate_request(&self, context: &PolicyRequestContext<'_>) -> bool {
         if !self.environment.is_empty()
             && !self.environment.iter().any(|environment| environment == &context.environment)
         {
@@ -174,10 +196,7 @@ impl EntitlementConditions {
     ///
     /// # Errors
     /// A required condition could not be evaluated. This also applies to DENY statements.
-    pub fn evaluate_verified(
-        &self,
-        context: &EntitlementRequestContext<'_>,
-    ) -> anyhow::Result<bool> {
+    pub fn evaluate_verified(&self, context: &PolicyRequestContext<'_>) -> anyhow::Result<bool> {
         anyhow::ensure!(
             (self.ip_range.is_empty() && self.ip_exclude.is_empty()) || context.source_ip.is_some(),
             "verified source IP is required"
@@ -233,8 +252,30 @@ impl EntitlementConditions {
         &self,
         principal: Option<&AuthenticatedPrincipalContext>,
     ) -> anyhow::Result<bool> {
-        let Some(subject) = &self.subject else { return Ok(true) };
+        if self.subject.is_none() && !self.has_data_boundary() {
+            return Ok(true);
+        }
         let principal = principal.ok_or_else(|| anyhow::anyhow!("verified subject is required"))?;
+        for (claim, expected, values) in [
+            ("project_id", self.project_id.as_deref(), &[][..]),
+            ("tenant_id", self.tenant_id.as_deref(), principal.tenants.as_slice()),
+            ("region", self.region.as_deref(), principal.regions.as_slice()),
+        ] {
+            if let Some(expected) = expected {
+                let direct = principal.trusted_claims.get(claim).map(String::as_str);
+                anyhow::ensure!(
+                    direct.is_some() || !values.is_empty(),
+                    "verified subject claim {claim} is required"
+                );
+                if !direct.map_or_else(
+                    || values.iter().any(|value| value == expected),
+                    |value| value == expected,
+                ) {
+                    return Ok(false);
+                }
+            }
+        }
+        let Some(subject) = &self.subject else { return Ok(true) };
         if let Some(expected) = subject.mfa {
             let actual = principal
                 .trusted_claims
@@ -258,6 +299,10 @@ impl EntitlementConditions {
             matches &= expected == actual;
         }
         Ok(matches)
+    }
+
+    pub(crate) const fn has_data_boundary(&self) -> bool {
+        self.project_id.is_some() || self.tenant_id.is_some() || self.region.is_some()
     }
 }
 
@@ -334,7 +379,7 @@ impl HttpConditions {
         Ok(())
     }
 
-    fn evaluate(&self, context: &EntitlementRequestContext<'_>) -> bool {
+    fn evaluate(&self, context: &PolicyRequestContext<'_>) -> bool {
         if !self.headers.iter().all(|matcher| header_matches(matcher, context.headers)) {
             return false;
         }
@@ -374,22 +419,17 @@ impl HttpMatch {
 
 impl ResourceFilter {
     /// # Errors
-    /// Rejects unsafe table or column identifiers.
+    /// Rejects unsafe selector and logical field identifiers.
     pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(valid_identifier(&self.table), "resource_filter.table is invalid");
-        anyhow::ensure!(self.field_map.len() <= 64, "resource_filter.field_map is too large");
-        for (segment, column) in &self.field_map {
+        anyhow::ensure!(
+            self.selector.as_deref().is_none_or(valid_identifier),
+            "resource_filter.selector is invalid"
+        );
+        anyhow::ensure!(self.key_map.len() <= 64, "resource_filter.key_map is too large");
+        for (parameter, field) in &self.key_map {
             anyhow::ensure!(
-                !segment.is_empty()
-                    && segment.len() <= 128
-                    && segment.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
-                    }),
-                "resource_filter field segment is invalid"
-            );
-            anyhow::ensure!(
-                valid_identifier(column),
-                "resource_filter column must be a SQL identifier"
+                parameter.len() <= 128 && valid_identifier(parameter) && valid_identifier(field),
+                "resource_filter.key_map requires identifiers"
             );
         }
         Ok(())
@@ -501,14 +541,14 @@ fn match_values(matcher: &HttpMatch, values: &[&str]) -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum EntitlementRequestStatus {
+pub enum PolicyBindingRequestStatus {
     Pending,
     Approved,
     Rejected,
     Cancelled,
 }
 
-impl EntitlementRequestStatus {
+impl PolicyBindingRequestStatus {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -520,7 +560,7 @@ impl EntitlementRequestStatus {
     }
 }
 
-impl TryFrom<String> for EntitlementRequestStatus {
+impl TryFrom<String> for PolicyBindingRequestStatus {
     type Error = &'static str;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
@@ -529,16 +569,15 @@ impl TryFrom<String> for EntitlementRequestStatus {
             "APPROVED" => Ok(Self::Approved),
             "REJECTED" => Ok(Self::Rejected),
             "CANCELLED" => Ok(Self::Cancelled),
-            _ => Err("invalid entitlement request status"),
+            _ => Err("invalid policy_access request status"),
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EntitlementRequest {
+pub struct PolicyBindingRequest {
     pub id: String,
     pub principal_id: String,
-    pub project: Option<String>,
     pub service: Option<String>,
     pub role_id: Option<String>,
     pub policy_id: Option<String>,
@@ -548,7 +587,7 @@ pub struct EntitlementRequest {
     pub duration_seconds: Option<u32>,
     #[serde(flatten)]
     pub restriction: BindingRestriction,
-    pub status: EntitlementRequestStatus,
+    pub status: PolicyBindingRequestStatus,
     pub reviewer_id: Option<String>,
     pub review_note: String,
     pub created_at: i64,
@@ -556,10 +595,9 @@ pub struct EntitlementRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EntitlementGrant {
+pub struct PolicyBinding {
     pub id: String,
     pub principal_id: String,
-    pub project: Option<String>,
     pub service: Option<String>,
     pub role_id: Option<String>,
     pub scope: String,
@@ -576,7 +614,7 @@ pub struct EntitlementGrant {
 pub struct BindingRestriction {
     pub resource_urn: Option<String>,
     #[serde(default)]
-    pub conditions: EntitlementConditions,
+    pub conditions: PolicyConditions,
 }
 
 impl BindingRestriction {
@@ -594,12 +632,11 @@ impl BindingRestriction {
     }
 }
 
-/// A revocable delegation to approve requests in one project.
+/// A revocable delegation to approve requests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EntitlementApprover {
+pub struct PolicyApprover {
     pub id: String,
     pub principal_id: String,
-    pub project: String,
     pub policy_id: Option<String>,
     pub role_id: Option<String>,
     pub resource_urn: Option<String>,
@@ -608,10 +645,10 @@ pub struct EntitlementApprover {
     pub expires_at: Option<i64>,
 }
 
-impl EntitlementApprover {
+impl PolicyApprover {
     #[must_use]
-    pub fn covers(&self, request: &EntitlementRequest) -> bool {
-        request.project.as_deref() == Some(&self.project)
+    pub fn covers(&self, request: &PolicyBindingRequest) -> bool {
+        request.principal_id != self.principal_id
             && self.policy_id.as_ref().is_none_or(|id| request.policy_id.as_ref() == Some(id))
             && self.role_id.as_ref().is_none_or(|id| request.role_id.as_ref() == Some(id))
             && self.resource_urn.as_ref().is_none_or(|bound| {
@@ -637,10 +674,9 @@ pub fn covers_resource(ceiling: &str, resource: &str) -> bool {
 
 /// Active granted record fields used to mint canonical token claims.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EntitlementAccess {
+pub struct GrantedPolicy {
     pub scope: String,
     pub partition: String,
-    pub region: String,
     pub service: String,
-    pub tenant: String,
+    pub conditions: PolicyConditions,
 }

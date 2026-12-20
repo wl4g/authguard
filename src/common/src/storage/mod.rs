@@ -14,9 +14,9 @@ pub use authn::{
     TotpCredential,
 };
 pub use authz::{
-    AuthzPostgresRepository, AuthzSqliteRepository, EntitlementApprovalRequired,
-    EntitlementConflict, EntitlementRepository, EntitlementRestrictionInvalid, PolicyRepository,
-    PrincipalIdentityConflict, PrincipalReferenced, PrincipalRepository,
+    AuthzPostgresRepository, AuthzSqliteRepository, PolicyAccessRepository, PolicyApprovalRequired,
+    PolicyConflict, PolicyRepository, PolicyRestrictionInvalid, PrincipalIdentityConflict,
+    PrincipalReferenced, PrincipalRepository,
 };
 pub use base_postgres::PostgresRepository;
 pub use base_sqlite::SqliteRepository;

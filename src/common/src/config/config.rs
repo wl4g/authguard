@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
@@ -325,6 +325,17 @@ impl FederationAuthnProperties {
 }
 
 impl AuthnProperties {
+    pub fn canonical_access_audiences(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.canonical.token.audience.as_str()).chain(
+            self.standalone
+                .oidc_server
+                .clients
+                .values()
+                .map(|client| client.audience.as_str())
+                .filter(|audience| !audience.is_empty()),
+        )
+    }
+
     #[must_use]
     pub fn provider_configs(&self) -> BTreeMap<String, ProviderProperties> {
         self.federation
@@ -363,6 +374,8 @@ impl AuthnProperties {
 pub struct ApplicationProperties {
     /// Exact, trusted DNS hosts. Schemes, paths, and wildcards are forbidden.
     pub hosts: BTreeSet<String>,
+    /// Optional policy service name if it differs from the application ID.
+    pub policy_service: Option<String>,
     pub display_name: String,
     /// Optional same-origin static asset served by `AuthGuard` Web. An empty
     /// value uses the built-in `AuthGuard` mark without disabling text branding.
@@ -708,6 +721,7 @@ pub struct CustomProviderProperties {
 #[serde(default, deny_unknown_fields)]
 pub struct TokenProperties {
     pub issuer: String,
+    pub partition: String,
     pub audience: String,
     #[serde(with = "humantime_serde")]
     pub ttl: Duration,
@@ -780,8 +794,9 @@ pub struct AccountLinkingProperties {
 pub struct AuthzProperties {
     /// Trusted system-only manifest override. Uses the shipped manifest when omitted.
     pub system_manifest: Option<String>,
+    pub system_binding_manifest: Option<String>,
     pub principal_discovery: PrincipalDiscoveryProperties,
-    pub entitlement: super::EntitlementProperties,
+    pub policy: super::PolicyAccessProperties,
     pub scope_delivery: ScopeDeliveryProperties,
 }
 
@@ -830,6 +845,7 @@ enum ConfigPathSegment {
 pub struct AppConfig;
 
 static APP_CONFIG: OnceLock<RwLock<Arc<AppConfigProperties>>> = OnceLock::new();
+static APP_ENV_FILE: OnceLock<PathBuf> = OnceLock::new();
 
 impl Default for ServerProperties {
     fn default() -> Self {
@@ -1094,6 +1110,7 @@ impl Default for TokenProperties {
     fn default() -> Self {
         Self {
             issuer: "authguard-authn".to_string(),
+            partition: "default".to_string(),
             audience: "authguard".to_string(),
             ttl: Duration::from_mins(5),
             private_key_base64: String::new(),
@@ -1206,6 +1223,14 @@ impl AppConfigProperties {
 }
 
 impl AppConfig {
+    /// Selects the env file for startup and subsequent secret reference lookups.
+    ///
+    /// # Errors
+    /// Returns an error if an env file has already been selected by the CLI.
+    pub fn set_env_file(path: PathBuf) -> anyhow::Result<()> {
+        APP_ENV_FILE.set(path).map_err(|_| anyhow::anyhow!("AuthGuard env file already selected"))
+    }
+
     #[must_use]
     pub fn get() -> Arc<AppConfigProperties> {
         APP_CONFIG
@@ -1270,7 +1295,7 @@ impl AppConfigProperties {
         validate_applications(&self.backend_apps)?;
         validate_scope_delivery(&self.authz.scope_delivery)?;
         validate_principal_discovery(&self.authz.principal_discovery)?;
-        self.authz.entitlement.validate()?;
+        self.authz.policy.validate()?;
         validate_resign(&self.authn.resign)?;
         validate_storage(&self.storage)?;
         validate_cache(&self.cache)?;
@@ -1935,10 +1960,11 @@ fn normalized_property_name(value: &str) -> String {
 /// # Errors
 ///
 /// Returns an error when the configured file cannot be read.
-pub fn read_secret_env_file(path: Option<&str>) -> anyhow::Result<HashMap<String, String>> {
+pub fn read_secret_env_file(path: Option<&Path>) -> anyhow::Result<HashMap<String, String>> {
     let mut values = HashMap::new();
     if let Some(path) = path {
-        let content = std::fs::read_to_string(Path::new(path))?;
+        let content = std::fs::read_to_string(path)
+            .with_context(|| format!("read AuthGuard env file {}", path.display()))?;
         for line in content.lines() {
             let Some((key, value)) = line.split_once('=') else { continue };
             values.insert(key.trim().to_string(), value.trim_end().to_string());
@@ -2063,8 +2089,13 @@ fn expand_yaml_env_refs(
     Ok(())
 }
 
-fn projected_secret_env_file() -> Option<String> {
-    std::env::var(CONFIG_ENV_FILE_ENV).ok().filter(|path| !path.trim().is_empty())
+fn projected_secret_env_file() -> Option<PathBuf> {
+    APP_ENV_FILE.get().cloned().or_else(|| {
+        std::env::var(CONFIG_ENV_FILE_ENV)
+            .ok()
+            .filter(|path| !path.trim().is_empty())
+            .map(PathBuf::from)
+    })
 }
 
 impl AppConfigProperties {
@@ -2123,10 +2154,14 @@ impl AppConfigProperties {
     }
 
     fn resolve_system_manifest(&mut self, configuration: &Path) {
-        let Some(manifest) = self.authz.system_manifest.as_mut() else { return };
-        if Path::new(manifest).is_relative() {
-            let directory = configuration.parent().unwrap_or_else(|| Path::new("."));
-            *manifest = directory.join(&*manifest).to_string_lossy().into_owned();
+        for manifest in [&mut self.authz.system_manifest, &mut self.authz.system_binding_manifest]
+            .into_iter()
+            .flatten()
+        {
+            if Path::new(manifest).is_relative() {
+                let directory = configuration.parent().unwrap_or_else(|| Path::new("."));
+                *manifest = directory.join(&*manifest).to_string_lossy().into_owned();
+            }
         }
     }
 }

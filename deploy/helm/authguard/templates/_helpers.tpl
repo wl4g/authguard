@@ -48,7 +48,11 @@ app.kubernetes.io/component: web
 {{- end -}}
 
 {{- define "authguard.secretsProvider" -}}
-{{- lower (default "kubernetes" .Values.secrets.provider) -}}
+{{- $provider := lower (default "kubernetes" .Values.secrets.provider) -}}
+{{- if not (has $provider (list "kubernetes" "gcp" "aws" "azure" "alicloud" "vault")) -}}
+{{- fail "secrets.provider must be one of kubernetes | gcp | aws | azure | alicloud | vault" -}}
+{{- end -}}
+{{- $provider -}}
 {{- end -}}
 
 {{- define "authguard.canonicalJwksConfigMapName" -}}
@@ -175,10 +179,14 @@ app.kubernetes.io/component: web
 {{- printf "%s.%s.svc" (include "authguard.gatewayPeersName" .) .Release.Namespace -}}
 {{- end -}}
 
-{{- define "authguard.entitlementFile" -}}
-{{- required "the AuthGuard system policy manifest is missing" (.Files.Get "files/entitlement/entitlement.base.yaml") -}}
+{{- define "authguard.policyManifestFile" -}}
+{{- required "the AuthGuard system policy manifest is missing" (.Files.Get "files/manifest/authguard-authz.v1.policy.yaml") -}}
 {{- end -}}
 
-{{- define "authguard.entitlementChecksum" -}}
-{{- include "authguard.entitlementFile" . | sha256sum -}}
+{{- define "authguard.bindingManifestFile" -}}
+{{- required "the AuthGuard system binding manifest is missing" (.Files.Get "files/manifest/authguard-authz.v1.binding.yaml") -}}
+{{- end -}}
+
+{{- define "authguard.policyManifestChecksum" -}}
+{{- printf "%s\n%s" (include "authguard.policyManifestFile" .) (include "authguard.bindingManifestFile" .) | sha256sum -}}
 {{- end -}}

@@ -350,7 +350,7 @@ class AuthnProtocolVerifier(BaseVerifier):
         return principal_id
 
     def allow_business_access(self, principal_id: str) -> None:
-        """Use the real management API to publish a read-only fixture grant."""
+        """Grant read access to the test job with a unique fixture identifier."""
         with self._forward_service(self.authguard_authz_service, 9090) as port:
             status, body = self._api_http(port, "/api/v1/roles?published=true")
             self._expect_status("resolve the project collection role", status, 200)
@@ -358,7 +358,6 @@ class AuthnProtocolVerifier(BaseVerifier):
                 (
                     role["id"] for role in json.loads(body)["roles"]
                     if role["name"] == E2EOtherDefinitions.JOB_LIST_ROLE
-                    and role["project"] == "example-corp"
                     and role["active"]
                 ),
                 None,
@@ -371,10 +370,9 @@ class AuthnProtocolVerifier(BaseVerifier):
                 method="POST",
                 json_body={
                     "principal_id": principal_id,
-                    "project": "example-corp",
                     "role_id": role_id,
                     "resource_urn": E2EOtherDefinitions.CUSTOMER_GROWTH_URN
-                    + E2EOtherDefinitions.RETENTION_JOBS[1:] + "/**",
+                    + E2EOtherDefinitions.RETENTION_JOBS[1:] + "/weekly-retention-cohort-report",
                 },
             )
             if status != 409:

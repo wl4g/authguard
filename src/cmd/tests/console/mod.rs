@@ -14,16 +14,16 @@ fn parses_batch_api_command() {
     assert!(matches!(command.operation, ConsoleOperation::List { limit: 5, .. }));
 }
 
-#[test]
-fn console_requires_an_https_origin_without_credentials() {
-    assert!(ConsoleClient::new("https://authguard.namespace.svc:9090", "token".into()).is_ok());
-    for endpoint in [
-        "http://authguard.namespace.svc:9090",
-        "https://user:password@authguard.namespace.svc:9090",
-        "https://authguard.namespace.svc:9090/api/v1",
-        "https://authguard.namespace.svc:9090?token=secret",
-        "https://authguard.namespace.svc:9090#fragment",
-    ] {
-        assert!(ConsoleClient::new(endpoint, "token".into()).is_err());
-    }
+#[tokio::test]
+async fn dispatches_console_requests_in_process_without_a_bearer_header() {
+    let routes = Router::new().route(
+        "/api/v1/status",
+        axum::routing::get(|headers: axum::http::HeaderMap| async move {
+            assert!(!headers.contains_key(axum::http::header::AUTHORIZATION));
+            axum::http::StatusCode::NO_CONTENT
+        }),
+    );
+    let console = ConsoleClient { routes };
+    let response = console.request(Method::GET, "/api/v1/status", None).await.unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::NO_CONTENT);
 }

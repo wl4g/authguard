@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use authguard_authz::cache::{IAuthorizationCache, MemoryAuthorizationCache};
 use authguard_authz::config::{AppConfigProperties, ScopeDeliveryProperties, SqliteProperties};
-use authguard_authz::handler::entitlement::{Entitlement, PolicySelector};
+use authguard_authz::handler::policy_access::{PolicyAccess, PolicySelector};
 use authguard_authz::handler::{DefaultAuthorizationHandler, PolicyHandler, PrincipalHandler};
 use authguard_authz::model::access_context_v1::access_context_service_server::AccessContextService;
 use authguard_authz::model::AccessContextSigner;
@@ -14,7 +14,7 @@ use authguard_authz::storage::{AuthzSqliteRepository, PrincipalRepository};
 use authguard_authz::AuthzMetrics;
 use authguard_authz::{AccessContext, IamPrincipalInfo, PrincipalKind, PrincipalStatus};
 use authguard_common::model::BindingRestriction;
-use authguard_common::storage::EntitlementRepository as _;
+use authguard_common::storage::PolicyAccessRepository as _;
 use axum::body::{to_bytes, Body};
 use axum::http::{Method, Request as HttpRequest, StatusCode};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -39,7 +39,7 @@ struct TestRuntime {
     cache: Arc<dyn IAuthorizationCache>,
     metrics: AuthzMetrics,
     repository: Arc<AuthzSqliteRepository>,
-    entitlement: Arc<Entitlement>,
+    policy_access: Arc<PolicyAccess>,
     binding: String,
 }
 
@@ -58,11 +58,6 @@ async fn runtime(scope_delivery: ScopeDeliveryProperties) -> TestRuntime {
         .upsert(&principal(GROUP_ID, "group:growth-team", PrincipalKind::Group))
         .await
         .expect("group");
-    let project = serde_json::from_value(json!({
-        "display_name": "Customer Growth",
-        "boundaries": [{"partition": "global", "service": "customer-growth", "hosts": ["api.example.com"]}]
-    })).unwrap();
-    repository.register_business_project("example-corp", &project).await.unwrap();
     repository
         .import_business(
             &serde_json::from_value(json!({
@@ -72,13 +67,13 @@ async fn runtime(scope_delivery: ScopeDeliveryProperties) -> TestRuntime {
         )
         .await
         .unwrap();
-    let entitlement = Entitlement::init(
-        &AppConfigProperties::default().authz.entitlement,
+    let policy_access = PolicyAccess::init(
+        &AppConfigProperties::default().authz.policy,
         repository.clone(),
         repository.clone(),
     )
     .unwrap();
-    let binding = entitlement
+    let binding = policy_access
         .grant(GROUP_ID, selector(), BindingRestriction::default(), None)
         .await
         .unwrap()
@@ -88,7 +83,7 @@ async fn runtime(scope_delivery: ScopeDeliveryProperties) -> TestRuntime {
     let policy = PolicyHandler::init(repository.clone(), repository.clone(), metrics.clone())
         .await
         .expect("policy handler")
-        .with_entitlement(entitlement.clone());
+        .with_policy_access(policy_access.clone());
     let scim = ScimPrincipalDiscovery::new("corporate-scim", ISSUER).expect("SCIM discovery");
     let principals = PrincipalHandler::new(repository.clone(), Vec::new(), Some(scim));
     let authorization = DefaultAuthorizationHandler::new(
@@ -99,7 +94,14 @@ async fn runtime(scope_delivery: ScopeDeliveryProperties) -> TestRuntime {
         scope_delivery,
         AccessContextSigner::new(CONTEXT_SIGNING_KEY).expect("test signer"),
         None,
-    );
+    )
+    .with_backend_apps(&BTreeMap::from([(
+        "customer-growth".into(),
+        authguard_common::config::ApplicationProperties {
+            hosts: ["api.example.com".into()].into_iter().collect(),
+            ..Default::default()
+        },
+    )]));
     TestRuntime {
         policy,
         principals,
@@ -107,7 +109,7 @@ async fn runtime(scope_delivery: ScopeDeliveryProperties) -> TestRuntime {
         cache,
         metrics,
         repository,
-        entitlement,
+        policy_access,
         binding,
     }
 }
@@ -122,16 +124,11 @@ fn principal(id: &str, display_name: &str, kind: PrincipalKind) -> IamPrincipalI
     }
 }
 
-const READ_URN: &str = "urn:iam:global:customer-growth:global:example-corp:customer-growth/jobs/*";
+const READ_URN: &str = "urn:iam:default:customer-growth:job:customer-growth/jobs/*";
 const READ_SCOPE: &str = "customer-growth.job.read";
 
 fn selector() -> PolicySelector<'static> {
-    PolicySelector {
-        project: Some("example-corp"),
-        service: Some("customer-growth"),
-        scope: READ_SCOPE,
-        role_id: None,
-    }
+    PolicySelector { service: Some("customer-growth"), scope: READ_SCOPE, role_id: None }
 }
 
 fn jwt(principal_id: &str, principal_kind: &str, groups: &[&str]) -> String {
@@ -151,6 +148,7 @@ fn jwt_with_subject(
             "principal_id": principal_id,
             "principal_kind": principal_kind,
             "authguard_group_ids": groups,
+            "partition": "default",
             "tenant_id": "example-corp",
             "name": "Alice Analyst"
         }))
@@ -211,13 +209,13 @@ fn decode_direct_context(compact: &str) -> AccessContext {
 }
 
 #[tokio::test]
-async fn registered_project_uses_only_current_published_policy_bindings() {
+async fn gateway_uses_only_current_policy_bindings() {
     let runtime = runtime(ScopeDeliveryProperties::default()).await;
     let token = jwt(USER_ID, "USER", &[GROUP_ID]);
     let check = || Request::new(check_request(Some(&token)));
     let first = runtime.authorization.check(check()).await.unwrap().into_inner();
     assert!(context_header(&first).is_some());
-    let actor = runtime.entitlement.management_principal().await.unwrap();
+    let actor = runtime.policy_access.management_principal().await.unwrap();
     assert!(runtime
         .repository
         .revoke(&runtime.binding, &actor.id, chrono::Utc::now().timestamp_millis())
@@ -226,7 +224,7 @@ async fn registered_project_uses_only_current_published_policy_bindings() {
     let revoked = runtime.authorization.check(check()).await.unwrap().into_inner();
     assert!(matches!(revoked.http_response, Some(check_response::HttpResponse::DeniedResponse(_))));
     let grant = runtime
-        .entitlement
+        .policy_access
         .grant(USER_ID, selector(), BindingRestriction::default(), None)
         .await
         .unwrap();
@@ -318,10 +316,9 @@ async fn canonical_principal_ids_drive_resolution() {
         acr: None,
         amr: Vec::new(),
         audiences: Vec::new(),
-        partitions: Vec::new(),
+        partitions: vec!["default".into()],
         tenants: Vec::new(),
         regions: Vec::new(),
-        scopes: Vec::new(),
     };
     let second = authguard_common::AuthenticatedPrincipalContext {
         principal_id: "01a2347d-6778-7309-85aa-94ebad3dea09".to_string(),
@@ -344,10 +341,9 @@ async fn unknown_group_principal_is_ignored() {
         acr: None,
         amr: Vec::new(),
         audiences: Vec::new(),
-        partitions: Vec::new(),
+        partitions: vec!["default".into()],
         tenants: Vec::new(),
         regions: Vec::new(),
-        scopes: Vec::new(),
     };
 
     let resolved = principals.resolve_request(&identity).await.expect("known primary principal");
@@ -389,7 +385,7 @@ async fn explicit_user_deny_overrides_group_allow_on_the_envoy_path() {
         .await
         .unwrap();
     runtime
-        .entitlement
+        .policy_access
         .grant(USER_ID, selector(), BindingRestriction::default(), None)
         .await
         .unwrap();
@@ -542,7 +538,64 @@ async fn principal_api_status_and_reference_conflict_are_enforced() {
 }
 
 #[tokio::test]
-async fn compatibility_routes_publish_and_revoke_canonical_records() {
+async fn binding_manifest_resolves_groups_and_imports_atomically() {
+    use authguard_common::storage::IAsyncRepository as _;
+
+    let runtime = runtime(ScopeDeliveryProperties::default()).await;
+    sqlx::query(
+        "INSERT INTO iam_group(id, name, display_name, source, external_id, created_at, updated_at)
+         VALUES (?, 'data-analysts@example.com', 'Data Analysts', 'local', 'data-analysts', 0, 0)",
+    )
+    .bind(authguard_common::utils::parse_id(GROUP_ID).unwrap())
+    .execute(runtime.repository.pool())
+    .await
+    .unwrap();
+    let app = AuthzServer::api_router(
+        runtime.policy,
+        runtime.principals,
+        runtime.metrics,
+        &api_config(),
+        None,
+    );
+    let manifest = |members: &[&str]| {
+        json!({
+            "schemaVersion":"v1", "kind":"Binding",
+            "metadata":{"name":"growth-binding-v1","description":"Growth test bindings."},
+            "data":{"bindings":[{
+                "policy":READ_SCOPE,
+                "members":members,
+                "conditions":{"tenant_id":"example-corp"}
+            }]}
+        })
+    };
+    let submit = |body: Value| {
+        app.clone().oneshot(api_request(
+            Method::PUT,
+            "/api/v1/bindings?service=customer-growth",
+            &body,
+        ))
+    };
+    let initial = runtime.repository.grants(None).await.unwrap();
+    let member = "group:data-analysts@example.com";
+    assert_eq!(
+        submit(manifest(&[member, "group:unknown"])).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(runtime.repository.grants(None).await.unwrap(), initial);
+    for _ in 0..2 {
+        assert_eq!(submit(manifest(&[member])).await.unwrap().status(), StatusCode::NO_CONTENT);
+    }
+    let grants = runtime.repository.grants(None).await.unwrap();
+    assert_eq!(grants.len(), initial.len() + 1);
+    assert!(grants.iter().any(|grant| {
+        grant.principal_id == GROUP_ID
+            && grant.scope == READ_SCOPE
+            && grant.restriction.conditions.tenant_id.as_deref() == Some("example-corp")
+    }));
+}
+
+#[tokio::test]
+async fn administration_routes_publish_and_revoke_policy_records() {
     let runtime = runtime(ScopeDeliveryProperties::default()).await;
     PolicyHandler::reconcile_system_manifest(None, runtime.repository.as_ref()).await.unwrap();
     let app = AuthzServer::api_router(
@@ -565,7 +618,7 @@ async fn compatibility_routes_publish_and_revoke_canonical_records() {
     assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
     let new = json!({
         "scope": "job.update",
-        "urn": "urn:iam:global:customer-growth:global:example-corp:customer-growth/jobs/*",
+        "urn": "urn:iam:default:customer-growth:job:customer-growth/jobs/*",
         "method": "PUT"
     });
     assert_eq!(
@@ -581,7 +634,7 @@ async fn compatibility_routes_publish_and_revoke_canonical_records() {
             Method::POST,
             "/api/v1/roles",
             &json!({
-                "name": "Editor", "project": "example-corp", "policy_ids": [id]
+                "name": "Editor", "policy_ids": [id]
             }),
         )
         .await
@@ -594,7 +647,7 @@ async fn compatibility_routes_publish_and_revoke_canonical_records() {
             Method::POST,
             "/api/v1/role-bindings",
             &json!({
-                "principal_id": USER_ID, "project": "example-corp", "role_id": role_id
+                "principal_id": USER_ID, "role_id": role_id
             }),
         )
         .await
@@ -606,7 +659,7 @@ async fn compatibility_routes_publish_and_revoke_canonical_records() {
         Method::PUT,
         &format!("/api/v1/role-bindings/{old_id}"),
         &json!({
-            "principal_id": GROUP_ID, "project": "example-corp", "role_id": role_id
+            "principal_id": GROUP_ID, "role_id": role_id
         }),
     )
     .await
@@ -660,7 +713,9 @@ async fn api_authorize_route_delegates_allow_and_default_deny_decisions() {
 
     let allowed = app
         .clone()
-        .oneshot(request("urn:iam:global:customer-growth:global:example-corp:customer-growth/jobs/daily-acquisition-score"))
+        .oneshot(request(
+            "urn:iam:default:customer-growth:job:customer-growth/jobs/daily-acquisition-score",
+        ))
         .await
         .expect("allow decision");
     assert_eq!(allowed.status(), StatusCode::OK);
@@ -669,7 +724,9 @@ async fn api_authorize_route_delegates_allow_and_default_deny_decisions() {
     assert!(allowed["role_binding_id"].is_null());
 
     let denied = app
-        .oneshot(request("urn:iam:global:customer-growth:global:another-company:customer-growth/jobs/daily-acquisition-score"))
+        .oneshot(request(
+            "urn:iam:default:customer-growth:job:customer-growth/inaccessible/daily-acquisition-score",
+        ))
         .await
         .expect("deny decision");
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
@@ -820,26 +877,17 @@ async fn business_policy_import_is_versioned_scoped_and_atomic() {
     );
 
     let policy = json!({
-        "urn": "urn:iam:default:flowgent:global:analytics:jobs/*",
+        "urn": "urn:iam:default:flowgent:job:jobs/*",
         "scope": "job.delete",
         "method": "DELETE"
     });
     let import = |policies: Vec<Value>| {
-        api_request(Method::PUT, "/api/v1/policy", &json!({ "policies": policies }))
+        api_request(
+            Method::PUT,
+            "/api/v1/policy",
+            &json!({"schemaVersion":"v1","kind":"Policy","policyVersion":"v1","metadata":{"name":"test-policy-v1","description":"Policies for the API test."},"data":{"policies": policies}}),
+        )
     };
-
-    let unknown = app.clone().oneshot(import(vec![policy.clone()])).await.unwrap();
-    assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
-
-    let registration = api_request(
-        Method::PUT,
-        "/api/v1/projects/analytics",
-        &json!({
-            "display_name": "Analytics",
-            "boundaries": [{"service": "flowgent"}]
-        }),
-    );
-    assert_eq!(app.clone().oneshot(registration).await.unwrap().status(), StatusCode::NO_CONTENT);
 
     let mut unauthorized = import(vec![policy.clone()]);
     unauthorized.headers_mut().remove("authorization");
@@ -854,7 +902,7 @@ async fn business_policy_import_is_versioned_scoped_and_atomic() {
     assert_eq!(app.clone().oneshot(import(vec![declared])).await.unwrap().status(), StatusCode::OK);
 
     let mut wrong_service = policy.clone();
-    wrong_service["urn"] = json!("urn:iam:default:sigbot:global:analytics:jobs/*");
+    wrong_service["urn"] = json!("urn:iam:default:authguard:authz:jobs/*");
     let mut second_revision = policy.clone();
     second_revision["version"] = json!(2);
     second_revision["statements"] = json!([{"effect":"DENY"}]);
@@ -871,7 +919,7 @@ async fn business_policy_import_is_versioned_scoped_and_atomic() {
     assert_eq!(versions, [1]);
 
     let mut reserved = policy.clone();
-    reserved["urn"] = json!("urn:iam:default:authguard:global:system:jobs/*");
+    reserved["urn"] = json!("urn:iam:default:authguard:authz:jobs/*");
     assert_eq!(
         app.clone().oneshot(import(vec![reserved])).await.unwrap().status(),
         StatusCode::BAD_REQUEST

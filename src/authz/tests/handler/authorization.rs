@@ -78,7 +78,6 @@ fn resign_token_claims_mark_authguard_origin_and_keep_scalar_claims() {
         partitions: Vec::new(),
         tenants: Vec::new(),
         regions: Vec::new(),
-        scopes: Vec::new(),
     };
     let claims = DefaultAuthorizationHandler::resign_token_claims(
         &identity,

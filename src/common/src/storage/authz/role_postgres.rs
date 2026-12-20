@@ -39,8 +39,8 @@ impl PolicyRepository for AuthzPostgresRepository {
     async fn published_definitions(
         &self,
     ) -> anyhow::Result<Vec<crate::model::policy::PublishedPolicy>> {
-        sqlx::query_as::<_, super::entitlement::StoredPublishedPolicy>(
-            "SELECT id, urn, scope, method, status, version, description, statements, resource_mapping
+        sqlx::query_as::<_, super::policy_access::StoredPublishedPolicy>(
+            "SELECT id, urn, scope, method, status, version, description, statements, conditions AS policy_conditions, resource_filter
              FROM iam_authz_policy ORDER BY service, scope, version DESC, urn",
         )
         .fetch_all(&self.pool)
@@ -140,15 +140,7 @@ impl PolicyRepository for AuthzPostgresRepository {
         &self,
         manifest: &crate::model::policy::PolicyManifest,
     ) -> anyhow::Result<()> {
-        super::EntitlementRepository::import_business(self, manifest).await
-    }
-
-    async fn register_project(
-        &self,
-        key: &str,
-        project: &crate::model::policy::ProjectDefinition,
-    ) -> anyhow::Result<()> {
-        super::EntitlementRepository::register_business_project(self, key, project).await
+        super::PolicyAccessRepository::import_business(self, manifest).await
     }
 
     async fn revision(&self) -> anyhow::Result<u64> {

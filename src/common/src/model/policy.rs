@@ -9,13 +9,30 @@ pub struct PolicyManifest {
     pub policies: Vec<PolicyDefinition>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BindingManifest {
+    pub bindings: Vec<BindingDeclaration>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BindingDeclaration {
+    pub members: Vec<String>,
+    pub policy: String,
+    #[serde(default)]
+    pub conditions: super::PolicyConditions,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyDefinition {
-    pub urn: String,
     pub scope: String,
+    pub urn: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
+    #[serde(default, skip_serializing_if = "is_default_conditions")]
+    pub conditions: super::PolicyConditions,
     #[serde(default = "enabled_by_default")]
     pub active: bool,
     #[serde(default = "initial_version")]
@@ -25,7 +42,7 @@ pub struct PolicyDefinition {
     #[serde(default = "default_statements", deserialize_with = "require_statements")]
     pub statements: Vec<PolicyStatement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resource_mapping: Option<super::ResourceFilter>,
+    pub resource_filter: Option<super::ResourceFilter>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,17 +57,7 @@ pub struct PublishedPolicy {
 pub struct PolicyStatement {
     pub effect: super::Effect,
     #[serde(default)]
-    pub conditions: super::EntitlementConditions,
-}
-
-/// Describes the service boundaries registered by a deployment administrator.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectDefinition {
-    pub display_name: String,
-    pub boundaries: Vec<ProjectBoundary>,
-    #[serde(default)]
-    pub request_config: PolicyRequestConfig,
+    pub conditions: super::PolicyConditions,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,85 +76,11 @@ impl PolicyRequestConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectBoundary {
-    pub service: String,
-    #[serde(default = "default_partition")]
-    pub partition: String,
-    #[serde(default = "default_region")]
-    pub region: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub hosts: Vec<String>,
-}
-
-impl ProjectDefinition {
-    /// # Errors
-    /// Rejects malformed project keys and reserved system boundaries.
-    pub fn validate(&self, key: &str) -> anyhow::Result<()> {
-        use std::collections::BTreeSet;
-        anyhow::ensure!(valid_id(key, true) && key != "system", "invalid business project key");
-        anyhow::ensure!(!self.display_name.trim().is_empty(), "project display name is required");
-        anyhow::ensure!(
-            self.request_config.max_duration_seconds != Some(0),
-            "maximum request duration must be positive"
-        );
-        anyhow::ensure!(
-            (1..=64).contains(&self.boundaries.len()),
-            "project requires between 1 and 64 service boundaries"
-        );
-        let mut boundaries = BTreeSet::new();
-        let mut hosts = BTreeSet::new();
-        for boundary in &self.boundaries {
-            anyhow::ensure!(
-                boundary.service != "authguard"
-                    && [&boundary.service, &boundary.partition, &boundary.region]
-                        .into_iter()
-                        .all(|segment| valid_id(segment, true))
-                    && boundaries.insert((
-                        &boundary.service,
-                        &boundary.partition,
-                        &boundary.region
-                    )),
-                "invalid, reserved or repeated project boundary"
-            );
-            anyhow::ensure!(
-                boundary.hosts.iter().all(|host| {
-                    crate::config::ApplicationProperties::request_host(host).as_deref()
-                        == Some(host)
-                        && !host.ends_with('.')
-                        && hosts.insert(host)
-                }),
-                "project hosts must be canonical and unique"
-            );
-        }
-        Ok(())
-    }
-}
-
-impl ProjectBoundary {
-    #[must_use]
-    pub fn covers(&self, route: &PolicyRoute<'_>) -> bool {
-        self.service == route.service
-            && self.partition == route.partition
-            && self.region == route.region
-    }
-}
-
-fn default_partition() -> String {
-    "default".into()
-}
-
-fn default_region() -> String {
-    "global".into()
-}
-
 #[derive(Debug)]
 pub struct PolicyRoute<'a> {
     pub partition: &'a str,
     pub service: &'a str,
-    pub region: &'a str,
-    pub project: &'a str,
+    pub resource_type: &'a str,
     pub pattern: super::UrnPattern,
 }
 
@@ -170,18 +103,16 @@ impl PolicyDefinition {
     /// # Errors
     /// Rejects malformed identifiers, methods, resources and conditions.
     pub fn route(&self) -> anyhow::Result<PolicyRoute<'_>> {
-        let segments: Vec<&str> = self.urn.splitn(7, ':').collect();
-        let ["urn", "iam", partition, service, region, project, _path] = segments.as_slice() else {
-            anyhow::bail!(
-                "expected urn:iam:<partition>:<service>:<region>:<project>:<resource_path>"
-            );
+        let segments: Vec<&str> = self.urn.splitn(6, ':').collect();
+        let ["urn", "iam", partition, service, resource_type, _path] = segments.as_slice() else {
+            anyhow::bail!("expected urn:iam:<partition>:<service>:<resource_type>:<resource_path>");
         };
         anyhow::ensure!(
             self.urn.len() <= 2048
-                && [partition, service, region, project]
+                && [partition, service, resource_type]
                     .into_iter()
                     .all(|segment| valid_id(segment, true)),
-            "policy URN requires exact lowercase partition, service, region and project"
+            "policy URN requires exact lowercase partition, service and resource type"
         );
         anyhow::ensure!(valid_id(&self.scope, false), "invalid scope {}", self.scope);
         anyhow::ensure!(
@@ -209,23 +140,44 @@ impl PolicyDefinition {
             (1..=64).contains(&self.statements.len()),
             "a policy requires one to 64 statements"
         );
+        self.conditions.validate()?;
+        anyhow::ensure!(
+            !self.conditions.has_data_boundary(),
+            "project, tenant and region belong to bindings"
+        );
         for statement in &self.statements {
             statement.conditions.validate()?;
+            anyhow::ensure!(
+                !statement.conditions.has_data_boundary(),
+                "project, tenant and region belong to bindings"
+            );
         }
-        let route = PolicyRoute { partition, service, region, project, pattern: self.urn.parse()? };
-        if let Some(mapping) = &self.resource_mapping {
+        let route = PolicyRoute { partition, service, resource_type, pattern: self.urn.parse()? };
+        if let Some(mapping) = &self.resource_filter {
             mapping.validate()?;
-            for marker in mapping.field_map.keys() {
-                let matches = route
+            for marker in mapping.key_map.keys() {
+                let matches = if route
                     .pattern
                     .path
-                    .windows(2)
-                    .filter(|pair| {
-                        matches!(&pair[0], super::PathPattern::Exact(field) if field == marker)
-                            && (!matches!(pair[1], super::PathPattern::GlobStar)
-                                || route.collection_marker(self.method.as_deref()) == Some(marker))
-                    })
-                    .count();
+                    .iter()
+                    .any(|segment| matches!(segment, super::PathPattern::Parameter(_)))
+                {
+                    route.pattern.path.iter().filter(|segment|
+                        matches!(segment, super::PathPattern::Parameter(name) if name == marker)
+                    ).count()
+                } else {
+                    route
+                        .pattern
+                        .path
+                        .windows(2)
+                        .filter(|pair| {
+                            matches!(&pair[0], super::PathPattern::Exact(field) if field == marker)
+                                && (!matches!(pair[1], super::PathPattern::GlobStar)
+                                    || route.collection_marker(self.method.as_deref())
+                                        == Some(marker))
+                        })
+                        .count()
+                };
                 anyhow::ensure!(
                     matches == 1,
                     "resource mapping field {marker} must identify one path segment followed by a value"
@@ -263,7 +215,7 @@ impl PolicyManifest {
             patterns.push(definition.route()?);
         }
         for (definition, route) in self.policies.iter().zip(&patterns) {
-            let key = (route.service, route.project, definition.scope.as_str());
+            let key = (route.service, definition.scope.as_str());
             anyhow::ensure!(
                 versions.insert((key, definition.version)),
                 "duplicate version of scope {}",
@@ -280,18 +232,15 @@ impl PolicyManifest {
             }
             let rank = route.pattern.route_rank(definition.method.is_some());
             let candidates = routes
-                .entry((
-                    route.partition,
-                    route.service,
-                    route.region,
-                    route.project,
-                    rank,
-                    definition.method.as_deref(),
-                ))
+                .entry((route.partition, route.service, rank, definition.method.as_deref()))
                 .or_default();
             for (other, other_scope) in &*candidates {
                 anyhow::ensure!(
-                    route.pattern.intersection(other).is_none(),
+                    {
+                        let mut alternative = (*other).clone();
+                        alternative.resource_type = route.pattern.resource_type.clone();
+                        route.pattern.intersection(&alternative).is_none()
+                    },
                     "ambiguous route for scopes {} and {other_scope}",
                     definition.scope
                 );
@@ -311,8 +260,8 @@ impl PolicyManifest {
         for definition in &self.policies {
             let route = definition.route()?;
             anyhow::ensure!(
-                (route.partition, route.service, route.region, route.project)
-                    == ("default", "authguard", "global", "system"),
+                (route.partition, route.service, route.resource_type)
+                    == ("default", "authguard", "authz"),
                 "system policy {} is outside the AuthGuard system boundary",
                 definition.scope
             );
@@ -336,6 +285,10 @@ const fn enabled_by_default() -> bool {
     true
 }
 
+fn is_default_conditions(conditions: &super::PolicyConditions) -> bool {
+    conditions == &super::PolicyConditions::default()
+}
+
 const fn initial_version() -> u32 {
     1
 }
@@ -343,7 +296,7 @@ const fn initial_version() -> u32 {
 fn default_statements() -> Vec<PolicyStatement> {
     vec![PolicyStatement {
         effect: super::Effect::Allow,
-        conditions: super::EntitlementConditions::default(),
+        conditions: super::PolicyConditions::default(),
     }]
 }
 

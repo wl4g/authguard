@@ -5,8 +5,8 @@ pub use crate::sdk::authz::model::{SqlCompileError, UrnError};
 use crate::sdk::authz::{
     access::{self, AccessError},
     model::{
-        AccessContext, AccessContextError, EntitlementAccessRecord, PathPattern, RequestAccess,
-        ResourceSqlMapping, SqlScope, UrnPattern,
+        AccessContext, AccessContextError, PathMap, PathPattern, PolicyAccessRecord, RequestAccess,
+        ResourceSqlMapping, SegmentPattern, SqlScope, UrnPattern,
     },
 };
 
@@ -287,7 +287,7 @@ where
         .collect()
 }
 
-/// Validates the current action and compiles granted entitlement records for a table.
+/// Validates the current action and compiles granted policy records for a table.
 ///
 /// # Errors
 ///
@@ -326,14 +326,7 @@ pub fn scope_for_table(
         }
         .into());
     }
-    if request_access.grants.entitlement.is_empty() {
-        return Ok(compile_scope(
-            mapping,
-            request_access.grants.allow_resource_urns.iter().map(String::as_str),
-            request_access.grants.deny_resource_urns.iter().map(String::as_str),
-        )?);
-    }
-    let scope = compile_entitlement_scope(&request_access.grants.entitlement, table, mapping)?;
+    let scope = compile_policy_scope(&request_access.grants.policies, table, mapping)?;
     Ok(apply_deny(scope, mapping, &request_access.grants.deny_resource_urns)?)
 }
 
@@ -357,27 +350,26 @@ fn apply_deny(
     Ok(scope)
 }
 
-/// Compiles granted entitlement policy records into a parameterized SQL scope.
+/// Compiles effective policy records into a parameterized SQL scope.
 ///
-/// Each record applies only to its declared table (or the default final path
-/// segment). Path pairs map to `field = value`; `field_map` renames columns and
-/// single/glob wildcards contribute no predicate.
+/// The selector defaults to the URN resource type. The caller's mapping resolves
+/// logical fields and the SDK binds concrete path values as parameters.
 ///
 /// # Errors
 ///
 /// Rejects malformed URNs and unsafe table/column identifiers.
-pub fn compile_entitlement_scope(
-    records: &[EntitlementAccessRecord],
+pub fn compile_policy_scope(
+    records: &[PolicyAccessRecord],
     table: &str,
     mapping: &ResourceSqlMapping,
 ) -> Result<SqlScope, SqlCompileError> {
     observe_scope_compilation(records.len(), 0, || {
-        compile_entitlement_scope_internal(records, table, mapping)
+        compile_policy_scope_internal(records, table, mapping)
     })
 }
 
-fn compile_entitlement_scope_internal(
-    records: &[EntitlementAccessRecord],
+fn compile_policy_scope_internal(
+    records: &[PolicyAccessRecord],
     table: &str,
     mapping: &ResourceSqlMapping,
 ) -> Result<SqlScope, SqlCompileError> {
@@ -389,23 +381,50 @@ fn compile_entitlement_scope_internal(
         let pattern = UrnPattern::from_str(&record.urn)
             .map_err(|error| SqlCompileError::InvalidPattern(error.to_string()))?;
         let filter = record.resource_filter.as_ref();
-        let target = filter
-            .map(|filter| filter.table.as_str())
-            .or_else(|| default_entitlement_table(&pattern.path));
+        let resource_type = match &pattern.resource_type {
+            SegmentPattern::Exact(value) => Some(value.as_str()),
+            SegmentPattern::Any => None,
+        };
+        let target = filter.and_then(|filter| filter.selector.as_deref()).or(resource_type);
         if target != Some(table) {
             continue;
         }
         let Some((mut clauses, mut params)) = mapping.compile_urn_segments(&pattern) else {
             continue;
         };
+        if !mapping.compile_row_constraints(&record.row_constraints, &mut clauses, &mut params) {
+            continue;
+        }
+        if let Some(project) = record.row_constraints.get("project_id") {
+            append_path_filter(
+                mapping,
+                "project_id",
+                &PathPattern::Exact(project.clone()),
+                &mut clauses,
+                &mut params,
+            )?;
+        }
+        if let Some(filter) = filter.filter(|_| !record.path_parameters.is_empty()) {
+            for (parameter, field) in &filter.key_map {
+                let value = record
+                    .path_parameters
+                    .get(parameter)
+                    .and_then(|position| pattern.path.get(*position))
+                    .filter(|value| !matches!(value, PathPattern::GlobStar))
+                    .ok_or_else(|| SqlCompileError::InvalidPattern(record.urn.clone()))?;
+                append_path_filter(mapping, field, value, &mut clauses, &mut params)?;
+            }
+            scopes.push(scope_from_clauses(&clauses, params));
+            continue;
+        }
         let step = if filter.is_some() { 1 } else { 2 };
         let mut mapped_fields = std::collections::BTreeSet::new();
         for pair in pattern.path.windows(2).step_by(step) {
             let PathPattern::Exact(field) = &pair[0] else {
                 continue;
             };
-            let column = if let Some(filter) = filter {
-                let Some(column) = filter.field_map.get(field) else { continue };
+            let field_key = if let Some(filter) = filter {
+                let Some(column) = filter.key_map.get(field) else { continue };
                 if !mapped_fields.insert(field) {
                     return Err(SqlCompileError::InvalidPattern(record.urn.clone()));
                 }
@@ -413,22 +432,12 @@ fn compile_entitlement_scope_internal(
             } else {
                 field.as_str()
             };
-            if !valid_sql_identifier(column) {
-                return Err(SqlCompileError::UnsafeIdentifier(column.to_string()));
-            }
-            if let PathPattern::Exact(value) = &pair[1] {
-                clauses.push(format!("{column} = ?"));
-                params.push(value.clone());
-            }
+            append_path_filter(mapping, field_key, &pair[1], &mut clauses, &mut params)?;
         }
-        if filter.is_some_and(|filter| mapped_fields.len() != filter.field_map.len()) {
+        if filter.is_some_and(|filter| mapped_fields.len() != filter.key_map.len()) {
             continue;
         }
-        scopes.push(if clauses.is_empty() {
-            SqlScope::allow_all()
-        } else {
-            SqlScope { where_clause: clauses.join(" AND "), params }
-        });
+        scopes.push(scope_from_clauses(&clauses, params));
     }
     if scopes.is_empty() {
         return Ok(SqlScope::deny_all());
@@ -445,13 +454,40 @@ fn compile_entitlement_scope_internal(
     Ok(scope)
 }
 
-fn default_entitlement_table(path: &[PathPattern]) -> Option<&str> {
-    if path.len() % 2 == 1 {
-        if let Some(PathPattern::Exact(table)) = path.last() {
-            return Some(table);
-        }
+fn scope_from_clauses(clauses: &[String], params: Vec<String>) -> SqlScope {
+    let where_clause = if clauses.is_empty() { "1=1".to_owned() } else { clauses.join(" AND ") };
+    SqlScope { where_clause, params }
+}
+
+fn append_path_filter(
+    mapping: &ResourceSqlMapping,
+    field: &str,
+    value: &PathPattern,
+    clauses: &mut Vec<String>,
+    params: &mut Vec<String>,
+) -> Result<(), SqlCompileError> {
+    let column = mapping
+        .path
+        .iter()
+        .find_map(|segment| match segment {
+            PathMap::Column(column) if column == field => Some(column.as_str()),
+            _ => None,
+        })
+        .or_else(|| {
+            mapping.path.windows(2).find_map(|pair| match pair {
+                [PathMap::Literal(name), PathMap::Column(column)] if name == field => {
+                    Some(column.as_str())
+                }
+                _ => None,
+            })
+        })
+        .filter(|column| valid_sql_identifier(column))
+        .ok_or_else(|| SqlCompileError::UnsafeIdentifier(field.to_string()))?;
+    if let PathPattern::Exact(value) = value {
+        clauses.push(format!("{column} = ?"));
+        params.push(value.clone());
     }
-    None
+    Ok(())
 }
 
 fn valid_sql_identifier(value: &str) -> bool {

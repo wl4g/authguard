@@ -124,17 +124,17 @@ to activate renewed identities and plan CA rollover with overlapping trust. Ever
 identity is server-authenticated TLS; application mTLS is not required.
 
 Role credentials use `secrets.<provider>.authnSecretName` and `authzSecretName`, for
-`kubernetes`, `gcp`, `aws` or `vault`. AuthN owns canonical signing, MFA and login provider
+`kubernetes`, `gcp`, `aws`, `azure`, `alicloud` or `vault`. AuthN owns canonical signing, MFA and login provider
 credentials. AuthZ owns its API key, scope HMAC, principal-discovery credentials and the
 allowed-decision re-signing key at logical `authn.resign`. Never put canonical/provider
 private credentials into the AuthZ payload. Bundled PG/Redis retain one native password
-source and inject only those password keys into both roles; external client credentials stay
+source and project those password keys as files into both role initializers; external client credentials stay
 in the relevant role payload. Role-specific `dns` and `serviceAccount` settings
 belong under `authguard.authn` or `authguard.authz`.
 
-Each role supplies one `env` payload through Kubernetes, AWS, GCP or Vault. The
-application mounts only `/run/secret/authguard/authn.env` or `authz.env`; a restricted
-projection init adds managed cert-manager identities as Base64 values. Cryptographic
+Each role supplies one `env` payload through its configured credential provider.
+The application reads `/run/secret/authguard/authn.env` or `authz.env` with `--env-file` (`-E`).
+A restricted init container projects managed cert-manager identities as Base64 values. Cryptographic
 runtime inputs support only `*_base64: ${AG_...}`; no file fallback exists. Discovery
 `auth.type` explicitly selects `api_key` or `private_key_jwt`, and only selected
 credentials are resolved. The `tls` block includes `enabled` and `trust_ca_cert_base64`.
@@ -181,7 +181,7 @@ React applications also complete the default [federation integration](federation
 ## 6. Unified OIDC user/workload authentication
 
 Enable `authn.standalone.oidc_server` in the Authguard runtime configuration only after registering its clients.
-Set `authn.canonical.token.issuer` to the actual public HTTPS Gateway origin. Register the UI application
+Set `authn.canonical.token.issuer` to the actual public HTTPS Gateway origin. Both `/.well-known/openid-configuration` and `/.well-known/oauth-authorization-server` return the same issuer metadata. Register the UI application
 with `grant_types: [authorization_code]`, `token_endpoint_auth_method: none`, exact HTTPS
 `redirect_uris`, and scopes `openid`, `profile`, `api`. The shipped first-party UI can use
 `browser_session: true` only at the issuer origin with its `/auth/oidc/callback` route; the client key must match the Application ID. A separate
@@ -192,8 +192,7 @@ private ceremony APIs and are never exposed as a password grant or client creden
 Register each workload independently with `grant_types: [client_credentials]`,
 `token_endpoint_auth_method: private_key_jwt`, its own active WORKLOAD `principal_id`, audience,
 short `token_ttl`, `scopes: [api]`, and trusted `claims` (`tenant_id`, `env`, `component`).
-Register the workload's RS256 RSA public JWKs under `jwks.keys` (distinct `kid`, at least
-2048 bits, at most eight keys); never place private key material in AuthN configuration.
+Register the workload's public JWKs under `jwks.keys` with distinct `kid` values and at most eight keys. The AuthGuard SDKs use RS256 RSA keys of at least 2048 bits. Other workloads can use PS256 RSA keys with `alg: PS256` or ES256 P-256 keys. Keep private key material in the workload Pod.
 Mount the PKCS#8 private key only in the business Pod. Use a new `kid` and overlapping public
 keys for rotation, then remove the old key. RoleBindings remain separate; registration grants
 no business permissions. Client IDs such as `browser` never infer identity type.
@@ -258,7 +257,7 @@ Keep runtime AuthN sections ordered `canonical`, `resign`, `standalone`, `federa
 `canonical` owns token signing and account linking; root `backend-apps` is shared by Web/AuthN/AuthZ; standalone owns local
 password/TOTP, OIDC, wallet and WebAuthn. Federation configures LDAP user bind and static provider lists under OIDC, SAML2 and OAuth2. Configuration keys use snake_case with the root `backend-apps` registry. Protocol attributes and claims retain their wire spelling.
 
-AuthZ groups `principal_discovery`, `entitlement`, and `scope_delivery`. Canonical identity uses the protocol constants shared with AuthN. Discovery LDAP,
+AuthZ groups `principal_discovery`, `policy`, and `scope_delivery`. Canonical identity uses the protocol constants shared with AuthN. Discovery LDAP,
 SCIM, Keycloak and custom entries are single configurations. Optional TLS uses
 `tls.enabled` / `trust_ca_cert_base64`; bearer `api_key` is the default HTTP
 authentication mode. `private_key_jwt` uses `token_endpoint`, `client_id`, `key_id`,
@@ -297,10 +296,10 @@ prefixes from untrusted peers are ignored. Peer discovery exposes no API port. V
 expiry, one-use/concurrency, disabled recipients, mandatory MFA and both switches through the
 unified runner (scenario 25), plus the real activation UI in scenario 40.
 
-## 9. Enterprise resource entitlement
+## 9. Enterprise resource policy
 
-Register a project with the authenticated `PUT /api/v1/projects/{project}` API. Include its service boundaries and gateway hosts. Import business policies using `PUT /api/v1/policy` with `Content-Type: application/json` and a single `policies` array. The Chart supplies the private AuthGuard System Manifest. Keep business policies in the business deployment's API registration step.
+Map the gateway host to its service in `backend-apps`. Import the business Policy manifest with authenticated `PUT /api/v1/policy`, `Content-Type: application/json`, and `data.policies`. The Chart supplies the private AuthGuard System Manifest. Keep business policies in the business deployment's API registration step.
 
-Use `urn:iam:<partition>:<service>:<region>:<project>:<resource_path>`. Match all fixed segments exactly. The path reuses the service's router-relative path. Only complete path segments accept `*` or a terminal `**`. Give each operation a scope and optional method. Omit statements for one unconditional ALLOW. For row enforcement, use the AuthZ SDK's `currentScopeForTable` or `compileEntitlementScope` equivalent with bound parameters. Parenthesize the entire SDK predicate before adding business filters. For a project-specific collection, include the workspace and project in the route so AuthZ can intersect the effective row grants with that request.
+Use `urn:iam:<partition>:<service>:<resource_type>:<resource_path>`. Match all fixed segments exactly. The path reuses the service's router-relative path. Use named segments such as `{jobId}`, single-segment `*`, or terminal `**`. Map captured values through the application allowlist using `resource_filter.key_map` and the optional `selector`. Give each operation a scope and optional method. Omit statements for one unconditional ALLOW. For row enforcement, use the AuthZ SDK's `currentScopeForTable` or `compilePolicyScope` equivalent with bound parameters. Parenthesize the entire SDK predicate before adding business filters. For a project-specific collection, include the workspace and project in the route so AuthZ can intersect the effective row grants with that request.
 
-Enable `authz.entitlement` for employee self-service and configure TLS trust for AuthN `/auth/session`. Set project request duration limits and delegate approvers through the management API. Mount `authguard/ProfileMenuItem` and `authguard/Profile` in host-owned slots. Use the first-party cookie or supply a canonical USER token in memory. Keep the management credential server-side. Validate the bound operation, denied boundaries, revocation and the real Profile remote through the unified runner.
+Enable `authz.policy` for employee self-service and supply the AuthN canonical signing public key PEM as `AG_AUTHZ_CANONICAL_TOKEN_PUBLIC_KEY_BASE64` in the AuthZ role bundle. Set `authz.policy.request_config` for direct Policy requests, use the Role version’s request rules for Role requests, and delegate approvers through the management API. AuthZ evaluates current Bindings on each request. Mount `authguard/ProfileMenuItem` and `authguard/Profile` in host-owned slots. Use the first-party cookie or supply a canonical USER token in memory. Keep the management credential server-side. Validate the bound operation, denied boundaries, revocation and the real Profile remote through the unified runner.

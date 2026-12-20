@@ -1,22 +1,14 @@
-use authguard_authz::storage::{
-    EntitlementRepository, PolicyRepository, PrincipalReferenced, PrincipalRepository,
-};
+use authguard_authz::storage::{PolicyRepository, PrincipalReferenced, PrincipalRepository};
 use authguard_authz::{IamPrincipalInfo, PrincipalKind, PrincipalStatus};
 use authguard_common::model::role::{PublishedRoleBinding, RoleGrantInput};
-use authguard_common::model::{
-    EntitlementConditions, ExternalIdentityKey, IamPrincipalIdentityInfo,
-};
+use authguard_common::model::{ExternalIdentityKey, IamPrincipalIdentityInfo, PolicyConditions};
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::future::Future;
 
 const USER_ID: &str = "01a2347d-677a-7e62-9ccb-b2438593c4c2";
 const GROUP_ID: &str = "01a2347d-677c-738e-bf80-33d23594486a";
 const WORKLOAD_ID: &str = "01a2347d-677b-7b11-bc36-735c66861ccf";
-const ROUTE: &str = "urn:iam:global:customer-growth:global:example-corp:jobs/*";
-pub const MARK_POLICY_SHARED: &str =
-    "UPDATE iam_authz_policy SET project_id = NULL WHERE scope = 'job.shared.read'";
-
+const ROUTE: &str = "urn:iam:default:customer-growth:job:jobs/*";
 /// Exercises the versioned catalog and identity history in both databases.
 pub async fn assert_repository_contract<R>(repository: &R)
 where
@@ -27,72 +19,6 @@ where
     let principals = assert_principal_projection_contract(repository).await;
     assert_versioned_policy_contract(repository, &principals).await;
     assert_bound_principal_history_is_retained(repository, &principals.partner).await;
-}
-
-pub async fn assert_shared_policy_contract<R>(repository: &R, mark_shared: impl Future<Output = ()>)
-where
-    R: PolicyRepository + EntitlementRepository + Sync,
-{
-    repository
-        .register_project(
-            "partner",
-            &serde_json::from_value(json!({
-                "display_name": "Partner",
-                "boundaries": [{"partition": "global", "service": "customer-growth"}],
-            }))
-            .unwrap(),
-        )
-        .await
-        .unwrap();
-    let manifest = serde_json::from_value(json!({"policies": [{
-        "urn": "urn:iam:global:customer-growth:global:example-corp:shared/jobs/*",
-        "scope": "job.shared.read",
-        "method": "GET",
-    }]}))
-    .unwrap();
-    repository.import_policies(&manifest).await.unwrap();
-    mark_shared.await;
-    let policies = repository.published_definitions().await.unwrap();
-    let policy =
-        policies.iter().find(|policy| policy.definition.scope == "job.shared.read").unwrap();
-    let role = repository
-        .publish_role(
-            &serde_json::from_value(json!({
-                "name": "Shared reader", "policy_ids": [policy.id],
-            }))
-            .unwrap(),
-        )
-        .await
-        .unwrap();
-    let now = chrono::Utc::now().timestamp_millis();
-    let mut binding = PublishedRoleBinding {
-        id: authguard_common::utils::new_id(),
-        grant: RoleGrantInput {
-            principal_id: USER_ID.into(),
-            project: "partner".into(),
-            role_id: role.id,
-            resource_urn: None,
-            conditions: EntitlementConditions::default(),
-            valid_from: Some(now),
-            expires_at: None,
-        },
-        granted_by: USER_ID.into(),
-        granted_at: now,
-    };
-    let principal_ids = [USER_ID.into()];
-    assert!(repository.grant_role(&binding).await.is_err());
-    let cross_project =
-        repository.policy_access("customer-growth", "partner", &principal_ids, now).await.unwrap();
-    assert_eq!(cross_project, []);
-
-    binding.grant.project = "example-corp".into();
-    assert!(repository.grant_role(&binding).await.unwrap());
-    assert!(repository
-        .policy_access("customer-growth", "example-corp", &principal_ids, now)
-        .await
-        .unwrap()
-        .iter()
-        .any(|(policy, binding)| { policy.scope == "job.shared.read" && binding.is_some() }));
 }
 
 async fn assert_bound_principal_history_is_retained<R>(repository: &R, principal: &IamPrincipalInfo)
@@ -177,17 +103,6 @@ where
     R: PolicyRepository + PrincipalRepository + Sync,
 {
     repository
-        .register_project(
-            "example-corp",
-            &serde_json::from_value(json!({
-                "display_name": "Customer Growth",
-                "boundaries": [{"partition": "global", "service": "customer-growth"}],
-            }))
-            .unwrap(),
-        )
-        .await
-        .unwrap();
-    repository
         .import_policies(
             &serde_json::from_value(json!({
                 "policies": [{"urn": ROUTE, "scope": "job.read", "method": "GET"}]
@@ -198,15 +113,16 @@ where
         .unwrap();
     let definitions = repository.published_definitions().await.unwrap();
     let role_input = serde_json::from_value(json!({
-        "name": "Growth reader", "project": "example-corp", "policy_ids": [definitions[0].id],
+        "name": "Growth reader", "policy_ids": [definitions[0].id],
     }))
     .unwrap();
     let role = repository.publish_role(&role_input).await.unwrap();
     assert_eq!(repository.publish_role(&role_input).await.unwrap(), role);
 
     let invalid = serde_json::from_value(json!({
-        "name": "Invalid reader", "project": "example-corp", "policy_ids": [authguard_common::utils::new_id()],
-    })).unwrap();
+        "name": "Invalid reader", "policy_ids": [authguard_common::utils::new_id()],
+    }))
+    .unwrap();
     assert!(repository.publish_role(&invalid).await.is_err());
     assert_eq!(repository.published_roles().await.unwrap(), std::slice::from_ref(&role));
 
@@ -216,11 +132,8 @@ where
         grant: RoleGrantInput {
             role_id: role.id,
             principal_id: principals.group.id.clone(),
-            project: "example-corp".into(),
-            resource_urn: Some(
-                "urn:iam:global:customer-growth:global:example-corp:jobs/daily".into(),
-            ),
-            conditions: EntitlementConditions::default(),
+            resource_urn: Some("urn:iam:default:customer-growth:job:jobs/daily".into()),
+            conditions: PolicyConditions::default(),
             valid_from: Some(now),
             expires_at: None,
         },
@@ -233,8 +146,7 @@ where
 
     let mut invalid = binding.clone();
     invalid.id = authguard_common::utils::new_id();
-    invalid.grant.resource_urn =
-        Some("urn:iam:global:customer-growth:global:another-project:jobs/daily".into());
+    invalid.grant.resource_urn = Some("urn:iam:default:partner:job:jobs/daily".into());
     assert!(repository.replace_role_binding(&binding.id, &invalid).await.is_err());
     assert_eq!(repository.published_role_bindings().await.unwrap(), std::slice::from_ref(&binding));
     assert!(repository.revoke_role(&binding.id, &principals.user.id, now).await.unwrap());

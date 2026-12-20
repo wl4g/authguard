@@ -428,6 +428,7 @@ fn hosted_login_applications_require_exact_https_origins() {
         "example-app".to_string(),
         ApplicationProperties {
             hosts: BTreeSet::from(["app.example.com".to_string()]),
+            policy_service: None,
             display_name: "Example App".to_string(),
             logo: "/auth/assets/themes/custom/example-app.svg".to_string(),
             theme: Some(ApplicationThemeProperties {
@@ -472,6 +473,7 @@ fn hosted_login_applications_require_exact_https_origins() {
 fn hosted_login_host_must_belong_to_one_application() {
     let application = ApplicationProperties {
         hosts: BTreeSet::from(["app.example.com".to_string()]),
+        policy_service: None,
         display_name: "Example App".to_string(),
         logo: String::new(),
         theme: None,

@@ -12,9 +12,9 @@ pub enum SqlCompileError {
     InvalidPattern(String),
     #[error("pattern is not SQL-pushdown safe for remainder column: {0}")]
     UnsupportedRemainderPattern(String),
-    #[error("unsafe SQL identifier in entitlement record: {0}")]
+    #[error("unsafe SQL identifier in policy record: {0}")]
     UnsafeIdentifier(String),
-    #[error("entitlement record does not target table {0}")]
+    #[error("policy record does not target table {0}")]
     MissingTable(String),
 }
 
@@ -141,20 +141,31 @@ impl ResourceSqlMapping {
         self.compile_scope(&allow, &deny)
     }
 
-    /// Compiles service/tenant/region constraints for an entitlement record.
+    /// Compiles service/tenant/region constraints for an policy record.
     ///
     /// Returns `None` when the record cannot address rows through this mapping.
     #[must_use]
     pub fn compile_urn_segments(&self, pattern: &UrnPattern) -> Option<(Vec<String>, Vec<String>)> {
         let mut clauses = Vec::new();
         let mut params = Vec::new();
-        if !compile_segment(&self.service, &pattern.service, &mut clauses, &mut params)
-            || !compile_segment(&self.tenant, &pattern.project, &mut clauses, &mut params)
-            || !compile_segment(&self.region, &pattern.region, &mut clauses, &mut params)
-        {
+        if !compile_segment(&self.service, &pattern.service, &mut clauses, &mut params) {
             return None;
         }
         Some((clauses, params))
+    }
+
+    #[must_use]
+    pub fn compile_row_constraints(
+        &self,
+        constraints: &std::collections::BTreeMap<String, String>,
+        clauses: &mut Vec<String>,
+        params: &mut Vec<String>,
+    ) -> bool {
+        [("tenant_id", &self.tenant), ("region", &self.region)].into_iter().all(|(key, mapping)| {
+            constraints.get(key).is_none_or(|value| {
+                compile_segment(mapping, &SegmentPattern::Exact(value.clone()), clauses, params)
+            })
+        })
     }
 
     fn compile_pattern(&self, pattern: &UrnPattern) -> Result<Option<SqlScope>, SqlCompileError> {
@@ -162,12 +173,6 @@ impl ResourceSqlMapping {
         let mut params = Vec::new();
 
         if !compile_segment(&self.service, &pattern.service, &mut clauses, &mut params) {
-            return Ok(None);
-        }
-        if !compile_segment(&self.tenant, &pattern.project, &mut clauses, &mut params) {
-            return Ok(None);
-        }
-        if !compile_segment(&self.region, &pattern.region, &mut clauses, &mut params) {
             return Ok(None);
         }
         if !self.compile_path(&pattern.path, &mut clauses, &mut params)? {
@@ -199,7 +204,7 @@ impl ResourceSqlMapping {
                     };
                     match segment {
                         PathPattern::Exact(value) if value == expected => {}
-                        PathPattern::Any => {}
+                        PathPattern::Any | PathPattern::Parameter(_) => {}
                         PathPattern::Exact(_) => return Ok(false),
                         PathPattern::GlobStar => return Ok(true),
                     }
@@ -214,7 +219,7 @@ impl ResourceSqlMapping {
                             clauses.push(format!("{column} = ?"));
                             params.push(value.clone());
                         }
-                        PathPattern::Any => {}
+                        PathPattern::Any | PathPattern::Parameter(_) => {}
                         PathPattern::GlobStar => return Ok(true),
                     }
                     pidx += 1;
@@ -275,7 +280,10 @@ fn compile_remainder(
     if remaining == [PathPattern::GlobStar] {
         return Ok(());
     }
-    if remaining.iter().any(|segment| matches!(segment, PathPattern::Any)) {
+    if remaining
+        .iter()
+        .any(|segment| matches!(segment, PathPattern::Any | PathPattern::Parameter(_)))
+    {
         return Err(SqlCompileError::UnsupportedRemainderPattern(format!("{remaining:?}")));
     }
     if matches!(remaining.last(), Some(PathPattern::GlobStar)) {

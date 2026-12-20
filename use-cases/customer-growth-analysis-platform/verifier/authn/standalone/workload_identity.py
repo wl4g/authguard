@@ -8,7 +8,7 @@ import secrets
 import time
 
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.hazmat.primitives.asymmetric import ec, padding, utils
 
 
 class WorkloadIdentityProof:
@@ -21,7 +21,7 @@ class WorkloadIdentityProof:
         )
 
     @classmethod
-    def assertion(cls, key, client_id, key_id, token_endpoint, **overrides):
+    def assertion(cls, key, client_id, key_id, token_endpoint, *, algorithm="RS256", **overrides):
         now = int(time.time())
         claims = {
             "iss": client_id,
@@ -33,11 +33,20 @@ class WorkloadIdentityProof:
             **overrides,
         }
         value = (
-            cls.encode({"alg": "RS256", "typ": "JWT", "kid": key_id})
+            cls.encode({"alg": algorithm, "typ": "JWT", "kid": key_id})
             + "."
             + cls.encode(claims)
         )
-        signature = key.sign(value.encode(), padding.PKCS1v15(), hashes.SHA256())
+        if algorithm == "ES256":
+            der = key.sign(value.encode(), ec.ECDSA(hashes.SHA256()))
+            r, s = utils.decode_dss_signature(der)
+            signature = r.to_bytes(32, "big") + s.to_bytes(32, "big")
+        else:
+            rsa_padding = {
+                "RS256": padding.PKCS1v15(),
+                "PS256": padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32),
+            }[algorithm]
+            signature = key.sign(value.encode(), rsa_padding, hashes.SHA256())
         return value + "." + base64.urlsafe_b64encode(signature).decode().rstrip("=")
 
     @staticmethod

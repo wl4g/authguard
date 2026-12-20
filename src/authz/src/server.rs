@@ -12,6 +12,7 @@ use tower_http::timeout::TimeoutLayer;
 use crate::cache::{self, IAuthorizationCache};
 use crate::config::{AppConfig, AppConfigProperties};
 use crate::handler::authorization::ResignSigner;
+use crate::handler::policy_access::PolicyAccess;
 use crate::handler::{DefaultAuthorizationHandler, PolicyHandler, PrincipalHandler};
 use crate::model::AccessContextSigner;
 use crate::principal::PrincipalDiscoveryComponent;
@@ -278,10 +279,61 @@ impl AuthzServer {
             authguard.cache.provider = %config.cache.provider,
             "authorization scope cache is ready"
         );
-        let (policy_repository, principal_repository, entitlement_repository): (
+        let (policy, principals, policy_access) =
+            Self::open_administration(&config, &metrics).await?;
+        PolicyHandler::reconcile_system_manifest(
+            config.authz.system_manifest.as_deref(),
+            policy_access.repository.as_ref(),
+        )
+        .await?;
+        if let Some(path) = config.authz.system_binding_manifest.as_deref() {
+            policy.import_system_bindings(path).await?;
+        }
+        let employee_apis = config
+            .authz
+            .policy
+            .enabled
+            .then(|| crate::router::PolicyAccessRoutes::router(policy_access, &config))
+            .transpose()?;
+        metrics.set_policy_revision(policy.revision().await?);
+        tracing::info!("authorization policy runtime is ready");
+        let resign = Self::open_resign_signer(
+            &config.authn.resign,
+            &config.authn.canonical.token.audience,
+            &config.backend_apps,
+        )?;
+        let authorization = DefaultAuthorizationHandler::new(
+            policy.clone(),
+            principals.clone(),
+            cache.clone(),
+            metrics.clone(),
+            config.authz.scope_delivery.clone(),
+            AccessContextSigner::new(&config.authz.scope_delivery.direct_context_hmac_key)
+                .context("configure direct access-context signing key")?,
+            resign,
+        )
+        .with_backend_apps(&config.backend_apps);
+        Ok(Self { policy, principals, authorization, cache, metrics, employee_apis })
+    }
+
+    /// Opens the in-process console router with the `AuthZ` role's storage credentials.
+    ///
+    /// # Errors
+    /// Returns an error when the administration repositories cannot be opened.
+    pub async fn console_router(config: &AppConfigProperties) -> anyhow::Result<Router> {
+        let (policy, principals, _) =
+            Self::open_administration(config, &AuthzMetrics::default()).await?;
+        Ok(ApiRoutes::local_administration(policy, principals))
+    }
+
+    async fn open_administration(
+        config: &AppConfigProperties,
+        metrics: &AuthzMetrics,
+    ) -> anyhow::Result<(PolicyHandler, PrincipalHandler, Arc<PolicyAccess>)> {
+        let (policy_repository, principal_repository, access_repository): (
             Arc<dyn storage::PolicyRepository>,
             Arc<dyn storage::PrincipalRepository>,
-            Arc<dyn storage::EntitlementRepository>,
+            Arc<dyn storage::PolicyAccessRepository>,
         ) = match config.storage.provider.to_ascii_lowercase().as_str() {
             "sqlite" => {
                 let repository = Arc::new(
@@ -302,43 +354,15 @@ impl AuthzServer {
             "authorization storage is ready"
         );
         let principals = PrincipalDiscoveryComponent::new(principal_repository.clone())?.handler();
-        PolicyHandler::reconcile_system_manifest(
-            config.authz.system_manifest.as_deref(),
-            entitlement_repository.as_ref(),
-        )
-        .await?;
-        let entitlement = crate::handler::entitlement::Entitlement::init(
-            &config.authz.entitlement,
-            entitlement_repository,
+        let policy_access = PolicyAccess::init(
+            &config.authz.policy,
+            access_repository,
             principal_repository.clone(),
         )?;
-        let employee_apis = config
-            .authz
-            .entitlement
-            .enabled
-            .then(|| crate::router::EntitlementRoutes::router(entitlement.clone(), &config))
-            .transpose()?;
         let policy = PolicyHandler::init(policy_repository, principal_repository, metrics.clone())
             .await?
-            .with_entitlement(entitlement);
-        metrics.set_policy_revision(policy.revision().await?);
-        tracing::info!("authorization policy runtime is ready");
-        let resign = Self::open_resign_signer(
-            &config.authn.resign,
-            &config.authn.canonical.token.audience,
-            &config.backend_apps,
-        )?;
-        let authorization = DefaultAuthorizationHandler::new(
-            policy.clone(),
-            principals.clone(),
-            cache.clone(),
-            metrics.clone(),
-            config.authz.scope_delivery.clone(),
-            AccessContextSigner::new(&config.authz.scope_delivery.direct_context_hmac_key)
-                .context("configure direct access-context signing key")?,
-            resign,
-        );
-        Ok(Self { policy, principals, authorization, cache, metrics, employee_apis })
+            .with_policy_access(policy_access.clone());
+        Ok((policy, principals, policy_access))
     }
 
     /// Opens the RS256 resign-JWT signing key from its base64 key.
