@@ -5,303 +5,303 @@
   <metadata>AuthGuard architecture; 2026-11-27; Apache-2.0. Numbered physical calls, with explicit implementation gaps.</metadata>
   <defs>
     <marker id="run" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M0 0L10 5L0 10Z" fill="#f0f1df"/>
+      <path d="M0 0L10 5L0 10Z" fill="#42566A"/>
     </marker>
     <marker id="native" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M0 0L10 5L0 10Z" fill="#e9b681"/>
+      <path d="M0 0L10 5L0 10Z" fill="#936035"/>
     </marker>
   </defs>
   <style>text{font-family:"Chalkboard SE","Comic Sans MS","Trebuchet MS",sans-serif}text,path{stroke-linecap:round;stroke-linejoin:round}path{vector-effect:non-scaling-stroke}</style>
-  <rect width="1800" height="1610" fill="#182c24"/>
-  <rect x="340" y="330" width="1020" height="900" rx="16" fill="#1b3226" stroke="#b6d8aa" stroke-width="1.7" stroke-dasharray="8 7" data-zone="authguard"/>
+  <rect width="1800" height="1610" fill="#FFFFFF"/>
+  <rect x="340" y="330" width="1020" height="900" rx="16" fill="#F7FAF8" stroke="#62866D" stroke-width="1.7" stroke-dasharray="8 7" data-zone="authguard"/>
   <g id="browser" data-component="browser" data-control="external">
-    <rect x="30" y="390" width="260" height="184" rx="12" fill="#252f47" stroke="#b8c4ed" stroke-width="1.7" stroke-dasharray="8 7"/>
+    <rect x="30" y="390" width="260" height="184" rx="12" fill="#EDF4FE" stroke="#6A85AE" stroke-width="1.7" stroke-dasharray="8 7"/>
   </g>
   <g id="workload" data-component="workload" data-control="external">
-    <rect x="30" y="670" width="260" height="136" rx="12" fill="#252f47" stroke="#b8c4ed" stroke-width="1.7" stroke-dasharray="8 7"/>
+    <rect x="30" y="670" width="260" height="136" rx="12" fill="#EDF4FE" stroke="#6A85AE" stroke-width="1.7" stroke-dasharray="8 7"/>
   </g>
   <g id="ldap" data-component="ldap" data-control="external">
-    <rect x="390" y="120" width="500" height="156" rx="12" fill="#252f47" stroke="#b8c4ed" stroke-width="1.7" stroke-dasharray="8 7"/>
+    <rect x="390" y="120" width="500" height="156" rx="12" fill="#EDF4FE" stroke="#6A85AE" stroke-width="1.7" stroke-dasharray="8 7"/>
   </g>
   <g id="idp" data-component="idp" data-control="external">
-    <rect x="940" y="120" width="810" height="156" rx="12" fill="#252f47" stroke="#b8c4ed" stroke-width="1.7" stroke-dasharray="8 7"/>
+    <rect x="940" y="120" width="810" height="156" rx="12" fill="#EDF4FE" stroke="#6A85AE" stroke-width="1.7" stroke-dasharray="8 7"/>
   </g>
   <g id="sync" data-component="sync" data-control="external">
-    <rect x="30" y="120" width="300" height="156" rx="12" fill="#252f47" stroke="#b8c4ed" stroke-width="1.7" stroke-dasharray="8 7"/>
+    <rect x="30" y="120" width="300" height="156" rx="12" fill="#EDF4FE" stroke="#6A85AE" stroke-width="1.7" stroke-dasharray="8 7"/>
   </g>
   <g id="web" data-component="web" data-control="guard">
-    <rect x="370" y="400" width="220" height="104" rx="12" fill="#203c2a" stroke="#b6d8aa" stroke-width="1.7" stroke-dasharray="8 7"/>
+    <rect x="370" y="400" width="220" height="104" rx="12" fill="#EAF5ED" stroke="#62866D" stroke-width="1.7" stroke-dasharray="8 7"/>
   </g>
   <g id="gateway" data-component="gateway" data-control="guard">
-    <rect x="370" y="610" width="220" height="172" rx="12" fill="#203c2a" stroke="#b6d8aa" stroke-width="1.7" stroke-dasharray="8 7"/>
+    <rect x="370" y="610" width="220" height="172" rx="12" fill="#EAF5ED" stroke="#62866D" stroke-width="1.7" stroke-dasharray="8 7"/>
   </g>
   <g id="authn" data-component="authn" data-control="guard">
-    <rect x="730" y="400" width="600" height="238" rx="12" fill="#203c2a" stroke="#b6d8aa" stroke-width="1.7" stroke-dasharray="8 7"/>
+    <rect x="730" y="400" width="600" height="238" rx="12" fill="#EAF5ED" stroke="#62866D" stroke-width="1.7" stroke-dasharray="8 7"/>
   </g>
   <g id="authz" data-component="authz" data-control="guard">
-    <rect x="730" y="820" width="600" height="236" rx="12" fill="#203c2a" stroke="#b6d8aa" stroke-width="1.7" stroke-dasharray="8 7"/>
+    <rect x="730" y="820" width="600" height="236" rx="12" fill="#EAF5ED" stroke="#62866D" stroke-width="1.7" stroke-dasharray="8 7"/>
   </g>
-  <rect x="750" y="871" width="560" height="59" rx="8" fill="#294731" stroke="#b6d8aa" stroke-width="1.7"/>
-  <rect x="750" y="946" width="560" height="88" rx="8" fill="#294731" stroke="#b6d8aa" stroke-width="1.7"/>
+  <rect x="750" y="871" width="560" height="59" rx="8" fill="#DFF0E5" stroke="#62866D" stroke-width="1.7"/>
+  <rect x="750" y="946" width="560" height="88" rx="8" fill="#DFF0E5" stroke="#62866D" stroke-width="1.7"/>
   <g id="iam" data-component="iam" data-control="guard">
-    <rect x="370" y="1090" width="640" height="118" rx="12" fill="#203c2a" stroke="#b6d8aa" stroke-width="1.7" stroke-dasharray="8 7"/>
+    <rect x="370" y="1090" width="640" height="118" rx="12" fill="#EAF5ED" stroke="#62866D" stroke-width="1.7" stroke-dasharray="8 7"/>
   </g>
   <g id="redis" data-component="redis" data-control="guard">
-    <rect x="1070" y="1104" width="260" height="104" rx="12" fill="#203c2a" stroke="#b6d8aa" stroke-width="1.7" stroke-dasharray="8 7"/>
+    <rect x="1070" y="1104" width="260" height="104" rx="12" fill="#EAF5ED" stroke="#62866D" stroke-width="1.7" stroke-dasharray="8 7"/>
   </g>
   <g id="business" data-component="business" data-control="external">
-    <rect x="1400" y="610" width="350" height="296" rx="12" fill="#252f47" stroke="#b8c4ed" stroke-width="1.7" stroke-dasharray="8 7"/>
+    <rect x="1400" y="610" width="350" height="296" rx="12" fill="#EDF4FE" stroke="#6A85AE" stroke-width="1.7" stroke-dasharray="8 7"/>
   </g>
   <g id="sdk" data-component="sdk" data-control="guard">
-    <rect x="1420" y="719" width="310" height="155" rx="12" fill="#203c2a" stroke="#b6d8aa" stroke-width="1.7" stroke-dasharray="8 7"/>
+    <rect x="1420" y="719" width="310" height="155" rx="12" fill="#EAF5ED" stroke="#62866D" stroke-width="1.7" stroke-dasharray="8 7"/>
   </g>
   <g id="native" data-component="native" data-control="native">
-    <rect x="1400" y="985" width="350" height="308" rx="12" fill="#3d2c21" stroke="#e9b681" stroke-width="1.7" stroke-dasharray="12 6 2 6"/>
+    <rect x="1400" y="985" width="350" height="308" rx="12" fill="#FFF4E8" stroke="#A56F45" stroke-width="1.7" stroke-dasharray="12 6 2 6"/>
   </g>
-  <path d="M290 478H320V654H370" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="runtime" data-flow="user-gateway" marker-start="url(#run)" d="M290 478H320V654H370" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M290 732H370" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="runtime" data-flow="workload-gateway" marker-start="url(#run)" d="M290 732H370" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M480 610V504" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="runtime" data-flow="web-ui" marker-start="url(#run)" d="M480 610V504" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M590 635H650V477H730" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="runtime" data-flow="login-to-authn" d="M590 635H650V477H730" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M730 527H675V680H590" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="runtime" data-flow="jwt-from-authn" d="M730 527H675V680H590" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M590 713H664V993H750" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="runtime" data-flow="ext-authz-check" d="M590 713H664V993H750" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M750 1015H636V751H590" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="runtime" data-flow="decision-to-gateway" d="M750 1015H636V751H590" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M590 698H1400" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="runtime" data-flow="allowed-business-request" d="M590 698H1400" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M840 400V315H640V276" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="runtime" data-flow="ldap-password-bind" marker-start="url(#run)" d="M840 400V315H640V276" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M1200 400V276" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="runtime" data-flow="idp-verification" marker-start="url(#run)" d="M1200 400V276" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M140 390V290H1110V276" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="runtime" data-flow="browser-sso" marker-start="url(#run)" d="M140 390V290H1110V276" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M30 735H14V101H1510V120" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="runtime" data-flow="sa-machine-token" marker-start="url(#run)" d="M30 735H14V101H1510V120" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M1330 870H1340V305H804V276" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="management" data-flow="directory-discovery" stroke-dasharray="8 6" marker-start="url(#run)" d="M1330 870H1340V305H804V276" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M1330 890H1350V310H1660V276" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="management" data-flow="idp-directory-discovery" stroke-dasharray="8 6" marker-start="url(#run)" d="M1330 890H1350V310H1660V276" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M590 769H618V898H750" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="management" data-flow="admin-apis" stroke-dasharray="8 6" d="M590 769H618V898H750" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M1245 638V786H650V1090" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="state" data-flow="authn-iam-state" stroke-dasharray="2 5" marker-start="url(#run)" d="M1245 638V786H650V1090" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M850 1056V1090" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="management" data-flow="materialize-principal" stroke-dasharray="8 6" d="M850 1056V1090" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M1060 1056V1078H935V1090" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="management" data-flow="policy-catalog" stroke-dasharray="8 6" d="M1060 1056V1078H935V1090" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M730 1020H690V1090" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="state" data-flow="principal-status-read" stroke-dasharray="2 5" marker-start="url(#run)" d="M730 1020H690V1090" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M1300 638H1352V1157H1330" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="state" data-flow="challenge-cache" stroke-dasharray="2 5" marker-start="url(#run)" d="M1300 638H1352V1157H1330" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M1310 1014H1350V1176H1330" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="state" data-flow="scope-cache" stroke-dasharray="2 5" marker-start="url(#run)" d="M1310 1014H1350V1176H1330" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M390 190H330" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="management" data-flow="ldap-change-feed" stroke-dasharray="8 6" d="M390 190H330" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M940 256H916V90H185V120" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="management" data-flow="dsp-change-feed" stroke-dasharray="8 6" d="M940 256H916V90H185V120" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M180 276V310H358V883H750" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="management" data-flow="scim-push" stroke-dasharray="8 6" d="M180 276V310H358V883H750" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M1220 1056V1065H1000V1090" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="management" data-flow="scim-projection" stroke-dasharray="8 6" d="M1220 1056V1065H1000V1090" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M1420 847H1382V1020H1310" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="runtime" data-flow="opaque-scope-resolution" marker-start="url(#run)" d="M1420 847H1382V1020H1310" fill="none" stroke="#f0f1df" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
-  <path d="M1575 906V985" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="native" data-flow="business-native-io" stroke-dasharray="12 5 2 5" d="M1575 906V985" fill="none" stroke="#e9b681" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#native)"/>
-  <path d="M165 806V1317H1774V1070H1750" fill="none" stroke="#182c24" stroke-width="7" stroke-linejoin="round"/>
-  <path class="native" data-flow="sa-native-io" stroke-dasharray="12 5 2 5" d="M165 806V1317H1774V1070H1750" fill="none" stroke="#e9b681" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#native)"/>
-  <text x="30" y="43" font-size="31" fill="#f0f1df" font-weight="700" text-anchor="start">AuthGuard - physical call architecture</text>
-  <text x="30" y="75" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">Component types (replicas omitted). AuthN / AuthZ are stateless pods; state is held in IAM DB / Redis.</text>
-  <text x="362" y="355" font-size="21" fill="#b6d8aa" font-weight="650" text-anchor="start">AuthGuard control / enforcement</text>
-  <text x="50" y="422" font-size="22" fill="#b8c4ed" font-weight="650" text-anchor="start">Browser / admin UI</text>
-  <text x="50" y="456" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">Admin: discover / save</text>
-  <text x="50" y="482" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">User: login / protected API</text>
-  <text x="50" y="702" font-size="22" fill="#b8c4ed" font-weight="650" text-anchor="start">Calling workload SA</text>
-  <text x="50" y="736" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">DSP token / protected API</text>
-  <text x="410" y="152" font-size="22" fill="#b8c4ed" font-weight="650" text-anchor="start">Corporate LDAP / AD</text>
-  <text x="410" y="186" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">User bind / directory search</text>
-  <text x="410" y="212" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">Account status / group facts</text>
-  <text x="960" y="152" font-size="22" fill="#b8c4ed" font-weight="650" text-anchor="start">Corporate DSP / Keycloak / IdP</text>
-  <text x="960" y="186" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">SSO / token / introspection endpoints</text>
-  <text x="960" y="212" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">Directory / Admin APIs (controlled access)</text>
-  <text x="960" y="238" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">OIDC: ID Token (+ optional UserInfo)</text>
-  <text x="960" y="264" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">OAuth2-like: token / identity API</text>
-  <text x="50" y="152" font-size="22" fill="#b8c4ed" font-weight="650" text-anchor="start">Sync agent (SCIM)</text>
+  <path d="M290 478H320V654H370" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="runtime" data-flow="user-gateway" marker-start="url(#run)" d="M290 478H320V654H370" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M290 732H370" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="runtime" data-flow="workload-gateway" marker-start="url(#run)" d="M290 732H370" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M480 610V504" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="runtime" data-flow="web-ui" marker-start="url(#run)" d="M480 610V504" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M590 635H650V477H730" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="runtime" data-flow="login-to-authn" d="M590 635H650V477H730" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M730 527H675V680H590" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="runtime" data-flow="jwt-from-authn" d="M730 527H675V680H590" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M590 713H664V993H750" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="runtime" data-flow="ext-authz-check" d="M590 713H664V993H750" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M750 1015H636V751H590" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="runtime" data-flow="decision-to-gateway" d="M750 1015H636V751H590" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M590 698H1400" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="runtime" data-flow="allowed-business-request" d="M590 698H1400" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M840 400V315H640V276" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="runtime" data-flow="ldap-password-bind" marker-start="url(#run)" d="M840 400V315H640V276" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M1200 400V276" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="runtime" data-flow="idp-verification" marker-start="url(#run)" d="M1200 400V276" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M140 390V290H1110V276" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="runtime" data-flow="browser-sso" marker-start="url(#run)" d="M140 390V290H1110V276" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M30 735H14V101H1510V120" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="runtime" data-flow="sa-machine-token" marker-start="url(#run)" d="M30 735H14V101H1510V120" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M1330 870H1340V305H804V276" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="management" data-flow="directory-discovery" stroke-dasharray="8 6" marker-start="url(#run)" d="M1330 870H1340V305H804V276" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M1330 890H1350V310H1660V276" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="management" data-flow="idp-directory-discovery" stroke-dasharray="8 6" marker-start="url(#run)" d="M1330 890H1350V310H1660V276" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M590 769H618V898H750" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="management" data-flow="admin-apis" stroke-dasharray="8 6" d="M590 769H618V898H750" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M1245 638V786H650V1090" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="state" data-flow="authn-iam-state" stroke-dasharray="2 5" marker-start="url(#run)" d="M1245 638V786H650V1090" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M850 1056V1090" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="management" data-flow="materialize-principal" stroke-dasharray="8 6" d="M850 1056V1090" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M1060 1056V1078H935V1090" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="management" data-flow="policy-catalog" stroke-dasharray="8 6" d="M1060 1056V1078H935V1090" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M730 1020H690V1090" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="state" data-flow="principal-status-read" stroke-dasharray="2 5" marker-start="url(#run)" d="M730 1020H690V1090" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M1300 638H1352V1157H1330" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="state" data-flow="challenge-cache" stroke-dasharray="2 5" marker-start="url(#run)" d="M1300 638H1352V1157H1330" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M1310 1014H1350V1176H1330" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="state" data-flow="scope-cache" stroke-dasharray="2 5" marker-start="url(#run)" d="M1310 1014H1350V1176H1330" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M390 190H330" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="management" data-flow="ldap-change-feed" stroke-dasharray="8 6" d="M390 190H330" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M940 256H916V90H185V120" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="management" data-flow="dsp-change-feed" stroke-dasharray="8 6" d="M940 256H916V90H185V120" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M180 276V310H358V883H750" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="management" data-flow="scim-push" stroke-dasharray="8 6" d="M180 276V310H358V883H750" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M1220 1056V1065H1000V1090" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="management" data-flow="scim-projection" stroke-dasharray="8 6" d="M1220 1056V1065H1000V1090" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M1420 847H1382V1020H1310" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="runtime" data-flow="opaque-scope-resolution" marker-start="url(#run)" d="M1420 847H1382V1020H1310" fill="none" stroke="#42566A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#run)"/>
+  <path d="M1575 906V985" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="native" data-flow="business-native-io" stroke-dasharray="12 5 2 5" d="M1575 906V985" fill="none" stroke="#936035" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#native)"/>
+  <path d="M165 806V1317H1774V1070H1750" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round"/>
+  <path class="native" data-flow="sa-native-io" stroke-dasharray="12 5 2 5" d="M165 806V1317H1774V1070H1750" fill="none" stroke="#936035" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#native)"/>
+  <text x="30" y="43" font-size="31" fill="#192B3A" font-weight="700" text-anchor="start">AuthGuard - physical call architecture</text>
+  <text x="30" y="75" font-size="18" fill="#435363" font-weight="400" text-anchor="start">Component types (replicas omitted). AuthN / AuthZ are stateless pods; state is held in IAM DB / Redis.</text>
+  <text x="362" y="355" font-size="21" fill="#2B6045" font-weight="650" text-anchor="start">AuthGuard control / enforcement</text>
+  <text x="50" y="422" font-size="22" fill="#2E5285" font-weight="650" text-anchor="start">Browser / admin UI</text>
+  <text x="50" y="456" font-size="18" fill="#435363" font-weight="400" text-anchor="start">Admin: discover / save</text>
+  <text x="50" y="482" font-size="18" fill="#435363" font-weight="400" text-anchor="start">User: login / protected API</text>
+  <text x="50" y="702" font-size="22" fill="#2E5285" font-weight="650" text-anchor="start">Calling workload SA</text>
+  <text x="50" y="736" font-size="18" fill="#435363" font-weight="400" text-anchor="start">DSP token / protected API</text>
+  <text x="410" y="152" font-size="22" fill="#2E5285" font-weight="650" text-anchor="start">Corporate LDAP / AD</text>
+  <text x="410" y="186" font-size="18" fill="#435363" font-weight="400" text-anchor="start">User bind / directory search</text>
+  <text x="410" y="212" font-size="18" fill="#435363" font-weight="400" text-anchor="start">Account status / group facts</text>
+  <text x="960" y="152" font-size="22" fill="#2E5285" font-weight="650" text-anchor="start">Corporate DSP / Keycloak / IdP</text>
+  <text x="960" y="186" font-size="18" fill="#435363" font-weight="400" text-anchor="start">SSO / token / introspection endpoints</text>
+  <text x="960" y="212" font-size="18" fill="#435363" font-weight="400" text-anchor="start">Directory / Admin APIs (controlled access)</text>
+  <text x="960" y="238" font-size="18" fill="#435363" font-weight="400" text-anchor="start">OIDC: ID Token (+ optional UserInfo)</text>
+  <text x="960" y="264" font-size="18" fill="#435363" font-weight="400" text-anchor="start">OAuth2-like: token / identity API</text>
+  <text x="50" y="152" font-size="22" fill="#2E5285" font-weight="650" text-anchor="start">Sync agent (SCIM)</text>
   <g class="authguard-step-badge" data-step="14">
-    <circle cx="65" cy="181" r="15" fill="#182c24" stroke="#bdd0bf" stroke-width="1.5"/>
-    <text x="65" y="185.5" font-size="13" fill="#bdd0bf" font-weight="650" text-anchor="middle">14</text>
+    <circle cx="65" cy="181" r="15" fill="#FFFFFF" stroke="#647482" stroke-width="1.5"/>
+    <text x="65" y="185.5" font-size="13" fill="#435363" font-weight="650" text-anchor="middle">14</text>
   </g>
-  <text x="88" y="186" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">Corporate changes (policies)</text>
-  <text x="50" y="212" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">Offboard / group / project</text>
-  <text x="390" y="432" font-size="22" fill="#b6d8aa" font-weight="650" text-anchor="start">Web</text>
-  <text x="390" y="466" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">Login UI / Dashboard</text>
-  <text x="390" y="642" font-size="22" fill="#b6d8aa" font-weight="650" text-anchor="start">Envoy Gateway</text>
-  <text x="390" y="676" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">JWT check (PEP)</text>
-  <text x="390" y="702" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">AuthN / ext_authz</text>
-  <text x="390" y="728" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">Allow -&gt; business API</text>
-  <text x="750" y="432" font-size="22" fill="#b6d8aa" font-weight="650" text-anchor="start">AuthN</text>
-  <text x="750" y="468" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">Credentials (local password / LDAP password)</text>
-  <text x="750" y="494" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">IdP protocols (OIDC / OAuth2-like / SA token)</text>
-  <text x="750" y="520" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">Signing proof (Web3 wallet / WebAuthn)</text>
-  <path d="M750 535H1310" stroke="#87a287"/>
-  <text x="750" y="558" font-size="16" fill="#b6d8aa" font-weight="400" text-anchor="start">After proof verification (identity processing)</text>
-  <text x="750" y="585" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">Canonical Principal (JIT / account linking as needed)</text>
-  <text x="750" y="614" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">Issue canonical JWT</text>
-  <text x="750" y="852" font-size="22" fill="#b6d8aa" font-weight="650" text-anchor="start">AuthZ</text>
-  <text x="768" y="896" font-size="20" fill="#b6d8aa" font-weight="600" text-anchor="start">Management API</text>
-  <text x="768" y="919" font-size="17" fill="#bdd0bf" font-weight="400" text-anchor="start">Discover / materialize / policy / SCIM</text>
-  <text x="768" y="974" font-size="20" fill="#b6d8aa" font-weight="600" text-anchor="start">PDP / scope resolver</text>
-  <text x="768" y="997" font-size="17" fill="#bdd0bf" font-weight="400" text-anchor="start">CUD: action / target checks</text>
-  <text x="768" y="1020" font-size="16" fill="#bdd0bf" font-weight="400" text-anchor="start">R: API gate + URN scope (row filtering in SDK)</text>
-  <text x="390" y="1122" font-size="22" fill="#b6d8aa" font-weight="650" text-anchor="start">Shared IAM DB</text>
-  <text x="390" y="1156" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">Principal / identity binding / local credentials</text>
-  <text x="390" y="1182" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">Action / Role / RoleBinding / SCIM facts</text>
-  <text x="1090" y="1136" font-size="22" fill="#b6d8aa" font-weight="650" text-anchor="start">Redis</text>
-  <text x="1090" y="1170" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">Challenges / opaque scopes</text>
-  <text x="1420" y="642" font-size="22" fill="#b8c4ed" font-weight="650" text-anchor="start">Protected business services</text>
-  <text x="1420" y="676" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">HTTPS APIs (R / CUD)</text>
-  <text x="1440" y="751" font-size="22" fill="#b6d8aa" font-weight="650" text-anchor="start">AuthGuard SDK</text>
-  <text x="1440" y="785" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">R: URNs -&gt; SQL WHERE</text>
-  <text x="1440" y="811" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">CUD: target / row guards</text>
-  <text x="1440" y="837" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">(resource PDP)</text>
-  <text x="1420" y="1017" font-size="22" fill="#e9b681" font-weight="650" text-anchor="start">Native AuthN / AuthZ</text>
-  <text x="1420" y="1051" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">(no AuthGuard integration)</text>
-  <text x="1420" y="1077" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">PG auth / Kafka GSSAPI / Airflow</text>
-  <text x="1420" y="1103" font-size="18" fill="#bdd0bf" font-weight="400" text-anchor="start">DB / broker / object storage</text>
-  <text x="1420" y="1144" font-size="18" fill="#e9b681" font-weight="600" text-anchor="start">Native provisioning</text>
-  <text x="1420" y="1175" font-size="16" fill="#bdd0bf" font-weight="400" text-anchor="start">DBA tickets / workload-iam-sot</text>
-  <text x="1420" y="1207" font-size="16" fill="#f0f1df" font-weight="400" text-anchor="start">PR -&gt; Terraform -&gt; Cloud IAM Grant</text>
+  <text x="88" y="186" font-size="18" fill="#435363" font-weight="400" text-anchor="start">Corporate changes (policies)</text>
+  <text x="50" y="212" font-size="18" fill="#435363" font-weight="400" text-anchor="start">Offboard / group / project</text>
+  <text x="390" y="432" font-size="22" fill="#2B6045" font-weight="650" text-anchor="start">Web</text>
+  <text x="390" y="466" font-size="18" fill="#435363" font-weight="400" text-anchor="start">Login UI / Dashboard</text>
+  <text x="390" y="642" font-size="22" fill="#2B6045" font-weight="650" text-anchor="start">Envoy Gateway</text>
+  <text x="390" y="676" font-size="18" fill="#435363" font-weight="400" text-anchor="start">JWT check (PEP)</text>
+  <text x="390" y="702" font-size="18" fill="#435363" font-weight="400" text-anchor="start">AuthN / ext_authz</text>
+  <text x="390" y="728" font-size="18" fill="#435363" font-weight="400" text-anchor="start">Allow -&gt; business API</text>
+  <text x="750" y="432" font-size="22" fill="#2B6045" font-weight="650" text-anchor="start">AuthN</text>
+  <text x="750" y="468" font-size="18" fill="#435363" font-weight="400" text-anchor="start">Credentials (local password / LDAP password)</text>
+  <text x="750" y="494" font-size="18" fill="#435363" font-weight="400" text-anchor="start">IdP protocols (OIDC / OAuth2-like / SA token)</text>
+  <text x="750" y="520" font-size="18" fill="#435363" font-weight="400" text-anchor="start">Signing proof (Web3 wallet / WebAuthn)</text>
+  <path d="M750 535H1310" stroke="#8DAA98"/>
+  <text x="750" y="558" font-size="16" fill="#2B6045" font-weight="400" text-anchor="start">After proof verification (identity processing)</text>
+  <text x="750" y="585" font-size="18" fill="#435363" font-weight="400" text-anchor="start">Canonical Principal (JIT / account linking as needed)</text>
+  <text x="750" y="614" font-size="18" fill="#435363" font-weight="400" text-anchor="start">Issue canonical JWT</text>
+  <text x="750" y="852" font-size="22" fill="#2B6045" font-weight="650" text-anchor="start">AuthZ</text>
+  <text x="768" y="896" font-size="20" fill="#2B6045" font-weight="600" text-anchor="start">Management API</text>
+  <text x="768" y="919" font-size="17" fill="#435363" font-weight="400" text-anchor="start">Discover / materialize / policy / SCIM</text>
+  <text x="768" y="974" font-size="20" fill="#2B6045" font-weight="600" text-anchor="start">PDP / scope resolver</text>
+  <text x="768" y="997" font-size="17" fill="#435363" font-weight="400" text-anchor="start">CUD: action / target checks</text>
+  <text x="768" y="1020" font-size="16" fill="#435363" font-weight="400" text-anchor="start">R: API gate + URN scope (row filtering in SDK)</text>
+  <text x="390" y="1122" font-size="22" fill="#2B6045" font-weight="650" text-anchor="start">Shared IAM DB</text>
+  <text x="390" y="1156" font-size="18" fill="#435363" font-weight="400" text-anchor="start">Principal / identity binding / local credentials</text>
+  <text x="390" y="1182" font-size="18" fill="#435363" font-weight="400" text-anchor="start">Action / Role / RoleBinding / SCIM facts</text>
+  <text x="1090" y="1136" font-size="22" fill="#2B6045" font-weight="650" text-anchor="start">Redis</text>
+  <text x="1090" y="1170" font-size="18" fill="#435363" font-weight="400" text-anchor="start">Challenges / opaque scopes</text>
+  <text x="1420" y="642" font-size="22" fill="#2E5285" font-weight="650" text-anchor="start">Protected business services</text>
+  <text x="1420" y="676" font-size="18" fill="#435363" font-weight="400" text-anchor="start">HTTPS APIs (R / CUD)</text>
+  <text x="1440" y="751" font-size="22" fill="#2B6045" font-weight="650" text-anchor="start">AuthGuard SDK</text>
+  <text x="1440" y="785" font-size="18" fill="#435363" font-weight="400" text-anchor="start">R: URNs -&gt; SQL WHERE</text>
+  <text x="1440" y="811" font-size="18" fill="#435363" font-weight="400" text-anchor="start">CUD: target / row guards</text>
+  <text x="1440" y="837" font-size="18" fill="#435363" font-weight="400" text-anchor="start">(resource PDP)</text>
+  <text x="1420" y="1017" font-size="22" fill="#854616" font-weight="650" text-anchor="start">Native AuthN / AuthZ</text>
+  <text x="1420" y="1051" font-size="18" fill="#435363" font-weight="400" text-anchor="start">(no AuthGuard integration)</text>
+  <text x="1420" y="1077" font-size="18" fill="#435363" font-weight="400" text-anchor="start">PG auth / Kafka GSSAPI / Airflow</text>
+  <text x="1420" y="1103" font-size="18" fill="#435363" font-weight="400" text-anchor="start">DB / broker / object storage</text>
+  <text x="1420" y="1144" font-size="18" fill="#854616" font-weight="600" text-anchor="start">Native provisioning</text>
+  <text x="1420" y="1175" font-size="16" fill="#435363" font-weight="400" text-anchor="start">DBA tickets / workload-iam-sot</text>
+  <text x="1420" y="1207" font-size="16" fill="#192B3A" font-weight="400" text-anchor="start">PR -&gt; Terraform -&gt; Cloud IAM Grant</text>
   <g class="authguard-step-badge" data-step="1">
-    <circle cx="375" cy="382" r="15" fill="#182c24" stroke="#b6d8aa" stroke-width="1.5"/>
-    <text x="375" y="386.5" font-size="13" fill="#b6d8aa" font-weight="650" text-anchor="middle">1</text>
+    <circle cx="375" cy="382" r="15" fill="#FFFFFF" stroke="#62866D" stroke-width="1.5"/>
+    <text x="375" y="386.5" font-size="13" fill="#2B6045" font-weight="650" text-anchor="middle">1</text>
   </g>
-  <text x="400" y="388" font-size="16" fill="#b6d8aa" font-weight="400" text-anchor="start">Deploy: schema / issuer / keys / providers (2C / 2B independently)</text>
+  <text x="400" y="388" font-size="16" fill="#2B6045" font-weight="400" text-anchor="start">Deploy: schema / issuer / keys / providers (2C / 2B independently)</text>
   <g class="authguard-step-badge" data-step="2-4">
-    <circle cx="399" cy="835" r="17" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
-    <text x="399" y="839.5" font-size="11" fill="#f0f1df" font-weight="650" text-anchor="middle">2-4</text>
+    <circle cx="399" cy="835" r="17" fill="#FFFFFF" stroke="#42566A" stroke-width="1.5"/>
+    <text x="399" y="839.5" font-size="11" fill="#192B3A" font-weight="650" text-anchor="middle">2-4</text>
   </g>
-  <text x="424" y="840" font-size="16" fill="#f0f1df" font-weight="400" text-anchor="start">Admin APIs</text>
+  <text x="424" y="840" font-size="16" fill="#192B3A" font-weight="400" text-anchor="start">Admin APIs</text>
   <g class="authguard-step-badge" data-step="2">
-    <circle cx="955" cy="352" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
-    <text x="955" y="356.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">2</text>
+    <circle cx="955" cy="352" r="15" fill="#FFFFFF" stroke="#42566A" stroke-width="1.5"/>
+    <text x="955" y="356.5" font-size="13" fill="#192B3A" font-weight="650" text-anchor="middle">2</text>
   </g>
-  <text x="978" y="357" font-size="14" fill="#f0f1df" font-weight="400" text-anchor="start">Discover: directory APIs</text>
+  <text x="978" y="357" font-size="14" fill="#192B3A" font-weight="400" text-anchor="start">Discover: directory APIs</text>
   <g class="authguard-step-badge" data-step="3">
-    <circle cx="395" cy="1069" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
-    <text x="395" y="1073.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">3</text>
+    <circle cx="395" cy="1069" r="15" fill="#FFFFFF" stroke="#42566A" stroke-width="1.5"/>
+    <text x="395" y="1073.5" font-size="13" fill="#192B3A" font-weight="650" text-anchor="middle">3</text>
   </g>
-  <text x="418" y="1074" font-size="15" fill="#f0f1df" font-weight="400" text-anchor="start">Save Principal + identity binding</text>
+  <text x="418" y="1074" font-size="15" fill="#192B3A" font-weight="400" text-anchor="start">Save Principal + identity binding</text>
   <g class="authguard-step-badge" data-step="4">
-    <circle cx="1055" cy="1084" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
-    <text x="1055" y="1088.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">4</text>
+    <circle cx="1055" cy="1084" r="15" fill="#FFFFFF" stroke="#42566A" stroke-width="1.5"/>
+    <text x="1055" y="1088.5" font-size="13" fill="#192B3A" font-weight="650" text-anchor="middle">4</text>
   </g>
-  <text x="1078" y="1089" font-size="14" fill="#f0f1df" font-weight="400" text-anchor="start">Action / Role / RoleBinding</text>
+  <text x="1078" y="1089" font-size="14" fill="#192B3A" font-weight="400" text-anchor="start">Action / Role / RoleBinding</text>
   <g class="authguard-step-badge" data-step="5">
-    <circle cx="607" cy="580" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
-    <text x="607" y="584.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">5</text>
+    <circle cx="607" cy="580" r="15" fill="#FFFFFF" stroke="#42566A" stroke-width="1.5"/>
+    <text x="607" y="584.5" font-size="13" fill="#192B3A" font-weight="650" text-anchor="middle">5</text>
   </g>
-  <text x="630" y="585" font-size="13" fill="#f0f1df" font-weight="400" text-anchor="start">Login / exchange</text>
+  <text x="630" y="585" font-size="13" fill="#192B3A" font-weight="400" text-anchor="start">Login / exchange</text>
   <g class="authguard-step-badge" data-step="8">
-    <circle cx="540" cy="547" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
-    <text x="540" y="551.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">8</text>
+    <circle cx="540" cy="547" r="15" fill="#FFFFFF" stroke="#42566A" stroke-width="1.5"/>
+    <text x="540" y="551.5" font-size="13" fill="#192B3A" font-weight="650" text-anchor="middle">8</text>
   </g>
-  <text x="563" y="552" font-size="16" fill="#f0f1df" font-weight="400" text-anchor="start">AuthGuard JWT</text>
+  <text x="563" y="552" font-size="16" fill="#192B3A" font-weight="400" text-anchor="start">AuthGuard JWT</text>
   <g class="authguard-step-badge" data-step="6a">
-    <circle cx="895" cy="747" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
-    <text x="895" y="751.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">6a</text>
+    <circle cx="895" cy="747" r="15" fill="#FFFFFF" stroke="#42566A" stroke-width="1.5"/>
+    <text x="895" y="751.5" font-size="13" fill="#192B3A" font-weight="650" text-anchor="middle">6a</text>
   </g>
-  <text x="918" y="752" font-size="15" fill="#f0f1df" font-weight="400" text-anchor="start">Credentials (local read)</text>
+  <text x="918" y="752" font-size="15" fill="#192B3A" font-weight="400" text-anchor="start">Credentials (local read)</text>
   <g class="authguard-step-badge" data-step="7">
-    <circle cx="760" cy="775" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
-    <text x="760" y="779.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">7</text>
+    <circle cx="760" cy="775" r="15" fill="#FFFFFF" stroke="#42566A" stroke-width="1.5"/>
+    <text x="760" y="779.5" font-size="13" fill="#192B3A" font-weight="650" text-anchor="middle">7</text>
   </g>
-  <text x="783" y="780" font-size="15" fill="#f0f1df" font-weight="400" text-anchor="start">Principal / binding (reuse / JIT)</text>
+  <text x="783" y="780" font-size="15" fill="#192B3A" font-weight="400" text-anchor="start">Principal / binding (reuse / JIT)</text>
   <g class="authguard-step-badge" data-step="6b">
-    <circle cx="425" cy="307" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
-    <text x="425" y="311.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">6b</text>
+    <circle cx="425" cy="307" r="15" fill="#FFFFFF" stroke="#42566A" stroke-width="1.5"/>
+    <text x="425" y="311.5" font-size="13" fill="#192B3A" font-weight="650" text-anchor="middle">6b</text>
   </g>
-  <text x="448" y="312" font-size="14" fill="#f0f1df" font-weight="400" text-anchor="start">Search + user bind</text>
+  <text x="448" y="312" font-size="14" fill="#192B3A" font-weight="400" text-anchor="start">Search + user bind</text>
   <g class="authguard-step-badge" data-step="6c">
-    <circle cx="1180" cy="345" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
-    <text x="1180" y="349.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">6c</text>
+    <circle cx="1180" cy="345" r="15" fill="#FFFFFF" stroke="#42566A" stroke-width="1.5"/>
+    <text x="1180" y="349.5" font-size="13" fill="#192B3A" font-weight="650" text-anchor="middle">6c</text>
   </g>
-  <text x="1214" y="350" font-size="14" fill="#f0f1df" font-weight="400" text-anchor="start">OIDC / OAuth2-like</text>
+  <text x="1214" y="350" font-size="14" fill="#192B3A" font-weight="400" text-anchor="start">OIDC / OAuth2-like</text>
   <g class="authguard-step-badge" data-step="6d">
-    <circle cx="1180" cy="381" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
-    <text x="1180" y="385.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">6d</text>
+    <circle cx="1180" cy="381" r="15" fill="#FFFFFF" stroke="#42566A" stroke-width="1.5"/>
+    <text x="1180" y="385.5" font-size="13" fill="#192B3A" font-weight="650" text-anchor="middle">6d</text>
   </g>
-  <text x="1214" y="386" font-size="14" fill="#f0f1df" font-weight="400" text-anchor="start">DSP introspection</text>
+  <text x="1214" y="386" font-size="14" fill="#192B3A" font-weight="400" text-anchor="start">DSP introspection</text>
   <g class="authguard-step-badge" data-step="6c">
-    <circle cx="49" cy="350" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
-    <text x="49" y="354.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">6c</text>
+    <circle cx="49" cy="350" r="15" fill="#FFFFFF" stroke="#42566A" stroke-width="1.5"/>
+    <text x="49" y="354.5" font-size="13" fill="#192B3A" font-weight="650" text-anchor="middle">6c</text>
   </g>
-  <text x="72" y="355" font-size="14" fill="#f0f1df" font-weight="400" text-anchor="start">Browser SSO / callback</text>
+  <text x="72" y="355" font-size="14" fill="#192B3A" font-weight="400" text-anchor="start">Browser SSO / callback</text>
   <g class="authguard-step-badge" data-step="9">
-    <circle cx="395" cy="602" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
-    <text x="395" y="606.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">9</text>
+    <circle cx="395" cy="602" r="15" fill="#FFFFFF" stroke="#42566A" stroke-width="1.5"/>
+    <text x="395" y="606.5" font-size="13" fill="#192B3A" font-weight="650" text-anchor="middle">9</text>
   </g>
-  <text x="418" y="607" font-size="14" fill="#f0f1df" font-weight="400" text-anchor="start">JWT check: signature / iss / aud / exp</text>
+  <text x="418" y="607" font-size="14" fill="#192B3A" font-weight="400" text-anchor="start">JWT check: signature / iss / aud / exp</text>
   <g class="authguard-step-badge" data-step="10">
-    <circle cx="399" cy="948" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
-    <text x="399" y="952.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">10</text>
+    <circle cx="399" cy="948" r="15" fill="#FFFFFF" stroke="#42566A" stroke-width="1.5"/>
+    <text x="399" y="952.5" font-size="13" fill="#192B3A" font-weight="650" text-anchor="middle">10</text>
   </g>
-  <text x="422" y="953" font-size="15" fill="#f0f1df" font-weight="400" text-anchor="start">ext_authz Check (all methods)</text>
+  <text x="422" y="953" font-size="15" fill="#192B3A" font-weight="400" text-anchor="start">ext_authz Check (all methods)</text>
   <g class="authguard-step-badge" data-step="11">
-    <circle cx="395" cy="1003" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
-    <text x="395" y="1007.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">11</text>
+    <circle cx="395" cy="1003" r="15" fill="#FFFFFF" stroke="#42566A" stroke-width="1.5"/>
+    <text x="395" y="1007.5" font-size="13" fill="#192B3A" font-weight="650" text-anchor="middle">11</text>
   </g>
-  <text x="418" y="1008" font-size="15" fill="#f0f1df" font-weight="400" text-anchor="start">Allow + scope / deny</text>
+  <text x="418" y="1008" font-size="15" fill="#192B3A" font-weight="400" text-anchor="start">Allow + scope / deny</text>
   <g class="authguard-step-badge" data-step="10">
-    <circle cx="395" cy="1037" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
-    <text x="395" y="1041.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">10</text>
+    <circle cx="395" cy="1037" r="15" fill="#FFFFFF" stroke="#42566A" stroke-width="1.5"/>
+    <text x="395" y="1041.5" font-size="13" fill="#192B3A" font-weight="650" text-anchor="middle">10</text>
   </g>
-  <text x="418" y="1042" font-size="14" fill="#f0f1df" font-weight="400" text-anchor="start">Principal / group status (read)</text>
+  <text x="418" y="1042" font-size="14" fill="#192B3A" font-weight="400" text-anchor="start">Principal / group status (read)</text>
   <g class="authguard-step-badge" data-step="12">
-    <circle cx="923" cy="677" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
-    <text x="923" y="681.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">12</text>
+    <circle cx="923" cy="677" r="15" fill="#FFFFFF" stroke="#42566A" stroke-width="1.5"/>
+    <text x="923" y="681.5" font-size="13" fill="#192B3A" font-weight="650" text-anchor="middle">12</text>
   </g>
-  <text x="946" y="682" font-size="17" fill="#f0f1df" font-weight="400" text-anchor="start">Forward only if allowed</text>
+  <text x="946" y="682" font-size="17" fill="#192B3A" font-weight="400" text-anchor="start">Forward only if allowed</text>
   <g class="authguard-step-badge" data-step="13">
-    <circle cx="1405" cy="736" r="15" fill="#182c24" stroke="#b6d8aa" stroke-width="1.5"/>
-    <text x="1405" y="740.5" font-size="13" fill="#b6d8aa" font-weight="650" text-anchor="middle">13</text>
+    <circle cx="1405" cy="736" r="15" fill="#FFFFFF" stroke="#62866D" stroke-width="1.5"/>
+    <text x="1405" y="740.5" font-size="13" fill="#2B6045" font-weight="650" text-anchor="middle">13</text>
   </g>
-  <text x="1420" y="960" font-size="16" fill="#e9b681" font-weight="400" text-anchor="start">Native credentials + grants</text>
+  <text x="1420" y="960" font-size="16" fill="#854616" font-weight="400" text-anchor="start">Native credentials + grants</text>
   <g class="authguard-step-badge" data-step="13">
-    <circle cx="1363" cy="916" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
-    <text x="1363" y="920.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">13</text>
+    <circle cx="1363" cy="916" r="15" fill="#FFFFFF" stroke="#42566A" stroke-width="1.5"/>
+    <text x="1363" y="920.5" font-size="13" fill="#192B3A" font-weight="650" text-anchor="middle">13</text>
   </g>
-  <text x="1386" y="921" font-size="14" fill="#f0f1df" font-weight="400" text-anchor="start">Opaque scope only (gRPC/TLS)</text>
+  <text x="1386" y="921" font-size="14" fill="#192B3A" font-weight="400" text-anchor="start">Opaque scope only (gRPC/TLS)</text>
   <g class="authguard-step-badge" data-step="14">
-    <circle cx="397" cy="874" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
-    <text x="397" y="878.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">14</text>
+    <circle cx="397" cy="874" r="15" fill="#FFFFFF" stroke="#42566A" stroke-width="1.5"/>
+    <text x="397" y="878.5" font-size="13" fill="#192B3A" font-weight="650" text-anchor="middle">14</text>
   </g>
-  <text x="420" y="879" font-size="15" fill="#f0f1df" font-weight="400" text-anchor="start">SCIM (Users / Groups)</text>
+  <text x="420" y="879" font-size="15" fill="#192B3A" font-weight="400" text-anchor="start">SCIM (Users / Groups)</text>
   <g class="authguard-step-badge" data-step="14">
-    <circle cx="1055" cy="1043" r="15" fill="#182c24" stroke="#f0f1df" stroke-width="1.5"/>
-    <text x="1055" y="1047.5" font-size="13" fill="#f0f1df" font-weight="650" text-anchor="middle">14</text>
+    <circle cx="1055" cy="1043" r="15" fill="#FFFFFF" stroke="#42566A" stroke-width="1.5"/>
+    <text x="1055" y="1047.5" font-size="13" fill="#192B3A" font-weight="650" text-anchor="middle">14</text>
   </g>
-  <text x="1078" y="1048" font-size="14" fill="#f0f1df" font-weight="400" text-anchor="start">Status / groups (write)</text>
-  <text x="430" y="1297" font-size="17" fill="#e9b681" font-weight="400" text-anchor="start">Direct native I/O (no AuthN / AuthZ integration with AuthGuard)</text>
-  <rect x="30" y="1370" width="24" height="20" rx="3" fill="#203c2a" stroke="#b6d8aa" stroke-width="1.7"/>
-  <text x="64" y="1386" font-size="18" fill="#b6d8aa" font-weight="600" text-anchor="start">AuthGuard Control</text>
-  <text x="64" y="1412" font-size="16" fill="#b6d8aa" font-weight="400" text-anchor="start">(gateway enforcement &amp; SDK scope decisions)</text>
-  <rect x="600" y="1370" width="24" height="20" rx="3" fill="#252f47" stroke="#b8c4ed" stroke-width="1.7"/>
-  <text x="634" y="1386" font-size="18" fill="#b8c4ed" font-weight="600" text-anchor="start">AuthGuard Related External Interaction</text>
-  <text x="634" y="1412" font-size="16" fill="#b8c4ed" font-weight="400" text-anchor="start">(corporate central auth source)</text>
-  <rect x="1250" y="1370" width="24" height="20" rx="3" fill="#3d2c21" stroke="#e9b681" stroke-width="1.7"/>
-  <text x="1284" y="1386" font-size="18" fill="#e9b681" font-weight="600" text-anchor="start">Outside AuthGuard</text>
-  <text x="1284" y="1412" font-size="16" fill="#e9b681" font-weight="400" text-anchor="start">(independent native control)</text>
-  <text x="30" y="1448" font-size="16" fill="#bdd0bf" font-weight="400" text-anchor="start">Solid: runtime / dashed: management / dotted: state access. One Shared IAM DB with typed reader/writer arrows.</text>
-  <text x="30" y="1484" font-size="18" fill="#f0f1df" font-weight="600" text-anchor="start">PEP (Policy Enforcement Point)</text>
-  <text x="30" y="1510" font-size="16" fill="#bdd0bf" font-weight="400" text-anchor="start">Executes allow/deny at Gateway or resource entry.</text>
-  <text x="600" y="1484" font-size="18" fill="#f0f1df" font-weight="600" text-anchor="start">PDP (Policy Decision Point)</text>
-  <text x="600" y="1510" font-size="16" fill="#bdd0bf" font-weight="400" text-anchor="start">Evaluates API policy and bounded resource scope.</text>
-  <text x="1250" y="1484" font-size="18" fill="#f0f1df" font-weight="600" text-anchor="start">JIT (Just-in-Time provisioning)</text>
-  <text x="1250" y="1510" font-size="16" fill="#bdd0bf" font-weight="400" text-anchor="start">Resolves/creates Principal and binding at verified login.</text>
-  <text x="30" y="1582" font-size="15" fill="#bdd0bf" font-weight="400" text-anchor="start">Planned: group admission / membership evaluation, durable policy revision / replica publication and scoped admin (see specification).</text>
-  <text x="30" y="1548" font-size="18" fill="#f0f1df" font-weight="600" text-anchor="start">DSP: Digital Security Platform</text>
+  <text x="1078" y="1048" font-size="14" fill="#192B3A" font-weight="400" text-anchor="start">Status / groups (write)</text>
+  <text x="430" y="1297" font-size="17" fill="#854616" font-weight="400" text-anchor="start">Direct native I/O (no AuthN / AuthZ integration with AuthGuard)</text>
+  <rect x="30" y="1370" width="24" height="20" rx="3" fill="#EAF5ED" stroke="#62866D" stroke-width="1.7"/>
+  <text x="64" y="1386" font-size="18" fill="#2B6045" font-weight="600" text-anchor="start">AuthGuard Control</text>
+  <text x="64" y="1412" font-size="16" fill="#2B6045" font-weight="400" text-anchor="start">(gateway enforcement &amp; SDK scope decisions)</text>
+  <rect x="600" y="1370" width="24" height="20" rx="3" fill="#EDF4FE" stroke="#6A85AE" stroke-width="1.7"/>
+  <text x="634" y="1386" font-size="18" fill="#2E5285" font-weight="600" text-anchor="start">AuthGuard Related External Interaction</text>
+  <text x="634" y="1412" font-size="16" fill="#2E5285" font-weight="400" text-anchor="start">(corporate central auth source)</text>
+  <rect x="1250" y="1370" width="24" height="20" rx="3" fill="#FFF4E8" stroke="#A56F45" stroke-width="1.7"/>
+  <text x="1284" y="1386" font-size="18" fill="#854616" font-weight="600" text-anchor="start">Outside AuthGuard</text>
+  <text x="1284" y="1412" font-size="16" fill="#854616" font-weight="400" text-anchor="start">(independent native control)</text>
+  <text x="30" y="1448" font-size="16" fill="#435363" font-weight="400" text-anchor="start">Solid: runtime / dashed: management / dotted: state access. One Shared IAM DB with typed reader/writer arrows.</text>
+  <text x="30" y="1484" font-size="18" fill="#192B3A" font-weight="600" text-anchor="start">PEP (Policy Enforcement Point)</text>
+  <text x="30" y="1510" font-size="16" fill="#435363" font-weight="400" text-anchor="start">Executes allow/deny at Gateway or resource entry.</text>
+  <text x="600" y="1484" font-size="18" fill="#192B3A" font-weight="600" text-anchor="start">PDP (Policy Decision Point)</text>
+  <text x="600" y="1510" font-size="16" fill="#435363" font-weight="400" text-anchor="start">Evaluates API policy and bounded resource scope.</text>
+  <text x="1250" y="1484" font-size="18" fill="#192B3A" font-weight="600" text-anchor="start">JIT (Just-in-Time provisioning)</text>
+  <text x="1250" y="1510" font-size="16" fill="#435363" font-weight="400" text-anchor="start">Resolves/creates Principal and binding at verified login.</text>
+  <text x="30" y="1582" font-size="15" fill="#435363" font-weight="400" text-anchor="start">Planned: group admission / membership evaluation, durable policy revision / replica publication and scoped admin (see specification).</text>
+  <text x="30" y="1548" font-size="18" fill="#192B3A" font-weight="600" text-anchor="start">DSP: Digital Security Platform</text>
 </svg>
