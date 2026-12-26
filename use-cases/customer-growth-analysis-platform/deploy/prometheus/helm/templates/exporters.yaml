@@ -1,0 +1,109 @@
+{{- $name := printf "%s-database-exporters" .Release.Name }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+      annotations:
+        checksum/settings: {{ .Values | toJson | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 65534
+      initContainers:
+        - name: redis-credentials
+          image: {{ .Values.redis.passwordInitImage | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: [python, -c]
+          args:
+            - |
+              import json, os
+              from pathlib import Path
+
+              os.umask(0o027)
+              password = Path('/run/redis-secret/redis-password').read_text()
+              targets = json.loads(os.environ['REDIS_TARGETS'])
+              Path('/run/redis-credentials/passwords.json').write_text(
+                  json.dumps(dict.fromkeys(targets, password))
+              )
+          env:
+            - name: REDIS_TARGETS
+              value: {{ .Values.redis.targets | toJson | quote }}
+          volumeMounts:
+            - {name: redis-secret, mountPath: /run/redis-secret, readOnly: true}
+            - {name: redis-credentials, mountPath: /run/redis-credentials}
+      containers:
+        - name: redis-exporter
+          image: {{ .Values.redis.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args:
+            - --redis.addr=
+            - --redis.password-file=/run/redis-credentials/passwords.json
+            - --tls-ca-cert-file=/etc/telemetry-ca/ca.crt
+            - --is-cluster
+            - --connection-timeout=3s
+          ports:
+            - {name: redis, containerPort: 9121}
+          readinessProbe:
+            tcpSocket: {port: redis}
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {cpu: 250m, memory: 96Mi}
+          volumeMounts:
+            - {name: ca, mountPath: /etc/telemetry-ca, readOnly: true}
+            - {name: redis-credentials, mountPath: /run/redis-credentials, readOnly: true}
+        - name: postgres-exporter
+          image: {{ .Values.postgresql.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args:
+            - --no-collector.wal
+            - {{ printf "--datasource.uri=%s.%s.svc.cluster.local:5432/%s?sslmode=verify-full&sslrootcert=/etc/telemetry-ca/ca.crt" .Values.postgresql.service .Release.Namespace .Values.postgresql.database | quote }}
+            - --datasource.user-file=/run/postgres-secret/authguard-username
+            - --datasource.pass-file=/run/postgres-secret/authguard-password
+          ports:
+            - {name: postgres, containerPort: 9187}
+          readinessProbe:
+            tcpSocket: {port: postgres}
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {cpu: 250m, memory: 96Mi}
+          volumeMounts:
+            - {name: ca, mountPath: /etc/telemetry-ca, readOnly: true}
+            - {name: postgres-secret, mountPath: /run/postgres-secret, readOnly: true}
+      volumes:
+        - name: ca
+          secret:
+            secretName: {{ .Values.caSecretName }}
+            items:
+              - {key: ca.crt, path: ca.crt}
+        - name: redis-secret
+          secret:
+            secretName: {{ .Values.redis.secretName }}
+            items:
+              - {key: redis-password, path: redis-password}
+        - name: redis-credentials
+          emptyDir: {medium: Memory}
+        - name: postgres-secret
+          secret:
+            secretName: {{ .Values.postgresql.secretName }}
+            items:
+              - {key: authguard-username, path: authguard-username}
+              - {key: authguard-password, path: authguard-password}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ $name }}
+  ports:
+    - {name: redis, port: 9121, targetPort: redis}
+    - {name: postgres, port: 9187, targetPort: postgres}

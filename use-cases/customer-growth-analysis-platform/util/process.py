@@ -125,18 +125,25 @@ class E2EProcessHelper:
                 raise RuntimeError(f"{service} JSON-RPC {method} failed: {result}")
             return result["result"]
 
-        def _ensure_local_image(self, image: str) -> None:
+        def _inspect_local_image(self, image: str):
+            format_args = ("--format", "{{.Os}}/{{.Architecture}}", image)
             inspected = self._run(
-                (
-                    "docker",
-                    "image",
-                    "inspect",
-                    "--format",
-                    "{{.Os}}/{{.Architecture}}",
-                    image,
-                ),
+                ("docker", "image", "inspect", *format_args),
                 allowed_codes={0, 1, 125},
             )
+            expected = self.image_platform(image)
+            if inspected.passed and inspected.output.strip() != expected:
+                # An OCI index can have the requested variant without a tag-level architecture.
+                selected = self._run(
+                    ("docker", "image", "inspect", "--platform", expected, *format_args),
+                    allowed_codes={0, 1, 125},
+                )
+                if selected.passed:
+                    return selected
+            return inspected
+
+        def _ensure_local_image(self, image: str) -> None:
+            inspected = self._inspect_local_image(image)
             if (
                 inspected.return_code != 0
                 or inspected.output.strip() != self.image_platform(image)

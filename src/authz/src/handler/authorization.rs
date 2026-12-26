@@ -39,7 +39,6 @@ use authguard_common::utils::jwt as resign;
 use authguard_common::ResourceUrn;
 use authguard_common::{gateway_token, AuthenticatedPrincipalContext, IdentityError};
 
-const CHECK_ROUTE: &str = "envoy.service.auth.v3.Authorization/Check";
 const RESOLVE_SCOPE_ROUTE: &str = "authguard.access.v1.AccessContextService/ResolveScope";
 const SCOPE_TOKEN_PREFIX: &str = "ags_";
 const SCOPE_TOKEN_BYTES: usize = 32;
@@ -327,12 +326,9 @@ impl DefaultAuthorizationHandler {
                 );
             }
         };
-        self.metrics.record_authorization(
-            true,
-            "matched policy binding",
-            started.elapsed().as_secs_f64(),
-        );
-        self.metrics.record_http(CHECK_ROUTE, "gRPC", 200);
+        let seconds = started.elapsed().as_secs_f64();
+        self.metrics.record_authorization(true, "matched policy binding", seconds);
+        self.metrics.record_envoy_check(200, seconds);
         let ok = Self::allowed_http_response(
             &delivery,
             resign_token.as_deref(),
@@ -477,8 +473,9 @@ impl DefaultAuthorizationHandler {
         code: &str,
         message: &str,
     ) -> CheckResponse {
-        self.metrics.record_authorization(false, metric_reason, started.elapsed().as_secs_f64());
-        self.metrics.record_http(CHECK_ROUTE, "gRPC", status as u16);
+        let seconds = started.elapsed().as_secs_f64();
+        self.metrics.record_authorization(false, metric_reason, seconds);
+        self.metrics.record_envoy_check(status as u16, seconds);
         let grpc_status = match status {
             HttpStatusCode::Unauthorized => Status::unauthenticated(message),
             HttpStatusCode::BadRequest => Status::invalid_argument(message),
