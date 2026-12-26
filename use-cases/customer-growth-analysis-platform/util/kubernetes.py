@@ -296,7 +296,7 @@ class E2EKubernetesDeployer(E2EProcessHelper.Deployment):
                 raise RuntimeError(f"unsupported Kubernetes image loader: {self.kind}")
             if not self.ctr_command:
                 raise RuntimeError(f"{self.kind} image loader has no ctr command")
-            exporter = ("docker", "save", image)
+            exporter = ("docker", "save", "--platform", self.deployer.image_platform(image), image)
             importer = (
                 *self.ctr_command,
                 "-n",
@@ -319,17 +319,9 @@ class E2EKubernetesDeployer(E2EProcessHelper.Deployment):
 
         def validate_image(self, image: str) -> None:
             expected = self.deployer.image_platform(image)
-            actual = self.deployer._run(
-                (
-                    "docker",
-                    "image",
-                    "inspect",
-                    "--format",
-                    "{{.Os}}/{{.Architecture}}",
-                    image,
-                )
-            ).output.strip()
-            if actual != expected:
+            inspected = self.deployer._inspect_local_image(image)
+            actual = inspected.output.strip()
+            if not inspected.passed or actual != expected:
                 raise RuntimeError(
                     f"image {image} is {actual}, but the selected E2E platform is {expected}; pull or build the declared platform for this image"
                 )
@@ -471,38 +463,9 @@ class E2EKubernetesDeployer(E2EProcessHelper.Deployment):
         self._run(("kubectl", "get", "nodes"))
         self._local_image_loader()
 
-    def _ensure_local_image(self, image: str) -> None:
-        loader = self._local_image_loader()
-        inspected = self._run(
-            (
-                "docker",
-                "image",
-                "inspect",
-                "--format",
-                "{{.Os}}/{{.Architecture}}",
-                image,
-            ),
-            allowed_codes={0, 1, 125},
-        )
-        if (
-            inspected.return_code != 0
-            or inspected.output.strip() != self.image_platform(image)
-        ):
-            self._pull_image(image)
-
     def _import_image(self, image: str) -> None:
         loader = self._local_image_loader()
-        inspected = self._run(
-            (
-                "docker",
-                "image",
-                "inspect",
-                "--format",
-                "{{.Os}}/{{.Architecture}}",
-                image,
-            ),
-            allowed_codes={0, 1, 125},
-        )
+        inspected = self._inspect_local_image(image)
         if (
             inspected.return_code != 0
             or inspected.output.strip() != self.image_platform(image)
