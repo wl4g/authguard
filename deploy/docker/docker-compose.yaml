@@ -38,6 +38,7 @@ services:
     - ${AUTHGUARD_AUTHN_ENV_FILE:-./authn.env}:/run/secret/authguard/authn.env:ro
     - ./config/authguard-entrypoint.sh:/etc/authguard-entrypoint.sh:ro
     - ${AUTHGUARD_CONFIG_FILE:-./config/authguard.yaml}:/etc/authguard/authguard.yaml:ro
+    - ../../etc/authguard.yaml:/etc/authguard/base.yaml:ro
     depends_on:
       redis:
         condition: service_healthy
@@ -59,14 +60,15 @@ services:
       SSL_CERT_FILE: /tmp/authguard-ca.crt
       AUTHGUARD__MGMT__OTEL__ENABLED: ${AUTHGUARD_OTEL_ENABLED:-true}
       AUTHGUARD__MGMT__OTEL__ENDPOINT: ${AUTHGUARD_OTEL_ENDPOINT:-https://jaeger:4317}
-      AUTHGUARD__AUTHZ__SYSTEM_MANIFEST: /etc/authz/manifest/authguard-authz.v1.policy.yaml
+      AUTHGUARD__AUTHZ__SYSTEM_MANIFEST: /etc/authz/manifests/authguard-authz.v1.policy.yaml
       AUTHGUARD__AUTHZ__POLICY__ENVIRONMENT: ${AUTHGUARD_ENVIRONMENT:-dev}
     volumes:
     - ${AUTHGUARD_AUTHZ_ENV_FILE:-./authz.env}:/run/secret/authguard/authz.env:ro
-    - ${AUTHGUARD_SYSTEM_MANIFEST_FILE:-../../etc/authz/manifest/authguard-authz.v1.policy.yaml}:/etc/authz/manifest/authguard-authz.v1.policy.yaml:ro
-    - ${AUTHGUARD_SYSTEM_BINDING_MANIFEST_FILE:-../../etc/authz/manifest/authguard-authz.v1.binding.yaml}:/etc/authz/manifest/authguard-authz.v1.binding.yaml:ro
+    - ${AUTHGUARD_SYSTEM_MANIFEST_FILE:-../../etc/authz/manifests/authguard-authz.v1.policy.yaml}:/etc/authz/manifests/authguard-authz.v1.policy.yaml:ro
+    - ${AUTHGUARD_SYSTEM_BINDING_MANIFEST_FILE:-../../etc/authz/manifests/authguard-authz.v1.binding.yaml}:/etc/authz/manifests/authguard-authz.v1.binding.yaml:ro
     - ./config/authguard-entrypoint.sh:/etc/authguard-entrypoint.sh:ro
     - ${AUTHGUARD_CONFIG_FILE:-./config/authguard.yaml}:/etc/authguard/authguard.yaml:ro
+    - ../../etc/authguard.yaml:/etc/authguard/base.yaml:ro
     depends_on:
       redis:
         condition: service_healthy

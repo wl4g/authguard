@@ -1,7 +1,7 @@
 //! One strongly typed product configuration shared by `AuthN` and `AuthZ`.
 //!
 //! Startup precedence is Spring Boot-like and uses schema-agnostic YAML traversal:
-//! built-in defaults < authguard.yaml < AUTHGUARD__... environment values.
+//! built-in defaults < optional base YAML < selected YAML < AUTHGUARD__... overrides.
 //! Double underscores address arbitrary nested properties, for example
 //! `AUTHGUARD__AUTHN__CANONICAL__TOKEN__AUDIENCE` and
 //! `AUTHGUARD__STORAGE__POSTGRES__MAX_CONNECTIONS`.
@@ -13,9 +13,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use anyhow::{bail, Context as _};
-#[cfg(test)]
-use config::FileFormat;
-use config::{Config, File};
+use config::{Config, File, FileFormat};
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
@@ -265,6 +263,7 @@ pub struct CanonicalAuthnProperties {
     #[serde(with = "humantime_serde")]
     pub challenge_ttl: Duration,
     pub token: TokenProperties,
+    pub http_params: super::HttpAuthenticationProperties,
 }
 
 impl Default for CanonicalAuthnProperties {
@@ -273,6 +272,7 @@ impl Default for CanonicalAuthnProperties {
             account_linking: AccountLinkingProperties::default(),
             challenge_ttl: Duration::from_mins(5),
             token: TokenProperties::default(),
+            http_params: super::HttpAuthenticationProperties::default(),
         }
     }
 }
@@ -420,6 +420,7 @@ pub struct ApplicationThemeProperties {
 pub struct StandaloneAuthnProperties {
     pub password: PasswordAuthnProperties,
     pub oidc_server: super::OidcAuthnProperties,
+    pub saml2_server: super::Saml2AuthnProperties,
     pub wallet: WalletAuthnProperties,
     pub webauthn: WebauthnProperties,
     pub mobile: super::MobileAuthnProperties,
@@ -1297,6 +1298,7 @@ impl AppConfigProperties {
         validate_principal_discovery(&self.authz.principal_discovery)?;
         self.authz.policy.validate()?;
         validate_resign(&self.authn.resign)?;
+        self.authn.canonical.http_params.validate()?;
         validate_storage(&self.storage)?;
         validate_cache(&self.cache)?;
         Ok(())
@@ -1465,6 +1467,7 @@ fn validate_cache(cache: &CacheProperties) -> anyhow::Result<()> {
 }
 
 fn validate_authn(authn: &AuthnProperties, cache: &CacheProperties) -> anyhow::Result<()> {
+    authn.canonical.http_params.validate()?;
     if authn.standalone.password.enabled {
         let registration = &authn.standalone.password.registration;
         registration.validate()?;
@@ -1503,6 +1506,7 @@ fn validate_authn(authn: &AuthnProperties, cache: &CacheProperties) -> anyhow::R
         );
     }
     authn.standalone.oidc_server.validate(&authn.canonical.token)?;
+    authn.standalone.saml2_server.validate(&authn.canonical.token)?;
     authn.standalone.mobile.validate()?;
     if authn.canonical.challenge_ttl.is_zero()
         || authn.canonical.challenge_ttl > Duration::from_mins(15)
@@ -1523,8 +1527,9 @@ fn validate_authn(authn: &AuthnProperties, cache: &CacheProperties) -> anyhow::R
                         .is_ok_and(|address| address.is_loopback())
             })
         });
-    let native_challenges =
-        authn.standalone.oidc_server.enabled || authn.standalone.password.totp.enabled;
+    let native_challenges = authn.standalone.oidc_server.enabled
+        || authn.standalone.saml2_server.enabled
+        || authn.standalone.password.totp.enabled;
     if (needs_challenge_store || native_challenges) && !loopback_cache {
         if !matches!(cache.provider.to_ascii_lowercase().as_str(), "redis" | "redis_cluster") {
             bail!("interactive AuthN flows require cache.provider=Redis for one-time challenges");
@@ -1844,13 +1849,39 @@ fn validate_endpoint_path(name: &str, path: &str) -> anyhow::Result<()> {
 }
 
 fn merged_yaml(file: &Path) -> anyhow::Result<serde_yaml::Value> {
-    Config::builder()
-        .add_source(Config::try_from(&AppConfigProperties::default())?)
-        .add_source(File::from(file).required(true))
-        .build()
-        .context("merge AuthGuard defaults and YAML")?
+    yaml_config(file, true)?
         .try_deserialize::<serde_yaml::Value>()
         .context("materialize AuthGuard YAML")
+}
+
+fn yaml_config(file: &Path, include_defaults: bool) -> anyhow::Result<Config> {
+    let contents = std::fs::read_to_string(file)
+        .with_context(|| format!("read AuthGuard configuration {}", file.display()))?;
+    let mut document: serde_yaml::Value = serde_yaml::from_str(&contents)
+        .with_context(|| format!("parse AuthGuard configuration {}", file.display()))?;
+    let mut builder = Config::builder();
+    if include_defaults {
+        builder = builder.add_source(Config::try_from(&AppConfigProperties::default())?);
+    }
+    let overlay;
+    let source = if let Some(base) =
+        document.as_mapping_mut().and_then(|mapping| mapping.remove("extends"))
+    {
+        let base = base
+            .as_str()
+            .filter(|path| !path.trim().is_empty())
+            .context("configuration extends must name a base YAML file")?;
+        let parent = file.parent().unwrap_or_else(|| Path::new("."));
+        builder = builder.add_source(File::from(parent.join(base)).required(true));
+        overlay = serde_yaml::to_string(&document)?;
+        &overlay
+    } else {
+        &contents
+    };
+    builder
+        .add_source(File::from_str(source, FileFormat::Yaml))
+        .build()
+        .with_context(|| format!("merge AuthGuard configuration {}", file.display()))
 }
 
 fn apply_environment_overrides(root: &mut serde_yaml::Value) -> anyhow::Result<()> {
@@ -2144,10 +2175,7 @@ impl AppConfigProperties {
     ///
     /// Returns an error when the YAML cannot be read, decoded, or validated.
     pub fn from_file(path: impl AsRef<Path>) -> anyhow::Result<Self> {
-        let mut config = Config::builder()
-            .add_source(File::from(path.as_ref()).required(true))
-            .build()?
-            .try_deserialize::<Self>()?;
+        let mut config = yaml_config(path.as_ref(), false)?.try_deserialize::<Self>()?;
         config.resolve_system_manifest(path.as_ref());
         config.validate()?;
         Ok(config)
@@ -2181,7 +2209,38 @@ impl ResignProperties {
     }
 }
 
+// Literal loopback origins support local development; public issuers and redirects require TLS.
+pub(super) fn secure_browser_origin(url: &reqwest::Url) -> bool {
+    url.scheme() == "https"
+        || url.scheme() == "http"
+            && url.host_str().is_some_and(|host| {
+                host == "localhost"
+                    || host
+                        .trim_matches(['[', ']'])
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+            })
+}
+
 impl TokenProperties {
+    pub(super) fn browser_issuer(&self) -> anyhow::Result<reqwest::Url> {
+        let issuer =
+            reqwest::Url::parse(&self.issuer).context("canonical issuer must be an HTTPS URL")?;
+        if !secure_browser_origin(&issuer)
+            || issuer.host_str().is_none()
+            || !issuer.username().is_empty()
+            || issuer.password().is_some()
+            || issuer.query().is_some()
+            || issuer.fragment().is_some()
+            || issuer.path() != "/"
+        {
+            bail!(
+                "canonical issuer must be an HTTPS origin without credentials, query or fragment"
+            );
+        }
+        Ok(issuer)
+    }
+
     /// Decodes optional base64 canonical token signing material.
     ///
     /// # Errors

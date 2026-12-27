@@ -14,7 +14,7 @@ use self::meta::MetaRouter;
 use self::standalone::wallet::WalletStandaloneRouter;
 use self::standalone::{
     mobile::MobileStandaloneRouter, oidc::OidcStandaloneRouter, password::PasswordStandaloneRouter,
-    webauthn::WebauthnStandaloneRouter,
+    saml2::Saml2StandaloneRouter, webauthn::WebauthnStandaloneRouter,
 };
 use crate::handler::federation::{
     ldap::LdapFederationHandler, oauth2::OAuth2LikeFederationHandler, oidc::OidcFederationHandler,
@@ -24,7 +24,7 @@ use crate::handler::federation::{
 use crate::handler::standalone::wallet::WalletStandaloneHandler;
 use crate::handler::standalone::{
     mobile::MobileLinkHandler, oidc::OidcStandaloneHandler, password::PasswordStandaloneHandler,
-    webauthn::WebauthnStandaloneHandler,
+    saml2::Saml2StandaloneHandler, webauthn::WebauthnStandaloneHandler,
 };
 use crate::server::AuthnServer;
 use authguard_common::apm::{propagate_http_trace_context, AuthnMetrics};
@@ -52,6 +52,7 @@ impl AuthnRoutes {
         let federated_saml2 = Saml2FederationHandler::init(metrics.clone(), server).await?;
         let standalone_password = PasswordStandaloneHandler::init(server)?;
         let standalone_oidc = OidcStandaloneHandler::init(server, metrics.clone())?;
+        let standalone_saml2 = Saml2StandaloneHandler::init(server)?;
         let standalone_webauthn = WebauthnStandaloneHandler::init(server)?;
         let standalone_mobile = MobileLinkHandler::init(server)?;
         #[cfg(feature = "web3")]
@@ -61,6 +62,7 @@ impl AuthnRoutes {
             server.oidc.clone(),
             server.principals.repository.clone(),
             server.federation.clone(),
+            server.dynamic_federation,
         );
         if let Some(handler) = federated_ldap {
             routes = routes.merge(LdapFederationRouter::router(handler));
@@ -82,6 +84,9 @@ impl AuthnRoutes {
         if let Some(server) = standalone_oidc {
             routes = routes.merge(OidcStandaloneRouter::jwks_router(server.oidc.clone()));
             routes = routes.merge(OidcStandaloneRouter::router(server));
+        }
+        if let Some(handler) = standalone_saml2 {
+            routes = routes.merge(Saml2StandaloneRouter::router(handler));
         }
         if let Some(handler) = standalone_webauthn {
             routes = routes.merge(WebauthnStandaloneRouter::router(handler));

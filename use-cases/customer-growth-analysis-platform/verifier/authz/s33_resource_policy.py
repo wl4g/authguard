@@ -136,7 +136,7 @@ class E2ES33ResourcePolicyVerifier(AuthnProtocolVerifier):
     def chart_catalog(self):
         root = E2EOtherDefinitions.PROJECT_ROOT
         chart = root / "deploy/helm/authguard"
-        base = (root / "etc/authz/manifest/authguard-authz.v1.policy.yaml").read_text()
+        base = (root / "etc/authz/manifests/authguard-authz.v1.policy.yaml").read_text()
         override = base.replace("authn.metadata.get", "authn.metadata.contract")
 
         def render(source):
@@ -153,7 +153,7 @@ class E2ES33ResourcePolicyVerifier(AuthnProtocolVerifier):
         with tempfile.TemporaryDirectory() as directory:
             changed_chart = Path(directory) / "authguard"
             shutil.copytree(chart, changed_chart)
-            override_path = changed_chart / "files/manifest/authguard-authz.v1.policy.yaml"
+            override_path = changed_chart / "files/manifests/authguard-authz.v1.policy.yaml"
             override_path.unlink()
             override_path.write_text(override)
             second = render(changed_chart)
@@ -197,19 +197,19 @@ class E2ES33ResourcePolicyVerifier(AuthnProtocolVerifier):
         )
         pod = authz["spec"]["template"]["spec"]
         assert any(
-            mount["mountPath"] == "/etc/authz/manifest/authguard-authz.v1.policy.yaml"
+            mount["mountPath"] == "/etc/authz/manifests/authguard-authz.v1.policy.yaml"
             and mount["subPath"] == "authguard-authz.v1.policy.yaml"
             for mount in pod["containers"][0]["volumeMounts"]
         )
         assert any(
             env["name"] == "AUTHGUARD__AUTHZ__SYSTEM_MANIFEST"
-            and env["value"] == "/etc/authz/manifest/authguard-authz.v1.policy.yaml"
+            and env["value"] == "/etc/authz/manifests/authguard-authz.v1.policy.yaml"
             for env in pod["containers"][0]["env"]
         )
 
     def base_catalog(self, config):
         base = yaml.safe_load(
-            (E2EOtherDefinitions.PROJECT_ROOT / "etc/authz/manifest/authguard-authz.v1.policy.yaml").read_text()
+            (E2EOtherDefinitions.PROJECT_ROOT / "etc/authz/manifests/authguard-authz.v1.policy.yaml").read_text()
         )
         with E2EAuthguardConfig.temporary(self, config):
             status, published = self.admin("/api/v1/policy?published=true")

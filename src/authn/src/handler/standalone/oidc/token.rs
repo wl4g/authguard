@@ -130,10 +130,11 @@ impl OidcStandaloneHandler {
         body["expires_in"] = json!(expires_in);
         let cookie = (client.browser_session && session.principal.kind == PrincipalKind::User)
             .then_some((access_token.as_str(), expires_in));
-        OidcStandaloneHandler::token_response(body, cookie)
+        OidcStandaloneHandler::token_response(&tokens.http_params().access_cookie, body, cookie)
     }
 
     fn token_response(
+        cookie_name: &str,
         body: serde_json::Value,
         cookie: Option<(&str, u64)>,
     ) -> Result<Response, OidcError> {
@@ -143,12 +144,8 @@ impl OidcStandaloneHandler {
         if let Some((access_token, expires_in)) = cookie {
             response.headers_mut().append(
                 header::SET_COOKIE,
-                crate::handler::LoginResponse::cookie(
-                    crate::handler::TOKEN_COOKIE,
-                    access_token,
-                    expires_in,
-                )
-                .map_err(|_| OidcError::unavailable())?,
+                crate::handler::LoginResponse::cookie(cookie_name, access_token, expires_in)
+                    .map_err(|_| OidcError::unavailable())?,
             );
         }
         Ok(response)

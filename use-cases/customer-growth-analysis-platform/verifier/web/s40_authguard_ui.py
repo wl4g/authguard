@@ -160,8 +160,8 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
             )
         required = [
             "login-password-submit",
-            "login-webauthn",
-            "login-wallet",
+            "login-method-passkey",
+            "login-method-wallet",
             "login-provider-github",
             "login-provider-google",
             "login-provider-wechat",
@@ -425,6 +425,7 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
         self._wait_for_login()
         page.goto(f"{UI_ORIGIN}/login", wait_until="domcontentloaded")
         self._wait_for_login()
+        page.get_by_test_id("login-method-passkey").click()
         page.get_by_test_id("login-id").fill(self.standalone_login)
         page.get_by_test_id("login-webauthn").click()
         page.wait_for_url(re.compile(f"^{re.escape(UI_ORIGIN)}/?$"), timeout=20000)
@@ -442,6 +443,7 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
         page.get_by_test_id("authguard-profile-trigger").click()
         page.get_by_test_id("sign-out").click()
         self._wait_for_login()
+        page.get_by_test_id("login-method-wallet").click()
         page.get_by_test_id("login-wallet").click()
         page.wait_for_url(re.compile(f"^{re.escape(UI_ORIGIN)}/?$"), timeout=20000)
         expect(page.get_by_test_id("authentication-amr")).to_have_text(
@@ -492,7 +494,6 @@ class E2ES40AuthguardUiVerifier(BaseVerifier):
 
     def _fill_standalone_credentials(self) -> None:
         page = self.browser_page
-        page.get_by_test_id("login-password-source").select_option("standalone")
         page.get_by_test_id("login-id").fill(self.standalone_login)
         page.get_by_test_id("login-password").fill(self.standalone_password)
         page.get_by_test_id("login-totp").fill(self._next_totp())

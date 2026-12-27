@@ -210,3 +210,8 @@ CREATE INDEX IF NOT EXISTS idx_iam_federation_provider_tenant_protocol
     ON iam_authn_federation_provider(tenant_id, protocol);
 CREATE INDEX IF NOT EXISTS idx_iam_federation_provider_enabled
     ON iam_authn_federation_provider(enabled);
+
+-- A tenant may activate one enterprise OIDC or SAML IdP.
+CREATE UNIQUE INDEX uq_iam_federation_provider_enabled_tenant_sso
+    ON iam_authn_federation_provider(trim(tenant_id))
+    WHERE enabled = TRUE AND protocol IN ('oidc', 'saml2');

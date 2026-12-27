@@ -67,11 +67,12 @@ impl TryFrom<StoredProvider> for FederationProvider {
 pub struct FederationRoute {
     pub id: String,
     pub protocol: String,
+    pub display_name: String,
 }
 
 #[derive(Debug, Error)]
 pub enum FederationRepositoryError {
-    #[error("the provider ID or email domain is already registered")]
+    #[error("the provider ID, email domain, or enabled tenant SSO registration conflicts")]
     Conflict,
     #[error("the provider changed during the operation")]
     Stale,
@@ -119,7 +120,7 @@ macro_rules! impl_repository {
         #[async_trait]
         impl FederationRepository for $repository {
             async fn discover(&self, domain: &str) -> Result<Option<FederationRoute>, FederationRepositoryError> {
-                Ok(sqlx::query_as("SELECT name AS id, protocol FROM iam_authn_federation_provider WHERE email_domain = $1 AND enabled = TRUE")
+                Ok(sqlx::query_as("SELECT name AS id, protocol, display_name FROM iam_authn_federation_provider WHERE email_domain = $1 AND enabled = TRUE")
                     .bind(domain)
                     .fetch_optional(&self.pool)
                     .await?)

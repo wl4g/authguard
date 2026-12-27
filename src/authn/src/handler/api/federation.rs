@@ -217,7 +217,7 @@ impl FederationHandler {
         let now = Utc::now();
         Ok(FederationProvider {
             id,
-            tenant_id: request.tenant_id,
+            tenant_id: request.tenant_id.trim().to_string(),
             protocol: request.protocol,
             enabled: request.enabled,
             email_domain,
@@ -296,9 +296,9 @@ impl FederationHandler {
 
     fn repository_error(error: &FederationRepositoryError) -> ApiError {
         match error {
-            FederationRepositoryError::Conflict => {
-                ApiError::conflict("the provider id or email domain is already registered")
-            }
+            FederationRepositoryError::Conflict => ApiError::conflict(
+                "the provider id, email domain, or enabled tenant SSO registration conflicts",
+            ),
             FederationRepositoryError::Stale => {
                 ApiError::conflict("the provider changed during the operation")
             }

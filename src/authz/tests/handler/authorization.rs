@@ -4,6 +4,7 @@ use opentelemetry_sdk::propagation::TraceContextPropagator;
 use tonic::metadata::MetadataMap;
 
 use super::{DefaultAuthorizationHandler, GrpcTraceContext};
+use authguard_common::config::HttpAuthenticationProperties;
 use authguard_common::AuthenticatedPrincipalContext;
 
 const GRPC_TRACE_ID: &str = "11111111111111111111111111111111";
@@ -153,17 +154,29 @@ fn gateway_credentials_do_not_cross_the_business_cookie_boundary() {
         source_ip: None,
         secure_transport: Some(true),
     };
-    assert_eq!(request.business_cookies(), None);
+    let http = HttpAuthenticationProperties::default();
+    assert_eq!(request.business_cookies(&http), None);
     request.headers.insert("cookie", HeaderValue::from_static("authguard_token=canonical; business_session=keep; authguard_sso=as-session; preference=dark"));
     assert_eq!(
-        request.business_cookies().as_deref(),
+        request.business_cookies(&http).as_deref(),
         Some("business_session=keep; preference=dark")
     );
     request.headers.insert(
         "cookie",
         HeaderValue::from_static("authguard_token=canonical; authguard_flow=one-use"),
     );
-    assert_eq!(request.business_cookies().as_deref(), Some(""));
+    assert_eq!(request.business_cookies(&http).as_deref(), Some(""));
+    let http = HttpAuthenticationProperties {
+        access_cookie: "access".into(),
+        sso_cookie: "sso".into(),
+        interaction_cookie_prefix: "flow_".into(),
+        federation_cookie_prefix: "federation_".into(),
+        ..http
+    };
+    request.headers.insert("cookie", HeaderValue::from_static(
+        "access=canonical; sso=session; flow_ab=opaque; federation_cd=opaque; authguard_sso=old; app=keep",
+    ));
+    assert_eq!(request.business_cookies(&http).as_deref(), Some("app=keep"));
 }
 
 struct SelfTestData;

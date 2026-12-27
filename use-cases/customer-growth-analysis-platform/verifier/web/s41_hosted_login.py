@@ -410,7 +410,6 @@ class E2ES41HostedLoginVerifier(BaseVerifier):
         expect(
             page.get_by_role("heading", name="Sign in to Customer Growth")
         ).to_be_visible()
-        page.get_by_test_id("login-password-source").select_option("standalone")
         page.get_by_test_id("login-id").fill(self.login)
         page.get_by_test_id("login-password").fill(self.password)
         page.get_by_test_id("login-totp").fill(self._next_totp())
@@ -463,6 +462,7 @@ class E2ES41HostedLoginVerifier(BaseVerifier):
             wait_until="domcontentloaded",
         )
         expect(page.get_by_test_id("register-webauthn")).to_have_count(0)
+        page.get_by_test_id("login-method-passkey").click()
         page.get_by_test_id("login-id").fill(self.login)
         page.get_by_test_id("login-webauthn").click()
         page.wait_for_url(
@@ -501,6 +501,7 @@ class E2ES41HostedLoginVerifier(BaseVerifier):
             f"https://{E2EOtherDefinitions.AUTHN_BROWSER_HOST}:8082/auth/login?return_to=/workflows/wallet",
             wait_until="domcontentloaded",
         )
+        page.get_by_test_id("login-method-wallet").click()
         page.get_by_test_id("login-wallet").click()
         page.wait_for_url(
             re.compile(
@@ -518,7 +519,6 @@ class E2ES41HostedLoginVerifier(BaseVerifier):
             f"https://{E2EOtherDefinitions.AUTHN_BROWSER_HOST}:8082/auth/login?return_to=/workflows/logout-proof",
             wait_until="domcontentloaded",
         )
-        page.get_by_test_id("login-password-source").select_option("standalone")
         page.get_by_test_id("login-id").fill(self.login)
         page.get_by_test_id("login-password").fill(self.password)
         page.get_by_test_id("login-totp").fill(self._next_totp())
@@ -610,7 +610,6 @@ class E2ES41HostedLoginVerifier(BaseVerifier):
         expect(page.locator(".authguard-login-card")).to_have_attribute(
             "aria-busy", "false"
         )
-        page.get_by_test_id("login-password-source").select_option("standalone")
         page.get_by_test_id("login-id").fill(self.login)
         page.get_by_test_id("login-password").fill(self.password)
         page.get_by_test_id("login-totp").fill(self._next_totp())

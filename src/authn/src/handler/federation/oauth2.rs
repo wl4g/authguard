@@ -3,7 +3,7 @@
 use crate::provider::principal::PrincipalProvider;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use authguard_common::apm::AuthnMetrics;
 use authguard_common::cache::ICache;
@@ -30,7 +30,6 @@ pub(crate) struct OAuth2LikeFederationHandler {
     challenges: Arc<dyn ICache>,
     oidc: Arc<OidcIssuer>,
     principals: Arc<PrincipalProvider>,
-    challenge_ttl: Duration,
     metrics: AuthnMetrics,
 }
 
@@ -59,7 +58,6 @@ impl OAuth2LikeFederationHandler {
             challenges,
             oidc: server.oidc.clone(),
             principals: server.principals.clone(),
-            challenge_ttl: config.canonical.challenge_ttl,
             metrics,
         }))
     }
@@ -123,7 +121,7 @@ impl OAuth2LikeFederationHandler {
                 provider,
                 &server,
                 state.challenges.as_ref(),
-                state.challenge_ttl,
+                &state.oidc,
                 return_uri,
                 link_principal_id,
             )
@@ -147,6 +145,7 @@ impl OAuth2LikeFederationHandler {
                 &query.state,
                 &headers,
                 &provider,
+                &state.oidc.http_params().federation_cookie_prefix,
             )
             .await?;
             let server = ProviderRegistration::lookup(
@@ -169,9 +168,9 @@ impl OAuth2LikeFederationHandler {
                 state.principals.resolve_login(&authentication, PrincipalKind::User).await
             }
             .map_err(ApiError::authentication)?;
-            let response =
-                LoginResponse::federated(&authentication, issued, &state.oidc, flow.return_uri)?;
-            let mut response = response.into_redirect()?;
+            let mut response =
+                LoginResponse::federated(&authentication, issued, &state.oidc, flow.return_uri)?
+                    .into_redirect();
             response.headers_mut().append(
                 axum::http::header::SET_COOKIE,
                 crate::handler::LoginResponse::cookie(&cookie_name, "", 0)?,

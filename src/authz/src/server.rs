@@ -108,6 +108,7 @@ impl AuthzServer {
         employee_apis: Option<Router>,
     ) -> Router {
         let routes = ApiRoutes::new(policy, principals, Some(config.server.authz.api_key.clone()))
+            .with_bearer_realm(&config.authn.canonical.http_params.api_realm)
             .with_registration(config)
             .with_employee_apis(employee_apis)
             .router();
@@ -312,7 +313,8 @@ impl AuthzServer {
                 .context("configure direct access-context signing key")?,
             resign,
         )
-        .with_backend_apps(&config.backend_apps);
+        .with_backend_apps(&config.backend_apps)
+        .with_http_authentication(config.authn.canonical.http_params.clone());
         Ok(Self { policy, principals, authorization, cache, metrics, employee_apis })
     }
 

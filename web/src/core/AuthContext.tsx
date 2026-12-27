@@ -11,7 +11,7 @@ type AuthValue = {
 const AuthContext = createContext<AuthValue | null>(null)
 
 export function AuthProvider({ children, authguard_access_token = '' }: { children: ReactNode; authguard_access_token?: string }) {
-  // Browser authentication is delivered in the HttpOnly authguard_token
+  // AuthN delivers browser authentication in the configured HttpOnly access
   // cookie. Keep only display state in memory; never persist a JWT in Web
   // storage or share it between SPAs.
   const [authentication, setAuthentication] = useState<LoginResponse | null>(null)

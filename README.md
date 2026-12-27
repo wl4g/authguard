@@ -1,5 +1,14 @@
 # AuthGuard
 
+> - AuthGuard is a general-purpose IAM platform for unified Authentication and Row-Level resource Authorization (Based RFC-8141 URN).
+> - AuthN maps identities from local, federated, and workload authentication to a
+canonical Principal and provides OIDC and SAML 2.0 authentication to client
+applications. For each protected request, Envoy Gateway calls AuthZ to evaluate
+policy conditions and enforces its decision as the policy enforcement point
+(PEP). The business SDK applies the authorized scope to SQL reads and writes.
+
+[See row-level authorization](#same-api-different-rows) · [Try locally](#quick-start) · [Protect your API](#protect-a-business-service) · [Compare IAM platforms](docs/advantages/IAM-Comparison.md) · [简体中文](README_ZH.md)
+
 [![Build & Test](https://github.com/wl4g/authguard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/wl4g/authguard/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-1.99.1-000000?logo=rust)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](./LICENSE)
@@ -9,39 +18,57 @@
 [![CAIP](https://img.shields.io/badge/wallet-CAIP%20%2F%20SIWX-6C5CE7)](https://standards.chainagnostic.org/CAIPs/caip-122)
 [![Helm](https://img.shields.io/badge/deploy-Helm-0F1689?logo=helm)](https://helm.sh/)
 
-A Rust authentication and resource-authorization platform for microservices.
-Supports human and workload identities, enterprise SSO, standalone credentials,
-passkeys, and wallet authentication.
+## Same API, different rows
 
-## Features
+In the Customer Growth reference application, readers and editors share the same
+job API and PostgreSQL table. Scenario 31 asserts these results in Go, Rust, Python,
+Spring JDBC, and Spring JPA.
 
-- **Authentication** — OAuth2/OIDC, standalone/LDAP password login, TOTP,
-  WebAuthn/passkeys, and CAIP/SIWX wallets for EVM, Solana, and Bitcoin.
-- **Account linking** — one stable Principal across approved login methods.
-- **Hosted Login** — application branding, account security, and static themes.
-- **Resource authorization** — Envoy integration, API policy, and SQL/object scopes.
-- **Enterprise integration** — Keycloak, LDAP/custom directory discovery, and
-  SCIM subset ingestion.
-- **Administration** — multilingual React Dashboard and `authguard console`.
-- **SDKs** — Rust, Go, Java, and Python.
-- **Operations and verification** — PostgreSQL/SQLite, Redis, Prometheus/OTel,
-  Docker/Helm, and API/UI end-to-end suites.
+| Request to the Retention Analytics project | Expected result |
+| --- | --- |
+| List jobs as a reader with project-wide read access | HTTP 200, job IDs `1, 2, 6` |
+| List the same jobs as an editor with selected read grants and an explicit deny on the VIP audit job | HTTP 200, job IDs `1, 6` |
+| Update job `1` as the reader | HTTP 403, the job remains `READY` |
+
+[Business case and reproducible checks](use-cases/customer-growth-analysis-platform/README.md#same-api-different-rows) · [Scenario 31 assertions](use-cases/customer-growth-analysis-platform/verifier/authz/s31_gateway_authorization.py)
 
 ## Architecture
 
-![AuthGuard logical overview](docs/architecture/assets/authguard-authn-authz-logical.jpg)
+[![AuthGuard request architecture from identity federation through API authorization to scoped SQL](docs/architecture/assets/authguard-authn-authz-overview.svg)](docs/architecture/assets/authguard-authn-authz-overview.svg)
 
-[Physical call diagram](docs/architecture/assets/authguard-authn-authz-architecture.jpg)
+AuthZ maps a protected request to a named action and a hierarchical resource
+such as `urn:iam:default:crm:customer:stores/nyc/customers/123`.
+Policies and bindings govern which Principals can act on it, with conditions such as
+source IP, time window, or verified identity claims. The SDK verifies the
+request-bound scope and compiles its allowed and denied resources using
+application-owned column mappings and bound SQL parameters.
+[URN syntax (RFC 8141)](https://www.rfc-editor.org/rfc/rfc8141.html#section-2) · [Resource policy](docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#resource-policy) · [Scope delivery and enforcement](docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#scope-enforcement)
 
-[Overview](docs/architecture/overview.md) · [中文](docs/architecture/overview_ZH.md)
+[Architecture overview](docs/index.md#architecture) · [中文](docs/index_ZH.md#architecture) · [Logical diagram](docs/architecture/assets/authguard-authn-authz-logical.jpg) · [Physical call diagram](docs/architecture/assets/authguard-authn-authz-architecture.jpg)
 
-[Design specification](docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md) · [中文](docs/architecture/Authguard-AuthN-AuthZ-Whitepaper_ZH.md)
+## Features
 
-[Responsibility matrix](docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#access-matrix) · [Implementation status](docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#reference-implementation)
+| Integration role | Supported capabilities |
+| --- | --- |
+| **Downstream OAuth 2.0 / OpenID Connect server** | Discovery, Authorization Code with S256 PKCE for users, and `client_credentials` with `private_key_jwt` for registered workloads |
+| **Downstream SAML 2.0 identity provider (IdP)** | SP-initiated browser SSO with IdP metadata and signed assertions. Enable `authn.standalone.saml2_server` and register each SP. |
+| **Upstream identity federation** | AuthGuard connects as an OIDC/OAuth 2.0 client or SAML 2.0 service provider and supports LDAP user bind. Keep your enterprise IdP and map verified identities to stable Principals. |
+| **Local sign-in** | Password with optional TOTP, WebAuthn/passkeys, and optional CAIP/SIWX wallet sign-in for EVM, Solana, and Bitcoin with the `web3` build feature |
 
-[Identity lifecycle (JIT / pre-authorization / SCIM)](docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#identity-lifecycle) · [Terminology](docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#terminology)
+- **Resource grants and approvals.** Assign policy and role bindings with explicit deny rules, or enable employee resource requests, scoped reviewer delegation, and expiring approvals.
+- **Identity lifecycle.** Link approved identities, discover directory users for pre-authorization, and ingest a supported subset of SCIM users and groups.
+- **Application integration.** Brand the Hosted Login, use the standalone Dashboard or embed React pages, and enforce data scopes with Rust, Go, Java, or Python SDKs.
+- **Deployment and operations.** Use Docker Compose or Helm, PostgreSQL or SQLite, Redis, and Prometheus/OpenTelemetry.
+
+[Identity protocols and configuration](docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#identity-protocols)
 
 ## Quick Start
+
+- [See the row-level results](use-cases/customer-growth-analysis-platform/README.md#same-api-different-rows) and find the existing runner scenario for the full gateway-to-database path.
+- [Try Docker Compose](deploy/docker/README.md) to configure login and check a protected route. The example includes credential setup and cleanup.
+- [Choose how to integrate](docs/index.md#get-started) for a standalone deployment, a shared AuthGuard instance, or an existing enterprise IdP.
+
+## Develop and test from source
 
 ### Requirements
 
@@ -206,9 +233,18 @@ authguard console status
 
 ### Protect a business service
 
-Native user/workload authentication uses `/auth/authorize` and `/auth/token`: users use
-Authorization Code + S256 PKCE; workloads use registered client credentials. See the
-[configuration, credential rotation and SDK guide](docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#native-oidc).
+1. Register the business host and protected route in the gateway and AuthGuard
+   configuration. [Route and policy setup](deploy/helm/authguard/README.md#employee-resource-policy)
+2. Define the route's action and resource in a Policy, then assign it to a
+   Principal or role with a Binding. [Example Policy](use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/customer-growth.v1.policy.json) · [Example Binding](use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/customer-growth.v1.binding.yaml)
+3. Verify the trusted context in the service and apply the SDK's scope to
+   queries and writes. On creation, validate the new record's tenant, owner,
+   and parent resource. [One-route SDK integration](src/sdk/README.md#protect-one-route)
+
+Use `/.well-known/openid-configuration` to discover `/auth/oidc/authorize` and
+`/auth/oidc/token`. Users use Authorization Code with S256 PKCE. Registered
+workloads use `client_credentials` with a signed client assertion.
+[Native OIDC configuration and key rotation](docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#native-oidc)
 
 Alternatively, exchange an enterprise OAuth2 token after pre-binding its WORKLOAD identity:
 
@@ -227,8 +263,6 @@ WORKLOAD_TOKEN=$(curl -fsS \
 curl -fsS https://jobs.example.com/api/v1/customer-growth/jobs \
   -H "Authorization: Bearer ${WORKLOAD_TOKEN}"
 ```
-
-Integrate the service with the [Rust, Go, Java, or Python SDK](src/sdk/README.md).
 
 ### Hosted Login
 

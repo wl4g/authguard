@@ -139,6 +139,7 @@ impl AuthnServer {
                     || authn.standalone.password.registration.invitation.enabled))
             || authn.standalone.password.totp.enabled
             || authn.standalone.oidc_server.enabled
+            || authn.standalone.saml2_server.enabled
             || authn.standalone.wallet.enabled
             || authn.standalone.webauthn.enabled
             || authn.standalone.mobile.enabled;

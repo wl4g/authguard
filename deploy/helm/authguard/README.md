@@ -55,6 +55,16 @@ MFA and upstream login credentials. AuthZ owns its admin API key, scope HMAC, di
 credentials and optional allowed-decision re-signing key. The latter has the logical
 `authn.resign` configuration path but is used only by the AuthZ decision process.
 
+To serve SAML browser SSO, enable `authn.standalone.saml2_server` in the Chart's
+`authguard.authguard-config` block and register each SP's entity
+ID and exact HTTPS Assertion Consumer Service (ACS) URL. Add the SAML signing
+private key and certificate to the AuthN role file using the SAML server variables in
+the example. Set `signing_certificates_base64` on an SP registration to require a
+signed Redirect AuthnRequest. Import `https://<canonical-issuer-host>/auth/saml2/metadata`
+on the SP side and configure HTTP-POST at its ACS. AuthN replicas share Redis for
+one-time login continuations and request replay protection. For AuthGuard-to-AuthGuard
+SAML federation, use a dedicated self-signed IdP signing certificate.
+
 ## 2. Initialise credential sources
 
 Use `bootstrap/secret-setup.sh` once per role. The `kubernetes` subcommand writes
@@ -179,6 +189,22 @@ of replacing configuration blocks with `null` or `{}`. Only active credentials r
 Deployment loading combines typed defaults with the supplied YAML and environment;
 it never imports demonstration clients or providers from the reference file.
 
+## Public authentication names
+
+Set `authn.canonical.http_params` inside `authguard.authguard-config` in the values
+file. `access_cookie` carries the canonical access token, `sso_cookie` carries
+the login session, and `interaction_cookie_prefix` and
+`federation_cookie_prefix` reserve separate namespaces for one-time state.
+`bearer_realm`, `api_realm`, and `policy_realm` set the realms in
+`WWW-Authenticate` challenges for user and gateway requests, administration,
+and employee policy APIs, respectively.
+
+The managed Gateway takes `access_cookie` directly from the same rendered
+YAML as AuthN and AuthZ. Set the literal name in values when using the managed
+Gateway. Configure external gateways to read the same cookie name for JWT
+authentication. After a rename, users establish new sessions under the new
+cookie names.
+
 ## TLS identities and trust
 
 The Gateway exposes application routes only on HTTPS. Its HTTP listener returns 308
@@ -272,6 +298,6 @@ hops explicitly; the managed edge defaults to using the actual downstream peer.
 
 ### Employee resource policy
 
-The Chart mounts the [AuthGuard System Manifest](../../../etc/authz/manifest/authguard-authz.v1.policy.yaml) at `authguard.policyManifest.mountPath`. AuthZ reconciles the reserved AuthGuard policies from this manifest at startup. Map business hosts in `backend-apps` and import business Policy manifests as JSON with authenticated `PUT /api/v1/policy`. The built-in Binding manifest is mounted at `/etc/authz/manifest/authguard-authz.v1.binding.yaml`. Set `authz.system_binding_manifest` to this path after provisioning the referenced workload account to opt in.
+The Chart mounts the [AuthGuard System Manifest](../../../etc/authz/manifests/authguard-authz.v1.policy.yaml) at `authguard.policyManifest.mountPath`. AuthZ reconciles the reserved AuthGuard policies from this manifest at startup. Map business hosts in `backend-apps` and import business Policy manifests as JSON with authenticated `PUT /api/v1/policy`. The built-in Binding manifest is mounted at `/etc/authz/manifests/authguard-authz.v1.binding.yaml`. Set `authz.system_binding_manifest` to this path after provisioning the referenced workload account to opt in.
 
 Enable `authz.policy` in `authguard.authguard-config` to expose employee requests and approvals. Set `authz.policy.public_key_base64` to the base64-encoded AuthN canonical JWT signing public key PEM. The default configuration reads it from `AG_AUTHZ_CANONICAL_TOKEN_PUBLIC_KEY_BASE64` in the AuthZ role bundle. Set direct Policy request limits in `authz.policy.request_config` and delegate approval with the management API at `/api/v1/policy/approvers`. The `authguard/Profile` and `ProfileMenuItem` remotes use canonical USER sessions. Keep the management API credential server-side. See the [architecture contract](../../../docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md) for binding and revocation semantics.

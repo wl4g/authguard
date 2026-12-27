@@ -5,16 +5,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::provider::ProviderError;
 use anyhow::Context as _;
 use authguard_common::cache::ICache;
-use authguard_common::config::{AuthnProperties, OidcClientAuthMethod, OidcClientProperties};
+use authguard_common::config::{
+    AuthnProperties, HttpAuthenticationProperties, OidcClientAuthMethod, OidcClientProperties,
+};
 use authguard_common::config::{PRINCIPAL_GROUPS_CLAIM, PRINCIPAL_ID_CLAIM, PRINCIPAL_KIND_CLAIM};
 use authguard_common::model::{
-    identity::access_token, AuthenticatedPrincipalContext, AuthenticationResult,
+    identity::{access_token_with_cookie, cookie_value},
+    AuthenticatedPrincipalContext, AuthenticationResult,
 };
 use authguard_common::utils::jwt::{
     load_signing_key, public_key_jwk_components, public_key_pem, verify_canonical_token,
     JwtSigningKey,
 };
-use authguard_common::utils::validate_canonical;
+use authguard_common::utils::{sha256_base64url_parts, validate_canonical};
 use axum::http::{header, HeaderMap};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -92,7 +95,8 @@ impl OidcIssuer {
         &self,
         headers: &HeaderMap,
     ) -> Result<AuthenticatedPrincipalContext, TokenError> {
-        let token = access_token(headers).ok_or(TokenError::InvalidToken)?;
+        let token = access_token_with_cookie(headers, &self.http_params().access_cookie)
+            .ok_or(TokenError::InvalidToken)?;
         let principal = self.verified_session(token, false)?.principal;
         if principal.kind != authguard_common::model::PrincipalKind::User {
             return Err(TokenError::InvalidToken);
@@ -126,6 +130,7 @@ impl OidcIssuer {
             .unwrap_or_default();
         let authn_enabled = !config.provider_configs().is_empty()
             || config.standalone.oidc_server.enabled
+            || config.standalone.saml2_server.enabled
             || config.standalone.password.enabled
             || config.federation.ldap.enabled
             || config.standalone.wallet.enabled;
@@ -355,10 +360,7 @@ impl OidcIssuer {
         &self,
         headers: &HeaderMap,
     ) -> Result<AuthenticatedPrincipalContext, TokenError> {
-        let token = headers
-            .get(axum::http::header::COOKIE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| OidcIssuer::cookie_value(value, "authguard_token"))
+        let token = cookie_value(headers, &self.http_params().access_cookie)
             .ok_or(TokenError::InvalidToken)?;
         let session = self.verified_session(token, false)?;
         if session.principal.kind != authguard_common::model::PrincipalKind::User {
@@ -368,10 +370,7 @@ impl OidcIssuer {
     }
 
     pub(crate) fn browser_session(&self, headers: &HeaderMap) -> Result<TokenSession, TokenError> {
-        let value = headers
-            .get(axum::http::header::COOKIE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| OidcIssuer::cookie_value(value, "authguard_sso"))
+        let value = cookie_value(headers, &self.http_params().sso_cookie)
             .ok_or(TokenError::InvalidToken)?;
         let session = self.verified_session(value, true)?;
         if session.principal.kind != authguard_common::model::PrincipalKind::User {
@@ -419,13 +418,8 @@ impl OidcIssuer {
         (scheme.eq_ignore_ascii_case("bearer") && !token.trim().is_empty()).then(|| token.trim())
     }
 
-    pub(crate) fn cookie_value<'a>(value: &'a str, name: &str) -> Option<&'a str> {
-        value.split(';').map(str::trim).find_map(|entry| {
-            entry
-                .strip_prefix(name)
-                .and_then(|entry| entry.strip_prefix('='))
-                .filter(|token| !token.is_empty())
-        })
+    pub(crate) fn http_params(&self) -> &HttpAuthenticationProperties {
+        &self.config.canonical.http_params
     }
 
     fn epoch_seconds() -> u64 {
@@ -677,7 +671,7 @@ impl OidcIssuer {
         {
             return Err(ProviderError::InvalidIdentityToken);
         }
-        let key = format!("authguard-oidc-assertion:{}", Self::digest(&[id, jti]));
+        let key = format!("authguard-oidc-assertion:{}", sha256_base64url_parts(&[id, jti]));
         let inserted = cache
             .put_if_absent(&key, b"used", std::time::Duration::from_secs(expires - now))
             .await
@@ -688,13 +682,5 @@ impl OidcIssuer {
             return Err(ProviderError::InvalidIdentityToken);
         }
         Ok(())
-    }
-    fn digest(parts: &[&str]) -> String {
-        let mut hash = Sha256::new();
-        for part in parts {
-            hash.update(part.as_bytes());
-            hash.update([0]);
-        }
-        URL_SAFE_NO_PAD.encode(hash.finalize())
     }
 }

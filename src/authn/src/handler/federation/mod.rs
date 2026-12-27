@@ -5,6 +5,7 @@ pub(crate) mod oidc;
 use crate::handler::standalone::oidc::OidcIssuer;
 use crate::handler::{ApiError, LoginResponse};
 use crate::OAuth2LikeCallback;
+use authguard_common::model::identity::cookie_value;
 use authguard_common::storage::authn::federation::{FederationProvider, FederationRepository};
 use axum::{
     http::HeaderMap,
@@ -226,9 +227,9 @@ impl ProviderRegistration {
 }
 
 impl FederationChallenge {
-    pub(super) fn cookie_name(state: &str) -> String {
+    pub(super) fn cookie_name(prefix: &str, state: &str) -> String {
         let digest = format!("{:x}", Sha256::digest(state.as_bytes()));
-        format!("authguard_federation_{}", &digest[..16])
+        format!("{prefix}{}", &digest[..16])
     }
 }
 
@@ -239,10 +240,11 @@ impl FederationChallenge {
         id: &str,
         provider: &ProviderRegistration,
         cache: &dyn authguard_common::cache::ICache,
-        ttl: Duration,
+        issuer: &OidcIssuer,
         return_uri: String,
         link_principal_id: Option<String>,
     ) -> Result<Response, ApiError> {
+        let ttl = issuer.config.canonical.challenge_ttl;
         let state = OidcIssuer::random_id();
         let binding = OidcIssuer::random_id();
         let mut authorization = provider
@@ -289,7 +291,11 @@ impl FederationChallenge {
         };
         response.headers_mut().append(
             axum::http::header::SET_COOKIE,
-            LoginResponse::cookie(&Self::cookie_name(&state), &binding, ttl.as_secs())?,
+            LoginResponse::cookie(
+                &Self::cookie_name(&issuer.http_params().federation_cookie_prefix, &state),
+                &binding,
+                ttl.as_secs(),
+            )?,
         );
         response.headers_mut().insert(
             axum::http::header::CACHE_CONTROL,
@@ -303,15 +309,13 @@ impl FederationChallenge {
         state: &str,
         headers: &HeaderMap,
         provider: &str,
+        cookie_prefix: &str,
     ) -> Result<(Self, String), ApiError> {
         if state.len() > 128 {
             return Err(ApiError::bad_request("invalid OAuth state"));
         }
-        let cookie = Self::cookie_name(state);
-        let binding = headers
-            .get(axum::http::header::COOKIE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| OidcIssuer::cookie_value(value, &cookie))
+        let cookie = Self::cookie_name(cookie_prefix, state);
+        let binding = cookie_value(headers, &cookie)
             .ok_or_else(|| ApiError::bad_request("OAuth state is not bound to this browser"))?;
         let flow = OidcIssuer::consume_json::<Self>(cache, "oauth", &format!("{state}:{binding}"))
             .await

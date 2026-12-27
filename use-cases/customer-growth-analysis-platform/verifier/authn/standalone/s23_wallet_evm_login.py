@@ -1,7 +1,7 @@
 """Protocol-specific wallet login through Envoy, AuthN, AuthZ and business SQL."""
 import time
 from verifier.authn.authn_protocol import AuthenticatedLogin
-from verifier.authn.federation.oauth2 import OAuth2LoginVerifier
+from verifier.authn.federation.oauth2_base_login import OAuth2LoginVerifier
 from verifier.authn.standalone.account import StandaloneAccount
 from verifier.authn.standalone.wallet import (
     WalletProtocolVerifier,

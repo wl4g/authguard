@@ -4,7 +4,7 @@
 |---|---|
 | Status | Initial |
 | Version | 1.0 |
-| Updated | 2026-12-04 |
+| Updated | 2026-12-27 |
 | Type | Architecture / Interface Specification |
 | Scope | AuthGuard AuthN, AuthZ, Envoy integration, and business SDK boundaries |
 | Companion | [中文](Authguard-AuthN-AuthZ-Whitepaper_ZH.md) |
@@ -14,9 +14,13 @@ Contents: [Abstract](#abstract) · [Motivation](#motivation) · [Specification](
 <a id="abstract"></a>
 ## Abstract
 
-AuthGuard handles authentication and resource authorization when users or workloads access business APIs. Envoy enforces ingress checks. AuthN integrates credentials and enterprise identity providers and issues a canonical token. AuthZ evaluates API permissions and resource scope; business SDKs apply that scope to SQL and object operations.
+AuthGuard is a general-purpose IAM platform for unified authentication and row-level resource authorization (RFC 8141 URN syntax).
 
-In enterprise deployments, corporate DSP owns accounts, LDAP/AD supplies approved admission, and departments manage finer permissions within that boundary. Workloads accessing databases, brokers, or cloud resources directly use the target product's native authentication and authorization, outside AuthGuard.
+AuthN maps identities from local, federated, and workload authentication to a canonical Principal and provides OIDC and SAML 2.0 authentication to client applications. For each protected request, **Envoy Gateway(PEP)** calls **AuthZ (PDP)** to evaluate policy conditions and enforces its decision as the policy enforcement point (PEP). The business SDK applies the authorized scope to SQL reads and writes. [Request flow and responsibility boundaries](../index.md#architecture)
+
+In the Customer Growth reference application, a reader and an editor get different rows from the same API and PostgreSQL table. The editor's grants exclude the VIP audit job, and the reader's attempt to update a job returns HTTP 403 and leaves the row unchanged. [Reference case](../../use-cases/customer-growth-analysis-platform/README.md#same-api-different-rows)
+
+AuthN supports standalone sign-in and can also reuse an enterprise IdP. The enterprise reference design leaves account authority and central admission with corporate identity systems. Direct access to databases, brokers, and cloud resources uses the target platform's native policies.
 
 <a id="motivation"></a>
 ## Motivation
@@ -93,6 +97,8 @@ An enterprise IT service and asset management (ITSM/ITAM) platform records asset
 | Native resource PEP | Database, broker, cloud resource service, and their IAM | Enforces DB grants, topic ACLs, bucket/prefix permissions, and other native rules |
 
 A product name does not determine its role. One Keycloak installation may expose SSO, federated LDAP/AD directory access, and its own [Authorization Services](https://www.keycloak.org/docs/latest/authorization_services/index.html). This architecture integrates the first two interfaces separately. AuthGuard AuthZ remains the API/resource-policy PDP; there is no implicit call to Keycloak's PDP. LDAP role attributes do not themselves constitute AuthGuard RoleBindings.
+
+Keycloak is an optional upstream. Deployments that select it configure their own Keycloak instance and its SSO or directory endpoints.
 
 OAuth2 **authorization server** is a token-protocol role; the AuthGuard **resource PDP** is a business-policy role. DSP names an enterprise platform, not a protocol or a mandatory extra hop between AuthN and AuthZ.
 
@@ -205,16 +211,24 @@ SCIM facts originate in corporate LDAP/AD, DSP, or their identity-governance pla
 
 The revocation window starts at the corporate change and includes event detection/reconciliation, SCIM delivery, transactional projection, membership/policy evaluation, and cache propagation. Already issued in-flight scopes converge through invalidation or TTL; receiving a SCIM request does not instantaneously invalidate every in-flight access. See [SCIM projection](../../src/authz/src/handler/scim.rs#L12) and [Principal status checks](../../src/authz/src/handler/principal.rs#L80).
 
+<a id="identity-protocols"></a>
 ### 5. Authentication protocols
 
-Authentication configuration is split by **who asserts the authentication**. `standalone` methods are verified by Authguard itself: local password+TOTP, WebAuthn, web3 wallet, and the native `oidc_server` Authguard exposes to external systems and workload service accounts. `federation` methods consume an assertion from an external IdP: LDAP user bind, and OIDC/SAML2/OAuth2 providers such as a group central DSP.
+Use `standalone` for local proofs and AuthGuard's own OIDC or SAML endpoints. Use `federation` to obtain identity from an upstream provider.
+
+| AuthGuard's role | Supported profile |
+| --- | --- |
+| Downstream OAuth 2.0/OIDC server | Discovery, Authorization Code with S256 PKCE, and registered workload `client_credentials` with `private_key_jwt`. [Native OIDC](#native-oidc) |
+| Downstream SAML 2.0 IdP | SP-initiated SSO with HTTP-Redirect requests and signed HTTP-POST responses. Enable `authn.standalone.saml2_server` and register each SP. [SAML IdP profile](#native-saml) |
+| Upstream federation | OIDC, OAuth2-like providers, SAML 2.0 SP, and LDAP user bind. [Provider configuration](../../etc/authguard.yaml) |
+| Local credentials | Password with optional TOTP, WebAuthn/passkeys, and CAIP/SIWX wallets for EVM, Solana, and Bitcoin with the optional `web3` build feature. |
 
 Authentication inputs fall into three verification families, separate from subsequent identity processing:
 
 | Family | Methods | Verification responsibility |
 |---|---|---|
 | Credential checks | Local password, LDAP password | Verify local credentials or the LDAP user-bind result |
-| IdP protocol interaction | OIDC, OAuth2-like, corporate DSP, machine tokens | Validate the upstream event/token and stable identity under its protocol |
+| IdP protocol interaction | OIDC, OAuth2-like, SAML 2.0, corporate DSP, machine tokens | Validate the upstream event/token and stable identity under its protocol |
 | Signing proofs | Web3 wallets, WebAuthn | Verify client signatures bound to challenge/domain |
 
 Only after verification does AuthN resolve the canonical Principal. JIT provisioning and explicit account linking (administrator pre-binding or user self-service) belong to this identity-processing stage; JWT issuance follows Principal resolution. They are not a fourth authentication method.
@@ -235,6 +249,8 @@ Workload translation MUST validate trusted issuer, audience, active status/lifet
 #### 5.1.1 Unified OIDC authentication
 
 With `authn.standalone.oidc_server.enabled`, Authguard also acts as a downstream OIDC server. Upstream IdP adapters remain independent; both grants issue the same canonical identity consumed by Envoy/AuthZ.
+
+Deployments can set public browser cookie names, one-time interaction cookie prefixes, and bearer challenge realms in `authn.canonical.http_params`. AuthN and AuthZ share the configured access cookie name, and the managed Gateway reads it from the rendered runtime YAML.
 
 | Caller | Grant / client authentication | Identity and response |
 |---|---|---|
@@ -342,9 +358,27 @@ authn:
 
 AuthN acts as a SAML Service Provider. The IdP receives an AuthnRequest through HTTP Redirect and sends a signed assertion to the HTTP POST callback. Register the SP descriptor from `GET /auth/federation/saml2/{id}/metadata` with the IdP. Configure `entity_id`, `callback_url`, and trusted `idp_metadata_url` or explicit `idp_issuer`, `sso_url`, and `signing_certificates_base64`. IdP-requested SP signing uses the matching `signing.secret_ref` and `signing.certificate_base64`. A successful callback establishes a canonical AS session. The RP still obtains business tokens from `/auth/oidc/token`.
 
+<a id="native-saml"></a>
+##### Downstream SAML 2.0 identity provider
+
+`authn.standalone.saml2_server` connects downstream browser applications using
+SAML 2.0. Its public URLs are discoverable through `/.well-known/authn.json` under
+`standalone.saml2Server`. AuthGuard publishes IdP metadata and its X.509 signing certificate at
+`GET /auth/saml2/metadata` and receives SP-initiated HTTP-Redirect AuthnRequests at
+`GET /auth/saml2/sso`. Set an IdP `entity_id` and register each SP under `clients`
+with its own `entity_id` and an exact `assertion_consumer_service_url`. A client's
+`signing_certificates_base64` pins the RSA certificates required to verify its requests.
+Supply the IdP signing key and certificate through the AuthN role environment.
+
+The browser reuses a canonical USER session or completes Hosted Login. AuthGuard
+checks the current Principal and sends a signed Response and Assertion by HTTP-POST
+to the registered ACS. The assertion carries the canonical ID as an unspecified NameID
+and binds the SP audience, recipient, request ID, and expiry. The SP validates the
+assertion and owns its application session.
+
 ##### Federation provider registration and discovery
 
-Deployment-owned providers live under `authn.federation.{oidc,saml2,oauth2}.static_providers`. Each enabled provider has a stable ID and an optional `display_name`. Static providers are selected by protocol and ID in the route. Their configuration has no `email_domain`. Static OIDC requires `issuer`, `authorization_endpoint`, `token_endpoint`, and `jwks_uri`, with optional `userinfo_endpoint`. AuthN starts without fetching upstream OIDC discovery documents. OIDC and OAuth2 use S256 PKCE by default, with `pkce_enabled: false` available per provider when required by the IdP.
+Deployment-owned providers live under `authn.federation.{oidc,saml2,oauth2}.static_providers`. Each enabled provider has a stable ID. Its optional `display_name` labels the Hosted Login button. Static providers are selected by protocol and ID in the route. Their configuration has no `email_domain`. Static OIDC requires `issuer`, `authorization_endpoint`, `token_endpoint`, and `jwks_uri`, with optional `userinfo_endpoint`. AuthN starts without fetching upstream OIDC discovery documents. OIDC and OAuth2 use S256 PKCE by default, with `pkce_enabled: false` available per provider when required by the IdP.
 
 The onboarding service verifies domain ownership against customer registration and approves the IdP before writing to the private AuthN management listener. It authenticates with the Bearer credential referenced by `server.authn.federation_admin_secret_ref`. Configure `mgmt.enabled`, verified TLS, and network access for the onboarding workload. Provider credentials use `secret_ref` resolved from the AuthN role's environment or projected secret bundle.
 
@@ -356,9 +390,9 @@ The onboarding service verifies domain ownership against customer registration a
 | `DELETE /api/federation/providers/{id}` | Delete a registration |
 | `POST /api/federation/providers/{id}/refresh` | Refresh stored IdP metadata |
 
-SQLite and PostgreSQL persist one normalized, unique email domain per row in `iam_authn_federation_provider`. OIDC registration and refresh fetch `{issuer}/.well-known/openid-configuration`, verify the returned issuer, and persist validated endpoints. SAML accepts a trusted metadata URL or XML and persists the parsed SSO endpoint and signing certificates. OAuth2 uses explicitly configured endpoints. Updates take effect on the next request. A callback started against a superseded registration must restart sign-in.
+SQLite and PostgreSQL persist one normalized, unique email domain per row in `iam_authn_federation_provider`. A tenant may have one enabled dynamic OIDC or SAML IdP. Disabled registrations can remain staged for a cutover. Disable the active IdP before enabling its replacement. The initial schema enforces this constraint. OIDC registration and refresh fetch `{issuer}/.well-known/openid-configuration`, verify the returned issuer, and persist validated endpoints. SAML accepts a trusted metadata URL or XML and persists the parsed SSO endpoint and signing certificates. OAuth2 uses explicitly configured endpoints. Updates take effect on the next request. A callback started against a superseded registration must restart sign-in.
 
-Hosted Login sends the business email's domain to `POST /auth/federation/discover`. This public endpoint accepts `{"email":"alice@customer.example"}` or `{"domain":"customer.example"}` in at most 1024 bytes. It searches enabled database registrations by exact lowercase domain and returns only `protocol`, `provider`, and the same-origin `endpoint`. Responses are non-cacheable. Malformed input returns `400 invalid_email`. Unknown or disabled domains return `404 sso_not_enabled`, and Hosted Login offers the available sign-in methods, preferring standalone password and TOTP when enabled. Discovery uses local storage and never contacts an IdP. Public metadata v3 lists only enabled static providers and publishes `discoverEndpoint`. Redirecting to `/auth/federation/{protocol}/{id}/connect` starts the existing federation proof. Domain selection grants no account linkage or authorization.
+Hosted Login sends the business email's domain to `POST /auth/federation/discover`. This public endpoint accepts `{"email":"alice@customer.example"}` or `{"domain":"customer.example"}` in at most 1024 bytes. It searches enabled database registrations by exact lowercase domain and returns `protocol`, `provider`, `displayName`, and the same-origin `endpoint` for the matching registration. Responses are non-cacheable. Malformed input returns `400 invalid_email`. Unknown or disabled domains return `404 sso_not_enabled`, and Hosted Login offers the available sign-in methods, preferring standalone password and TOTP when enabled. Discovery uses local storage and never contacts an IdP. Public metadata v3 lists only enabled static providers and publishes `discoverEndpoint`. Redirecting to `/auth/federation/{protocol}/{id}/connect` starts the existing federation proof. Domain selection grants no account linkage or authorization.
 
 #### 5.4 Kerberos / SPNEGO enterprise SSO
 
@@ -421,7 +455,7 @@ Permit(p, a, r, c) = DomainValid(p)
 
 The control plane MUST define explicit group-to-module gates, stable-ID crosswalks, source authority, versions, freshness, and revocation rules. Changes SHOULD reach local projections through SCIM or an independent reconciliation agent. AuthZ MUST NOT synchronously query enterprise approval platforms, LDAP, or Keycloak Admin for every business request. An agent can perform synchronization; the LDAP server need not implement SCIM itself.
 
-Group membership MUST be trusted and revocable. Checking that a Group Principal named in a JWT is still ACTIVE does not prove that the user still belongs to that group. Saving SCIM `members` as JSON does not establish PDP consumption. Old JWTs, caches, scope TTLs, and replica propagation MUST be included in the revocation budget. Each domain/permission class must define and verify how long a last trusted projection remains usable during synchronization failure and when evaluation fails closed.
+Group membership MUST be trusted and revocable. Checking that a Group Principal named in a JWT etc/authz/manifests/s not prove that the user still belongs to that group. Saving SCIM `members` as JSON does not estaetc/authz/manifests/on. Old JWTs, caches, scope TTLs, and replica propagation MUST be included in the revocation budget. Each domain/permission class must define and verify how long a last trusted projection remains usable during synchronization failure and when evaluation fails closed.
 
 #### Enterprise onboarding and resource requests
 
@@ -431,7 +465,7 @@ The business header's **Profile** item opens `authguard/Profile`. Enable request
 
 The management API lists and grants approval delegations through `GET/POST /api/v1/policy/approvers`. A delegation names a `principal_id` and may narrow approval to a `policy_id` or `role_id`, a `resource_urn`, and an expiry in UTC epoch milliseconds. Revoke a specific delegation with `DELETE /api/v1/policy/approvers/{principal_id}?delegation_id=<id>`. The decision transaction rechecks the delegation, prevents self-approval, and inserts a version-pinned Binding on approval. Revoke existing Bindings independently.
 
-At startup, AuthZ reconciles the reserved `authguard` service from its [Policy manifest](../../etc/authz/manifest/authguard-authz.v1.policy.yaml). A deployment can opt in to the [built-in Binding manifest](../../etc/authz/manifest/authguard-authz.v1.binding.yaml) using `authz.system_binding_manifest` after provisioning the named service account. The business policy contract uses authenticated `PUT /api/v1/policy` with JSON. The Policy record declares a service-unique scope, a canonical URN, and an optional HTTP method. Omitted statements mean one unconditional ALLOW. A request still requires a live Binding.
+At startup, AuthZ reconciles the reserved `authguard` service from its [Policy manifest](../../etc/authz/manifests/authguard-authz.v1.policy.yaml). A deployment can opt in to the [built-in Binding manifest](../../etc/authz/manifests/authguard-authz.v1.binding.yaml) using `authz.system_binding_manifest` after provisioning the named service account. The business policy contract uses authenticated `PUT /api/v1/policy` with JSON. The Policy record declares a service-unique scope, a canonical URN, and an optional HTTP method. Omitted statements mean one unconditional ALLOW. A request still requires a live Binding.
 
 Policy and Binding resources both declare `schemaVersion`, `kind`, `metadata`, and `data`. A Policy resource also declares `policyVersion` and carries `data.policies`. A Binding resource carries `data.bindings`, which names one policy scope and the members per entry, with optional conditions. AuthGuard's own policies are defined by its private startup manifest. Business policies live in the database and are normally registered through the authenticated API. Trusted operators may provision them with controlled DML. The [Policy schema](../../etc/authz/schema/policy.v1.schema.json) and [Binding schema](../../etc/authz/schema/binding.v1.schema.json) define the resource formats. The customer-growth use case keeps separate business [Policy](../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/customer-growth.v1.policy.json) and [Binding](../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/customer-growth.v1.binding.yaml) examples.
 
@@ -441,6 +475,7 @@ A canonical resource uses `urn:iam:<partition>:<service>:<resource_type>:<resour
 
 A GET policy can end with a mapped collection marker and `/**`. A request to the exact collection root receives the signed union of its effective child grants. When the policy has wildcards before the marker, AuthZ first intersects each grant with the concrete collection path in the request. A project-scoped list can therefore return rows from only the workspace and project named in its path. The SDK turns the mapped path values into bound SQL predicates. Denied child ranges are excluded. When a broader allowed range overlaps a denial and cannot be represented without it, that alternative is discarded.
 
+<a id="resource-policy"></a>
 ### 7. HTTP and resource policy
 
 R denotes reads; CUD denotes create, update, and delete.
@@ -469,6 +504,7 @@ AuthGuard defines this hierarchy and its parent/wildcard semantics; RFC 8141 def
 
 Conditions support source IP CIDRs, environment, time windows, verified HTTP attributes, and verified principal claims. The same checks apply when evaluating a DENY. Missing required trusted context closes access.
 
+<a id="scope-enforcement"></a>
 ### 8. Scope delivery and SQL/object enforcement
 
 AuthZ MUST bind allow/deny Resource URN scope to the canonical Principal, action, resource, policy revision, and validity period. Small contexts use a signed direct header. Large contexts use a short-lived Redis-backed opaque token resolved by SDKs through a separate gRPC listener. Direct context currently uses HMAC-SHA256; verification does not use a public-key-only business credential.
@@ -512,7 +548,9 @@ Service CLI configuration uses only `--config` / `-c`. `server.authn` defines `s
 
 Runtime keys are snake_case. `authn` is ordered as `canonical`, `resign`, `standalone`, and `federation`. `authz` groups `principal_discovery`, `policy`, and `scope_delivery`. Employee access APIs verify canonical USER access tokens locally with the AuthN signing public key in `authz.policy.public_key_base64`. AuthZ checks active Principals and approval delegations in IAM storage. Explicit secret placeholders use `${AG_<MODULE>_<DOMAIN>_...}`; recursive overrides retain `AUTHGUARD__<SECTION>__<FIELD>`. Certificate and private-key inputs use only `*_base64: ${AG_...}` from the owning role env bundle. File fallbacks are unsupported. Only the selected discovery `auth.type` credentials are loaded; singleton protocol identities are derived internally.
 
-Capability JSON v3 exposes enabled static federation providers in `federation.{ldap,oauth2,oidc,saml2}` arrays and publishes `federation.discoverEndpoint` for dynamic providers. The login page reads the enablement flags in `standalone.{password,webauthn,wallet,oidc_server,mobile}`. `accountLinking.providers` exposes the configured `support_providers` binding options. `bizApp` supplies hosted branding and `oidcServer` supplies the native RP transaction.
+`GET /.well-known/authn.json` is AuthGuard's capability JSON v3 for public authentication routes. It includes the session and logout endpoints under `session`, bound-identity discovery at `accountLinking.bindingsEndpoint`, and configured linking options under `accountLinking.providers`. The `standalone` entries describe local credential ceremonies, including TOTP enrollment, and the native OIDC and SAML services. `standalone.oidcServer` publishes standard discovery, authorization, token, UserInfo and JWKS URLs whenever native OIDC is enabled. Its `enabled` flag and client settings describe first-party Hosted Login for the resolved `bizApp` at the issuer origin. `standalone.saml2Server` publishes the IdP entity ID, metadata URL and SSO URL when enabled.
+
+The `federation.{ldap,oauth2,oidc,saml2}` arrays describe enabled static providers and their local endpoints. Use `federation.discoverEndpoint` to look up dynamic providers by email domain. When dynamic federation is available, `federation.dynamicRoutes` provides path templates that use the discovered provider ID. The document exposes public client capabilities without listing private management routes or tenant registrations.
 
 Each `authz.principal_discovery` protocol has one configuration: `ldap`, `scim`, `keycloak`, and `custom`. HTTP discovery defaults to a bearer `auth.api_key`; `auth.private_key_jwt` instead uses `client_credentials` with a signed RS256 assertion, `client_id`, `key_id`, `private_key_base64`, token endpoint, and optional scope. It never treats a client secret as a private key. The provider reuses a bounded per-identity token cache, coalesces refreshes and conditionally invalidates only the token used by a 401; requests are not replayed. Optional provider `tls.enabled` / `tls.trust_ca_cert_base64` adds explicit trust. Custom clients define `endpoint`, `request_params`, and `response_extractor`; LDAP query values are RFC 4515 escaped before `{0}` interpolation.
 
@@ -521,12 +559,14 @@ Each `authz.principal_discovery` protocol has one configuration: `ldap`, `scim`,
 Canonical login tokens identify the client/authorized API audience; they do not carry a snapshot of all permissions. The shared root `backend-apps` registry owns application IDs, trusted hosts and Hosted Login presentation. Its Helm source is `authguard.backend-apps`; the Web reads its public projection from AuthN metadata. AuthN normalizes HTTP/2 `:authority` to the same application-resolution input as HTTP/1 `Host`, without trusting `X-Forwarded-Host`. After a per-request allow, AuthZ resolves the original request host against that same registry and re-signs the internal JWT with the application ID as `aud`, current Principal and `authguardOrigin: true`. A business declares its own fixed application ID in SDK initialization, for example `AuthguardAuthzClient.fromEnv().forApplication("business-app")`. No audience-specific Gateway annotation or duplicate AuthN/AuthZ configuration is required. SDKs verify signature, issuer, expiry, origin, audience and scope-Principal consistency. Per-request scopes remain separately signed headers or bounded opaque references resolved over TLS gRPC.
 
 
-Both processes read one `authguard.yaml` and consume their own responsibilities. Precedence is `defaults < YAML < AUTHGUARD__... environment`. Shared `authguard-common` must not make AuthN depend on AuthZ policy implementation. All SDKs own their protocol models independently; Rust has no service path dependency. `AuthguardAuthzClient` provides inbound framework adapters and action-bound SQL scopes from the `authz/{access,filter,model,util}` packages. PostgreSQL supports shared persistence and Redis shared transient state; configuring them does not itself provide policy consistency.
+Both processes read one `authguard.yaml` and consume their own responsibilities. Precedence is `defaults < optional base YAML < selected YAML < AUTHGUARD__... environment`. The Docker configuration uses `extends` to load one shared base file. Shared `authguard-common` must not make AuthN depend on AuthZ policy implementation. All SDKs own their protocol models independently; Rust has no service path dependency. `AuthguardAuthzClient` provides inbound framework adapters and action-bound SQL scopes from the `authz/{access,filter,model,util}` packages. PostgreSQL supports shared persistence and Redis shared transient state; configuring them does not itself provide policy consistency.
 
 | Existing contract | Purpose |
 |---|---|
 | `GET /auth/oidc/authorize`, `POST /auth/oidc/token`, `GET/POST /auth/oidc/userinfo` | Opt-in native USER/WORKLOAD OIDC; see [5.1.1](#native-oidc) |
-| `GET /.well-known/openid-configuration` | Opt-in native protocol discovery |
+| `GET /.well-known/openid-configuration`, `GET /.well-known/oauth-authorization-server` | Opt-in native protocol discovery |
+| `GET /auth/saml2/metadata` | Downstream SAML IdP metadata, including the entity ID, signing certificate and SSO URL |
+| `GET /auth/saml2/sso` | SAML IdP Web SSO. Receives an HTTP-Redirect AuthnRequest or resumes Hosted Login with `interaction_id`. The browser posts the signed response to the registered SP ACS. |
 | `POST /auth/totp/enroll/challenge`, `/verify` | Principal-owned TOTP enrollment |
 | `/auth/federation/oauth2/{id}/{connect,callback,link,token-exchange}` | OAuth2/OAuth2-like federation and explicit linking |
 | `/auth/federation/oidc/{id}/{connect,callback,link,token-exchange}` | External OIDC client; independent of the native OIDC server |
@@ -580,17 +620,17 @@ Direct LDAP login adds an opt-in path to the existing pipeline. Corporate ceilin
 <a id="reference-implementation"></a>
 ## Reference Implementation
 
-The **2026-12-04 source review** checked the native OIDC issuer, federation providers, Principal resolution, policy persistence/publication, management authentication, gateway configuration, SDKs, and their vertical scenarios. User Authorization Code + PKCE and workload `client_credentials` with `private_key_jwt` share `/auth/oidc/token`; passwords and federation establish AS sessions first. R1, R2, R4, and R6 remain open. R3 describes the remaining multi-replica validation after the move to per-request database reads.
+The **2026-12-27 source review** checked the native OIDC issuer, federation providers, Principal resolution, policy persistence/publication, management authentication, gateway configuration, SDKs, and their vertical scenarios. User Authorization Code + PKCE and workload `client_credentials` with `private_key_jwt` share `/auth/oidc/token`; passwords and federation establish AS sessions first. R1, R2, R4, and R6 remain open. R3 describes the remaining multi-replica validation after the move to per-request database reads.
 
 ### Implemented boundaries that match the design
 
 | Source | Existing behavior |
 |---|---|
-| [`src/authn`](../../src/authn/src/handler/standalone/oidc/issuer.rs) | Route → handler → provider; canonical linking and OIDC issuance; OIDC/OAuth2-like/SAML federation and opt-in standalone/WebAuthn/wallet |
+| [AuthN](../../src/authn/src/handler/) | Canonical identity linking, OIDC issuance, opt-in SAML IdP, OIDC/OAuth2-like/SAML/LDAP federation, and local credentials |
 | [`migration`](../../migration/) | PostgreSQL/SQLite DDL and DML for canonical Principal/identity uniqueness, separate credentials and resource-policy catalog |
 | [`Envoy SecurityPolicy`](../../deploy/helm/authguard/templates/gateway/security-policy.yaml) | Canonical JWT + `ext_authz` on protected business routes; `failOpen: false` |
 | [`AuthZ evaluator`](../../src/authz/src/handler/policy/mod.rs) | URL-to-URN, RoleBindings, explicit DENY, and default denial |
-| [`SDK / SQL`](../../src/sdk/rust/src/sdk/authz/util/mod.rs) | Signed/opaque scopes and allow/deny SQL compilation with explicit column mapping |
+| [SDK authorization](../../src/sdk/README.md#authorization) | Signed/opaque scopes and allow/deny SQL compilation with explicit column mapping |
 | [`Principal connectors`](../../src/authz/src/handler/principal.rs) | Keycloak/LDAP/HTTP discovery and SCIM subset control-plane projection |
 
 ### Material gaps and priorities
@@ -613,10 +653,13 @@ All E2E verification, including API fixtures, runs through [`runner.py`](../../u
 
 | Boundary | Vertical scenario evidence | Limit |
 |---|---|---|
-| User/workload OIDC issuance | `authn/standalone/s04_oidc_server.py`: discovery, code/PKCE, private-key assertions, replay/rejection, credential rotation, disabled Principals, SQLite/PostgreSQL restart, real TLS Envoy/PDP and four SDKs | No password grant, shared-secret workload login, implicit flow or refresh tokens |
+| User/workload OIDC issuance | `authn/standalone/s04_oidc_login.py`: discovery, code/PKCE, private-key assertions, replay/rejection, credential rotation, disabled Principals, SQLite/PostgreSQL restart, real TLS Envoy/PDP and four SDKs | No password grant, shared-secret workload login, implicit flow or refresh tokens |
+| Downstream SAML browser SSO | [Scenario 07](../../use-cases/customer-growth-analysis-platform/verifier/authn/standalone/s07_saml2_login.py): OneLogin `python3-saml` SP and Chromium over TLS, Hosted Login, SSO reuse, signed assertions, request rejection and replay protection | Requires `authn.standalone.saml2_server` and a registered SP. SP-initiated HTTP-Redirect requests and HTTP-POST responses. |
+| Dynamic tenant federation | [Scenario 08](../../use-cases/customer-growth-analysis-platform/verifier/authn/federation/s08_dynamic_federation_login.py): exact email-domain routing through real Keycloak into the native OIDC and SAML servers, one active IdP per tenant, switching and restart persistence | SQLite and PostgreSQL with independent browser and SP verification |
 | External authentication | `authn/federation/s10`–`s18`, `authn/standalone/s19`–`s25`, plus `s04`: real Keycloak OIDC/SAML, LDAP user bind, password/TOTP, WebAuthn, wallets; provider-specific OAuth2 APIs use the explicit mock IdP | Proprietary DSP/custom SPI registration and direct SPNEGO remain R6 |
 | Identity pre-authorization / SCIM | `authz/s30_principal_preauthorization.py`: exact identity convergence, idempotent materialization, disable/reactivate and persisted grants | SCIM storage does not prove membership revocation or corporate admission (R1/R2) |
-| API/data enforcement | `authz/s31_gateway_authorization.py`: real Envoy JWT/ext_authz, separate USER/WORKLOAD access, all five stacks, SQL scopes, CRUD denial, header/token tampering and unchanged seed data | Does not certify every external application's batch/background/object-store paths |
+| API/data enforcement | [Scenario 31](../../use-cases/customer-growth-analysis-platform/verifier/authz/s31_gateway_authorization.py): real Envoy JWT/ext_authz, separate USER/WORKLOAD access, all five stacks, SQL scopes, CRUD denial, header/token tampering and unchanged seed data | Does not certify every external application's batch/background/object-store paths |
+| Employee resource requests | [Scenario 33](../../use-cases/customer-growth-analysis-platform/verifier/authz/s33_resource_policy.py): real LDAP, Profile UI, scoped approver delegation, one-step approval, five-stack scoped reads, and persistence across AuthZ restart | Requires configured employee policy requests and eligible reviewers. Corporate admission and multi-replica behavior retain the R1/R3 acceptance requirements. |
 | Management and UI | `web/s40_authguard_ui.py`, `s41_hosted_login.py`, `s42_module_federation.py`: revision-aware edits, hosted return-target safety, browser navigation, isolated standalone/MF pages and optional menu imports | `s32` uses explicit management API fixtures; single-process revision checks do not establish R3/R4 |
 | Runtime evidence | `otel/s50_metrics.py`, `s51_tracing.py`, `s52_logs.py` | Telemetry is evidence of the exercised topology, not replica-consistency proof |
 | Artifact lifecycle | `infra/s03_release_lifecycle.py`: real Git/Helm with explicit GitHub/GHCR API fixtures; Release verifies actual promoted platform descriptors and pulled charts | Fixtures do not substitute for the real merged Release run |

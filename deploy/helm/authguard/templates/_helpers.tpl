@@ -180,11 +180,11 @@ app.kubernetes.io/component: web
 {{- end -}}
 
 {{- define "authguard.policyManifestFile" -}}
-{{- required "the AuthGuard system policy manifest is missing" (.Files.Get "files/manifest/authguard-authz.v1.policy.yaml") -}}
+{{- required "the AuthGuard system policy manifest is missing" (.Files.Get "files/manifests/authguard-authz.v1.policy.yaml") -}}
 {{- end -}}
 
 {{- define "authguard.bindingManifestFile" -}}
-{{- required "the AuthGuard system binding manifest is missing" (.Files.Get "files/manifest/authguard-authz.v1.binding.yaml") -}}
+{{- required "the AuthGuard system binding manifest is missing" (.Files.Get "files/manifests/authguard-authz.v1.binding.yaml") -}}
 {{- end -}}
 
 {{- define "authguard.policyManifestChecksum" -}}

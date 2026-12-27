@@ -21,7 +21,7 @@
 
 | 步骤 | 开发者要看到的结果 | 复用依据 |
 | --- | --- | --- |
-| 获取身份 | 用户通过 Hosted Login 获取业务会话；后续可以演示服务账号取令牌。 | [原生 OIDC 场景 04](../../../use-cases/customer-growth-analysis-platform/verifier/authn/standalone/s04_oidc_server.py) · [工作负载场景 24](../../../use-cases/customer-growth-analysis-platform/verifier/authn/standalone/s24_workload_sa_login.py) |
+| 获取身份 | 用户通过 Hosted Login 获取业务会话；后续可以演示服务账号取令牌。 | [原生 OIDC 场景 04](../../../use-cases/customer-growth-analysis-platform/verifier/authn/standalone/s04_oidc_login.py) · [工作负载场景 24](../../../use-cases/customer-growth-analysis-platform/verifier/authn/standalone/s24_workload_sa_login.py) |
 | 请求并比较结果 | 两个授权主体调用同一业务列表，分别返回各自范围内的记录。保留一例范围外写入被拒绝且记录未变。 | [Envoy 与业务 CRUD 场景 31](../../../use-cases/customer-growth-analysis-platform/verifier/authz/s31_gateway_authorization.py) |
 | 扩展到企业接入 | 说明如何换成企业 OIDC/SAML/LDAP 来源，复用同一业务授权链。可选展示先绑定权限、员工申请审批或撤销。 | [预授权场景 30](../../../use-cases/customer-growth-analysis-platform/verifier/authz/s30_principal_preauthorization.py) · [资源权限场景 33](../../../use-cases/customer-growth-analysis-platform/verifier/authz/s33_resource_policy.py) |
 
@@ -29,10 +29,10 @@
 
 ## 实施 TODO
 
-- [ ] 按任务重排现有 `docs/index.md` 和 `docs/index_ZH.md`，保留架构、计划和归档的访问入口。
-- [ ] 将客户增长案例的业务约束、预期结果和实验证据放在用例 README 前面，补足根 README 的案例链接。
+- [x] 按任务重排现有 `docs/index.md` 和 `docs/index_ZH.md`，保留架构、计划和归档的访问入口。
+- [x] 将客户增长案例的业务约束、预期结果和场景断言链接放在用例 README 前面，补足根 README 的案例链接。
 - [ ] 用现有发行镜像、部署指引与业务示例核对最短体验路径。区分首次设置、业务验证和清理，各自给出预期结果。
-- [ ] 整理接入一条业务 API 的操作指南，链接到现有 SDK、Policy/Binding 示例、证书配置和排障说明。保持配置和值选择一致。
+- [x] 整理接入一条业务 API 的操作指南，链接到现有 SDK、Policy/Binding 示例、证书配置和排障说明。保持配置和值选择一致。
 - [ ] 让未参与项目的开发者在干净环境按指南操作并记录受阻位置。E2E 复用现有 [runner.py](../../../use-cases/customer-growth-analysis-platform/runner.py)，按选定场景如实报告覆盖范围。
 
 配套计划 [根 README 发现体验](readme-discoverability-refactoring_ZH.md) · [架构白皮书与能力边界](architecture-whitepaper-refactoring_ZH.md)

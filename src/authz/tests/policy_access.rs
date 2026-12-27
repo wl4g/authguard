@@ -261,7 +261,7 @@ fn builtin_authguard_manifest_owns_all_system_routes() {
     let catalog = authguard_authz::handler::PolicyHandler::parse_manifest(
         serde_yaml::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../etc/authz/manifest/authguard-authz.v1.policy.yaml"
+            "/../../etc/authz/manifests/authguard-authz.v1.policy.yaml"
         )))
         .unwrap(),
     )
@@ -277,7 +277,7 @@ fn builtin_authguard_manifest_owns_all_system_routes() {
     let validator = jsonschema::validator_for(&binding_schema).unwrap();
     let bindings: serde_json::Value = serde_yaml::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../etc/authz/manifest/authguard-authz.v1.binding.yaml"
+        "/../../etc/authz/manifests/authguard-authz.v1.binding.yaml"
     )))
     .unwrap();
     assert!(validator.is_valid(&bindings));

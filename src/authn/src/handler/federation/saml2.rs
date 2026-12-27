@@ -186,7 +186,10 @@ impl Saml2FederationHandler {
             response.headers_mut().append(
                 header::SET_COOKIE,
                 Self::cookie(
-                    &FederationChallenge::cookie_name(&state),
+                    &FederationChallenge::cookie_name(
+                        &self.oidc.http_params().federation_cookie_prefix,
+                        &state,
+                    ),
                     &binding,
                     self.challenge_ttl.as_secs(),
                 )?,
@@ -231,14 +234,14 @@ impl Saml2FederationHandler {
             {
                 return Err(ApiError::bad_request("invalid SAML RelayState"));
             }
-            let cookie_name = FederationChallenge::cookie_name(&form.state);
-            let binding = headers
-                .get(header::COOKIE)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| OidcIssuer::cookie_value(value, &cookie_name))
+            let cookie_name = FederationChallenge::cookie_name(
+                &handler.oidc.http_params().federation_cookie_prefix,
+                &form.state,
+            );
+            let binding = authguard_common::model::identity::cookie_value(&headers, &cookie_name)
                 .ok_or_else(|| {
-                    ApiError::bad_request("SAML RelayState is not bound to this browser")
-                })?;
+                ApiError::bad_request("SAML RelayState is not bound to this browser")
+            })?;
             let flow = OidcIssuer::consume_json::<SamlChallenge>(
                 handler.cache.as_ref(),
                 "saml",
@@ -261,7 +264,7 @@ impl Saml2FederationHandler {
             .map_err(ApiError::authentication)?;
             let mut response =
                 LoginResponse::federated(&proof, principal, &handler.oidc, flow.return_uri)?
-                    .into_redirect()?;
+                    .into_redirect();
             response.headers_mut().append(header::SET_COOKIE, Self::cookie(&cookie_name, "", 0)?);
             Ok(response)
         }

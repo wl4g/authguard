@@ -1,6 +1,8 @@
 //! Standalone password routes.
 
-use crate::handler::standalone::password::PasswordStandaloneHandler;
+use crate::handler::standalone::password::{
+    PasswordStandaloneHandler, TOTP_CHALLENGE_PATH, TOTP_VERIFY_PATH,
+};
 use axum::routing::post;
 use axum::Router;
 
@@ -35,8 +37,8 @@ impl PasswordStandaloneRouter {
             return Router::new();
         }
         Router::new()
-            .route("/auth/totp/enroll/challenge", post(PasswordStandaloneHandler::totp_challenge))
-            .route("/auth/totp/enroll/verify", post(PasswordStandaloneHandler::totp_verify))
+            .route(TOTP_CHALLENGE_PATH, post(PasswordStandaloneHandler::totp_challenge))
+            .route(TOTP_VERIFY_PATH, post(PasswordStandaloneHandler::totp_verify))
             .with_state(handler)
     }
 }

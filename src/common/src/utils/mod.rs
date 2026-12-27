@@ -37,6 +37,20 @@ pub fn validate_canonical(value: &str, field: &'static str) -> Result<(), Canoni
     Ok(())
 }
 
+/// Hashes NUL-terminated text fields and encodes the digest as unpadded base64url.
+#[must_use]
+pub fn sha256_base64url_parts(parts: &[&str]) -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use sha2::{Digest as _, Sha256};
+
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update(part.as_bytes());
+        hash.update([0]);
+    }
+    URL_SAFE_NO_PAD.encode(hash.finalize())
+}
+
 /// Generates a time-ordered canonical database identifier.
 #[must_use]
 pub fn new_id() -> String {

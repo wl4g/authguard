@@ -266,7 +266,7 @@ authguard:
   environment: dev
   policyManifest:
     # Mount path of the AuthGuard system policy manifest inside AuthZ.
-    mountPath: /etc/authz/manifest/authguard-authz.v1.policy.yaml
+    mountPath: /etc/authz/manifests/authguard-authz.v1.policy.yaml
   # Shared application identities, trusted hosts and Hosted Login presentation.
   backend-apps: {}
   # Process-level diagnostics shared by AuthN and AuthZ. These endpoints are
@@ -524,6 +524,15 @@ authguard:
     # AuthN normalizes identity and issues canonical JWTs.
     authn:
       canonical:
+        # Browser cookies and authentication challenge realms.
+        http_params:
+          access_cookie: authguard_token
+          sso_cookie: authguard_sso
+          interaction_cookie_prefix: authguard_flow_
+          federation_cookie_prefix: authguard_federation_
+          bearer_realm: authguard
+          api_realm: authguard-api
+          policy_realm: authguard-policies
         account_linking:
           # Explicit linking only; values must be configured federation providers.
           # Each entry only adds a binding option to the Account and Security page.
@@ -591,7 +600,7 @@ authguard:
           authorization_code_ttl: 60s
           session_ttl: 1h
           clients:
-            example-ui:
+            biz-frontend-app:
               grant_types:
               - authorization_code
               token_endpoint_auth_method: none
@@ -608,7 +617,7 @@ authguard:
               jwks:
                 keys: []
               browser_session: false
-            example-workload:
+            biz-backend-app:
               grant_types:
               - client_credentials
               token_endpoint_auth_method: private_key_jwt
@@ -629,6 +638,19 @@ authguard:
                   "n": yF00cXD13CSBMW46xjiCvq4sDfpJN9oPno1f9CWXngfbuwqfINETlZlu650QyT2xt3nXyrg9_4GWRLuevP48PezjN9kObl5ZWvLwwAIbQVCYxqZ0LjISbLSF6y83_NCAVfMq6ZrNkOifTTDh-rT6nkrnPmFJN5Y7eWETfKwWH9IMnpwj8DXK8F-rDZ7B7sb-j9CS8wgY6E9gh3HJBUuCeTKfG7lR4Zu7TEy9rTeJ39h98kkTx_RkB-8GlcquUoaDs3PKX0L56KQvT5otLljC1X4Q1sITBjvyCjkqr0JVfLnssOnSnYL5qdbRP1IS1WV6PxeTr5ptW7XPpLzvZOi-0w
                   e: AQAB
               browser_session: false
+        # Authguard is the downstream SAML IdP here. Upstream IdPs use federation.saml2.
+        saml2_server:
+          enabled: false
+          entity_id: https://auth.example.com/auth/saml2/metadata
+          assertion_ttl: 2m
+          signing:
+            private_key_base64: "${AG_AUTHN_SAML2_SERVER_PRIVATE_KEY_BASE64}"
+            certificate_base64: "${AG_AUTHN_SAML2_SERVER_CERTIFICATE_BASE64}"
+          clients:
+            biz-frontend-app:
+              entity_id: https://app.example.com/saml/metadata
+              assertion_consumer_service_url: https://app.example.com/saml/acs
+              signing_certificates_base64: [] # Set to require signed AuthnRequests.
         wallet:
           enabled: false
           domain: app.example.com
@@ -678,6 +700,7 @@ authguard:
           static_providers:
             - id: oidc
               enabled: false
+              display_name: Corporate OIDC
               issuer: "https://sso.example.com/realms/example"
               authorization_endpoint: "https://sso.example.com/realms/example/protocol/openid-connect/auth"
               token_endpoint: "https://sso.example.com/realms/example/protocol/openid-connect/token"
@@ -704,6 +727,7 @@ authguard:
           static_providers:
             - id: saml2
               enabled: false
+              display_name: Corporate SAML
               entity_id: https://auth.example.com
               idp_metadata_url: https://sso.example.com/realms/example/protocol/saml/descriptor
               metadata_base64: ''
@@ -724,6 +748,7 @@ authguard:
           static_providers:
             - id: github
               enabled: false
+              display_name: GitHub
               client_id: example-github
               secret_ref: AG_AUTHN_OAUTH2_GITHUB_SECRET
               callback_url: https://auth.example.com/auth/federation/oauth2/github/callback
@@ -755,6 +780,7 @@ authguard:
                 trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_GITHUB_TLS_CA}
             - id: google
               enabled: false
+              display_name: Google
               client_id: example-google
               secret_ref: AG_AUTHN_OAUTH2_GOOGLE_SECRET
               callback_url: https://auth.example.com/auth/federation/oauth2/google/callback
@@ -786,6 +812,7 @@ authguard:
                 trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_GOOGLE_TLS_CA}
             - id: wechat
               enabled: false
+              display_name: WeChat
               client_id: example-wechat
               secret_ref: AG_AUTHN_OAUTH2_WECHAT_SECRET
               callback_url: https://auth.example.com/auth/federation/oauth2/wechat/callback
@@ -818,6 +845,7 @@ authguard:
                 trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_WECHAT_TLS_CA}
             - id: wecom
               enabled: false
+              display_name: WeCom
               client_id: example-wecom
               secret_ref: AG_AUTHN_OAUTH2_WECOM_SECRET
               callback_url: https://auth.example.com/auth/federation/oauth2/wecom/callback
@@ -848,6 +876,7 @@ authguard:
                 trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_WECOM_TLS_CA}
             - id: qq
               enabled: false
+              display_name: QQ
               client_id: example-qq
               secret_ref: AG_AUTHN_OAUTH2_QQ_SECRET
               callback_url: https://auth.example.com/auth/federation/oauth2/qq/callback
@@ -882,7 +911,7 @@ authguard:
                 enabled: true
                 trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_QQ_TLS_CA}
     authz:
-      # system_binding_manifest: /etc/authz/manifest/authguard-authz.v1.binding.yaml
+      # system_binding_manifest: /etc/authz/manifests/authguard-authz.v1.binding.yaml
       principal_discovery:
         # The principal discovery of LDAP configuration.
         ldap:

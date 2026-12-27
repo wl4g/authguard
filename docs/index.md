@@ -1,30 +1,39 @@
-# Authguard Documentation
+# AuthGuard Documentation
 
-Authguard is a generic, standalone, high-performance AuthN/AuthZ product built for deep Envoy Gateway integration. Envoy owns ingress, canonical JWT enforcement, routing, and traffic policy; AuthN owns external OIDC/OAuth-like protocols and account linking, while AuthZ owns stable-Principal resource authorization.
+[Project README](../README.md) · [中文](index_ZH.md)
 
-It is especially useful in B2B/B2B2C systems where multiple users or workloads collaborate with different roles and resource scopes. B2C systems can use the same model; simple owner filtering may use a smaller policy plane, but ownership and tenant checks remain authorization. Business adapters consume trusted access context and compile allow/deny Resource URNs into database query scopes through explicit mappings.
+**AuthGuard is a general-purpose IAM platform for unified authentication and row-level resource authorization (RFC 8141 URN syntax).**
 
-The index below is organized by document purpose. The whitepaper is the canonical architecture reference; plan and archive documents record design evolution, implementation gaps, and follow-up work.
+AuthN maps identities from local, federated, and workload authentication to a canonical Principal and provides OIDC and SAML 2.0 authentication to client applications. For each protected request, Envoy Gateway calls AuthZ to evaluate policy conditions and enforces its decision as the policy enforcement point (PEP). The business SDK applies the authorized scope to SQL reads and writes.
 
-## Subdocument Index
+## Get started
 
-### Architecture
+| I want to… | Start here |
+| --- | --- |
+| See different users get different rows from one API | [Case: Customer Growth Analysis Platform](../use-cases/customer-growth-analysis-platform/README.md#same-api-different-rows) |
+| Try a local login and protected route | [Docker Compose guide](../deploy/docker/README.md) |
+| Protect one business route and its SQL queries | [SDK integration](../src/sdk/README.md#protect-one-route) |
+| Keep an existing enterprise IdP | [AuthGuard identity protocols](architecture/Authguard-AuthN-AuthZ-Whitepaper.md#identity-protocols) |
+| Deploy or reuse an AuthGuard instance | [Helm deployment and configuration](../deploy/helm/authguard/README.md) |
+| Compare IAM and authorization workflows | [Open-source IAM comparison](advantages/IAM-Comparison.md) |
 
-- [Architecture overview](architecture/overview.md): project boundaries, core components, and integration entry points.
-- [Unified AuthN/AuthZ design specification](architecture/Authguard-AuthN-AuthZ-Whitepaper.md): enterprise motivation, caller/target responsibility matrix, identity/resource contracts, and implementation review.
-- [Unified AuthN/AuthZ specification (ZH)](architecture/Authguard-AuthN-AuthZ-Whitepaper_ZH.md): Chinese counterpart with the same requirements and review IDs.
+Choose standalone AuthGuard for OIDC or SAML sign-in, or deploy AuthZ and integrate Envoy and the business SDK for API and row-level enforcement. An existing enterprise IdP can supply upstream identity in either configuration. [Deployment profiles](architecture/Authguard-AuthN-AuthZ-Whitepaper.md#specification)
 
-### Plans
+<a id="architecture"></a>
+## Architecture and verification
 
-- [Current IAM capability boundaries and gaps (ZH)](plans/iam-implementation-gaps_ZH.md): capabilities not yet implemented or awaiting a product decision.
-- [Envoy Gateway integration implementation plan (ZH)](plans/envoy-gateway-integration-implementation-plan_ZH.md): current deployment position, APIs, configuration, observability, Helm, and adapter acceptance criteria.
-- [Request-access lifecycle implementation plan (ZH)](plans/request-access-lifecycle-implementation-plan_ZH.md): v3 direct context, opaque scope-token resolution, immutable policy runtime, SDK, and workload lifecycle.
+1. **Authenticate.** AuthN resolves local, federated, and workload identities to a canonical Principal. It issues tokens for downstream OIDC clients and signed assertions for downstream SAML SPs. [Identity protocols](architecture/Authguard-AuthN-AuthZ-Whitepaper.md#identity-protocols)
+2. **Authorize the API request.** Envoy Gateway verifies the JWT and calls AuthZ. AuthZ maps the host, method, and path to an action and a resource URN, then evaluates Policy and Binding conditions. Envoy stops denied requests. [Resource policy](architecture/Authguard-AuthN-AuthZ-Whitepaper.md#resource-policy)
+3. **Enforce the data scope.** The business SDK verifies signed context or resolves a short-lived scope token. The application intersects the authorized scope with its filters and applies the result to SQL reads and writes. An allowed list can return no matching rows. [Scope enforcement](architecture/Authguard-AuthN-AuthZ-Whitepaper.md#scope-enforcement)
 
-### Archive
+Direct access to databases, message brokers, and cloud resources uses the target platform's native credentials and permissions. [Responsibility matrix](architecture/Authguard-AuthN-AuthZ-Whitepaper.md#access-matrix)
 
-- [IAM design discussion summary (ZH)](plans/archive/iam-design-discussion-summary_ZH.md): early discussion and decision background.
-- [Early IAM authorization-model rationale draft (ZH)](plans/archive/iam-authorization-rationale-draft_ZH.md): historical draft superseded by the current Principal/Action/Role/RoleBinding model.
+[Logical diagram](architecture/Authguard-AuthN-AuthZ-Whitepaper.md#logical-view) · [Physical call diagram](architecture/Authguard-AuthN-AuthZ-Whitepaper.md#physical-view) · [Implementation status](architecture/Authguard-AuthN-AuthZ-Whitepaper.md#reference-implementation) · [Verification cases](architecture/Authguard-AuthN-AuthZ-Whitepaper.md#test-cases)
 
-### Use cases
+For agent access to business APIs, see the generated MCP server capability diagram and the native and virtual tool specifications. [MCPFather](https://github.com/flowgent-labs/mcpfather#readme)
 
-- [Customer growth job authorization](../use-cases/customer-growth-analysis-platform/README.md): one enterprise growth-team scenario implemented as independent Go, Rust, Python, Spring JDBC, and Spring JPA services with a shared 53-case authorization contract and full Kubernetes deployment verifier.
+## Development plans and history
+
+- [README discoverability](development/plan/readme-discoverability-refactoring_ZH.md) · [Onboarding](development/plan/documentation-onboarding-refactoring_ZH.md) · [Architecture documentation](development/plan/architecture-whitepaper-refactoring_ZH.md)
+- [IAM gap review](development/draft/iam-implementation-gaps_ZH.md) · [Envoy integration](development/draft/envoy-gateway-integration-implementation-plan_ZH.md) · [Request access lifecycle](development/draft/request-access-lifecycle-implementation-plan_ZH.md)
+- [IAM design discussion](development/draft/iam-design-discussion-summary_ZH.md) · [Early authorization rationale](development/draft/iam-authorization-rationale-draft_ZH.md)

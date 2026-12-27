@@ -12,24 +12,29 @@ type Challenge = { challengeId: string; accountId: string; message: string; expi
 type InjectedWallet = { request: (request: { method: string; params?: unknown[] }) => Promise<unknown> }
 const ERC6492_MAGIC_SUFFIX = '6492'.repeat(16)
 
-type WalletLoginProps = { metadata: AuthnMetadata; returnTo: string; onAuthenticated: (result: CeremonyResponse) => void }
+type WalletLoginProps = {
+  metadata: AuthnMetadata
+  returnTo: string
+  onAuthenticated: (result: CeremonyResponse) => void
+  busy: boolean
+  onBusyChange: (busy: boolean) => void
+}
 
 export function WalletLogin(props: WalletLoginProps) {
   return <Web3Provider><WalletForm {...props}/></Web3Provider>
 }
 
-function WalletForm({ metadata, returnTo, onAuthenticated }: WalletLoginProps) {
+function WalletForm({ metadata, returnTo, onAuthenticated, busy, onBusyChange }: WalletLoginProps) {
   const { t } = useI18n()
   const { open } = useAppKit()
   const { address, isConnected, allAccounts, embeddedWalletInfo } = useAppKitAccount()
   const chainId = useChainId()
   const { signMessageAsync } = useSignMessage()
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
   async function authenticate() {
     setError('')
-    setBusy(true)
+    onBusyChange(true)
     try {
       const injected = (window as Window & { ethereum?: InjectedWallet }).ethereum
       let selectedAddress = address
@@ -41,7 +46,7 @@ function WalletForm({ metadata, returnTo, onAuthenticated }: WalletLoginProps) {
       } else if (!walletConfigured) {
         throw new Error(t('configureWallet'))
       } else if (!isConnected || !selectedAddress) {
-        setBusy(false); await open(); return
+        onBusyChange(false); await open(); return
       }
       if (!selectedAddress) throw new Error(t('authguard_no_wallet_account'))
       const normalizedAddress = getAddress(selectedAddress as `0x${string}`)
@@ -72,7 +77,7 @@ function WalletForm({ metadata, returnTo, onAuthenticated }: WalletLoginProps) {
       })
       onAuthenticated(result)
     } catch (cause) { setError(cause instanceof Error ? cause.message : t('apiError')) }
-    finally { setBusy(false) }
+    finally { onBusyChange(false) }
   }
 
   return <div>

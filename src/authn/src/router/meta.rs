@@ -8,7 +8,10 @@ use axum::{
     Router,
 };
 
-use crate::handler::meta::{MetaHandler, MetaState, FEDERATION_DISCOVERY_ENDPOINT};
+use crate::handler::meta::{
+    MetaHandler, MetaState, BINDINGS_ENDPOINT, FEDERATION_DISCOVERY_ENDPOINT, LOGOUT_ENDPOINT,
+    SESSION_ENDPOINT,
+};
 use crate::handler::standalone::oidc::OidcIssuer;
 use authguard_common::storage::authn::federation::FederationRepository;
 
@@ -18,6 +21,7 @@ impl MetaRouter {
         oidc: Arc<OidcIssuer>,
         identities: Arc<dyn IdentityBindingRepository>,
         federation: Arc<dyn FederationRepository>,
+        dynamic_federation: bool,
     ) -> Router {
         Router::new()
             .route("/.well-known/authn.json", get(MetaHandler::metadata))
@@ -25,9 +29,9 @@ impl MetaRouter {
                 FEDERATION_DISCOVERY_ENDPOINT,
                 post(MetaHandler::discover_federation).layer(DefaultBodyLimit::max(1024)),
             )
-            .route("/auth/session", get(MetaHandler::session))
-            .route("/auth/account/bindings", get(MetaHandler::bindings))
-            .route("/auth/logout", post(MetaHandler::logout))
-            .with_state(MetaState { oidc, identities, federation })
+            .route(SESSION_ENDPOINT, get(MetaHandler::session))
+            .route(BINDINGS_ENDPOINT, get(MetaHandler::bindings))
+            .route(LOGOUT_ENDPOINT, post(MetaHandler::logout))
+            .with_state(MetaState { oidc, identities, federation, dynamic_federation })
     }
 }

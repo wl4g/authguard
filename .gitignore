@@ -28,6 +28,7 @@ deploy/docker/authz.env
 
 use-cases/*/reports/
 .authguard-oidc-e2e-*/
+.authguard-saml2-e2e-*/
 
 # Python package build artifacts
 **/*.egg-info/

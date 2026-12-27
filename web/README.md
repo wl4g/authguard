@@ -22,9 +22,9 @@ Production routes are deliberately narrow:
 The Vite development server proxies AuthN to `AUTHGUARD_AUTHN_TARGET`
 (`http://127.0.0.1:8082` by default) and AuthZ APIs to
 `AUTHGUARD_AUTHZ_TARGET` (`http://127.0.0.1:9090` by default). `authn.applications`
-drives per-host metadata and branding. Browser authentication uses the
-`HttpOnly` `authguard_token` cookie; this UI never writes an AuthGuard JWT to
-localStorage.
+drives per-host metadata and branding. Browser authentication uses the `HttpOnly` access cookie set by AuthN.
+Its name comes from `authn.canonical.http_params.access_cookie` and defaults to
+`authguard_token`. This UI keeps AuthGuard JWTs out of localStorage.
 
 Application entries may declare a same-origin Theme Pack:
 

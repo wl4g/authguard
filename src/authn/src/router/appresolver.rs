@@ -11,7 +11,7 @@ use authguard_common::config::{
 use axum::http::{header, HeaderMap, HeaderValue};
 use axum::{extract::Request, middleware::Next, response::Response};
 
-use crate::handler::ApiError;
+use crate::handler::{standalone::oidc::interaction::BrowserInteraction, ApiError};
 
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedApplication {
@@ -80,29 +80,28 @@ impl<'a> ApplicationResolver<'a> {
         if destination.is_empty() {
             return Ok(String::new());
         }
-        // The authorization server owns this opaque continuation. Its flow cookie
-        // and one-time cache record are validated by /auth/oidc/authorize itself.
-        if self.config.authn.standalone.oidc_server.enabled {
-            if let Some(interaction_id) =
-                destination.strip_prefix("/auth/oidc/authorize?interaction_id=")
+        // Each protocol checks the browser binding and consumes the continuation.
+        let standalone = &self.config.authn.standalone;
+        let interaction = [
+            (standalone.oidc_server.enabled, "/auth/oidc/authorize?interaction_id="),
+            (standalone.saml2_server.enabled, "/auth/saml2/sso?interaction_id="),
+        ]
+        .into_iter()
+        .find_map(|(enabled, prefix)| enabled.then(|| destination.strip_prefix(prefix)).flatten());
+        if let Some(interaction_id) = interaction {
+            let host = self.headers.get(header::HOST).and_then(|value| value.to_str().ok());
+            let issuer = reqwest::Url::parse(&self.config.authn.canonical.token.issuer).ok();
+            let origin = host.zip(issuer.as_ref()).and_then(|(host, issuer)| {
+                reqwest::Url::parse(&format!("{}://{host}", issuer.scheme())).ok()
+            });
+            if BrowserInteraction::valid_id(interaction_id)
+                && origin
+                    .zip(issuer)
+                    .is_some_and(|(origin, issuer)| origin.origin() == issuer.origin())
             {
-                let host = self.headers.get(header::HOST).and_then(|value| value.to_str().ok());
-                let issuer = reqwest::Url::parse(&self.config.authn.canonical.token.issuer).ok();
-                let origin = host.zip(issuer.as_ref()).and_then(|(host, issuer)| {
-                    reqwest::Url::parse(&format!("{}://{host}", issuer.scheme())).ok()
-                });
-                if !interaction_id.is_empty()
-                    && interaction_id.len() <= 128
-                    && interaction_id
-                        .bytes()
-                        .all(|value| value.is_ascii_alphanumeric() || matches!(value, b'-' | b'_'))
-                    && origin
-                        .zip(issuer)
-                        .is_some_and(|(origin, issuer)| origin.origin() == issuer.origin())
-                {
-                    return Ok(destination.to_string());
-                }
+                return Ok(destination.to_string());
             }
+            return Err(ApiError::bad_request("invalid authorization continuation"));
         }
         let host =
             self.request_host()?.ok_or_else(|| ApiError::bad_request("Host header is required"))?;

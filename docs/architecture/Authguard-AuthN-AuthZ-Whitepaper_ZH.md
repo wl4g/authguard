@@ -4,7 +4,7 @@
 |---|---|
 | 状态 | Initial |
 | 版本 | 1.0 |
-| 更新日期 | 2026-12-04 |
+| 更新日期 | 2026-12-27 |
 | 类型 | Architecture / Interface Specification |
 | 范围 | AuthGuard AuthN、AuthZ、Envoy 集成与业务 SDK 边界 |
 | 对照版本 | [English](Authguard-AuthN-AuthZ-Whitepaper.md) |
@@ -14,9 +14,13 @@
 <a id="abstract"></a>
 ## Abstract（摘要）
 
-AuthGuard 统一处理用户和工作负载访问业务 API 时的认证与资源授权。Envoy 执行入口检查；AuthN 对接登录凭据和企业身份源，签发统一令牌；AuthZ 判定接口权限和资源范围，业务 SDK 将范围落实到 SQL 与对象操作。
+AuthGuard 是一个通用的身份与访问管理（IAM）平台，提供统一的认证与行级的资源鉴权（RFC 8141 URN）。
 
-企业模式下，集团 DSP 管理账号，LDAP/AD 承载获批的业务准入，部门管理准入范围内的细粒度权限。工作负载直接访问数据库、消息系统和云资源时，使用目标产品的原生认证授权，不经过 AuthGuard。
+AuthN 服务将本地认证、联邦认证和 Workload 机器认证得到的身份归一为 Canonical Principal，并向客户端应用提供 OIDC 与 SAML 2.0 认证。Envoy Gateway 作为策略执行点（PEP），对每个受保护请求调用 AuthZ 服务（PDP），并执行 AuthZ 根据策略条件返回的授权判定。业务 SDK 将获准范围应用到 SQL 查询与写入。[请求链路与执行责任](../index_ZH.md#architecture)
+
+在客户增长示例中，读者和编辑者访问同一个任务 API，却从 PostgreSQL 的同一张表看到不同记录。编辑者的读取范围排除了 VIP 审计任务，读者尝试更新任务时收到 HTTP 403，记录保持原样。[参考案例](../../use-cases/customer-growth-analysis-platform/README.md#same-api-different-rows)
+
+AuthN 可独立提供登录，也可复用企业 IdP。企业参考设计将账号权威与中央准入保留在集团身份系统。直连数据库、消息系统和云资源使用目标平台的原生策略。
 
 <a id="motivation"></a>
 ## Motivation（动机）
@@ -93,6 +97,8 @@ AuthGuard 统一处理用户和工作负载访问业务 API 时的认证与资�
 | 原生资源 PEP | 数据库、broker、云资源服务及其 IAM | 执行 DB grants、topic ACL、bucket/prefix 权限等原生规则 |
 
 产品名称不决定角色。同一 Keycloak 可以提供 SSO、联邦 LDAP/AD 查询与自己的 [Authorization Services](https://www.keycloak.org/docs/latest/authorization_services/index.html)；本架构分别接入前两种接口，API/资源策略 PDP 仍为 AuthGuard AuthZ，不隐式调用 Keycloak 的 PDP。LDAP 中的角色属性也不等于已经存在 AuthGuard RoleBinding。
+
+Keycloak 是可选的上游组件。选用 Keycloak 的部署需自行提供实例并配置对应的 SSO 或目录接入端点。
 
 OAuth2 **authorization server** 是令牌协议角色；AuthGuard **resource PDP** 是业务资源判定角色。DSP 是企业平台名称，不是协议，也不是 AuthN 与 AuthZ 之间必须增加的一跳。
 
@@ -205,16 +211,24 @@ SCIM 的来源是集团维护的 LDAP/AD、DSP 或其身份治理平台。源平
 
 撤权窗口从集团变更产生开始计算，包含事件检测/对账、SCIM 交付、事务落库、成员/策略求值及缓存传播。已签发且在途的 scope 按失效机制或 TTL 收敛；不能把“收到 SCIM 请求”写成所有在途访问瞬时失效。上述禁用检查代码见 [SCIM 投影](../../src/authz/src/handler/scim.rs#L12)与 [Principal 状态检查](../../src/authz/src/handler/principal.rs#L80)。
 
+<a id="identity-protocols"></a>
 ### 5. 认证协议
 
-认证配置按 **“谁负责断言认证”** 分为两大类：`standalone` 由 Authguard 自己验证证明（本地 password+TOTP、WebAuthn、web3 wallet，以及面向外部系统/workload 服务账号暴露的原生 `oidc_server`）；`federation` 消费外部 IdP 的断言（LDAP user bind，以及 OIDC/SAML2/OAuth2 等集团 central DSP）。
+本地凭据及 AuthGuard 自身的 OIDC、SAML 服务端配置在 `standalone`，从上游获取身份的接入方式配置在 `federation`。
+
+| AuthGuard 的角色 | 已支持范围 |
+| --- | --- |
+| 下游 OAuth 2.0/OIDC 服务端 | Discovery、Authorization Code 与 S256 PKCE、已注册工作负载的 `client_credentials` 与 `private_key_jwt`。[原生 OIDC](#native-oidc) |
+| 下游 SAML 2.0 IdP | SP 发起的单点登录，HTTP-Redirect 请求及签名的 HTTP-POST 响应。需启用 `authn.standalone.saml2_server` 并注册 SP。[SAML IdP 能力范围](#native-saml) |
+| 上游身份联邦 | OIDC、OAuth2-like、SAML 2.0 SP 与 LDAP 用户 bind。[身份源配置](../../etc/authguard.yaml) |
+| 本地凭据 | 密码与可选 TOTP、WebAuthn/Passkey，以及通过 `web3` 构建选项启用的 EVM、Solana、Bitcoin CAIP/SIWX 钱包登录。 |
 
 认证输入按验证方式分为三类，与后续身份处理分开：
 
 | 类别 | 方法 | 验证职责 |
 |---|---|---|
 | 凭据校验 | local password、LDAP password | 验证本地密码或 LDAP 用户 bind 结果 |
-| IdP 协议交互 | OIDC、OAuth2-like、企业 DSP、机器令牌 | 按协议验证上游认证事件、令牌与稳定身份 |
+| IdP 协议交互 | OIDC、OAuth2-like、SAML 2.0、企业 DSP、机器令牌 | 按协议验证上游认证事件、令牌与稳定身份 |
 | Signing 证明交互 | Web3 wallet、WebAuthn | 验证 challenge/domain 绑定的客户端签名证明 |
 
 验证成功后才解析 canonical Principal；JIT 建号与显式 account linking（管理员预绑定或用户自助关联）是这一身份处理阶段的操作，JWT 在 Principal 解析后签发。它们不是第四类认证方法。
@@ -235,6 +249,8 @@ USER 使用交互登录，WORKLOAD 使用机器身份：SA 使用原生 client_c
 #### 5.1.1 统一 USER/WORKLOAD OIDC
 
 启用 `authn.standalone.oidc_server.enabled` 后，Authguard 同时作为下游 OIDC Server；上游 IdP Adapter 保持独立，两种 grant 均输出 Envoy/AuthZ 消费的 canonical 身份。
+
+部署可通过 `authn.canonical.http_params` 配置浏览器 Cookie 名、一次性状态 Cookie 前缀及 Bearer challenge 的 realm。AuthN 和 AuthZ 使用同一个 access Cookie 名，托管 Gateway 从同一份渲染后的运行配置读取。
 
 | 调用者 | Grant / client 认证 | 身份与输出 |
 |---|---|---|
@@ -342,13 +358,30 @@ authn:
 
 AuthN 作为 SAML SP，通过 HTTP Redirect 发送 AuthnRequest，并在 HTTP POST 回调验证签名断言。通过 `GET /auth/federation/saml2/{id}/metadata` 向 IdP 注册 SP 描述。配置 `entity_id`、`callback_url`，以及可信 `idp_metadata_url` 或显式的 `idp_issuer`、`sso_url`、`signing_certificates_base64`。IdP 要求签名时，使用配对的 `signing.secret_ref` 与 `signing.certificate_base64`。回调建立 canonical AS 会话，业务令牌由 RP 通过 `/auth/oidc/token` 获取。
 
+<a id="native-saml"></a>
+##### 下游 SAML 2.0 IdP
+
+`authn.standalone.saml2_server` 用于接入实现 SAML 2.0 的下游浏览器应用。
+公开 URL 可从 `/.well-known/authn.json` 的 `standalone.saml2Server` 发现。
+AuthGuard 通过 `GET /auth/saml2/metadata` 发布 IdP 元数据和 X.509 签名证书，
+通过 `GET /auth/saml2/sso` 接收 SP 发起的 HTTP-Redirect AuthnRequest。
+设置 IdP 的 `entity_id`，并在 `clients` 中登记每个 SP 的
+`entity_id` 和精确的 `assertion_consumer_service_url`。
+为 SP 配置 `signing_certificates_base64` 后，AuthGuard 会用登记的 RSA 证书
+验证请求签名。IdP 签名密钥和证书由 AuthN 角色凭据文件提供。
+
+浏览器复用已有的 canonical USER 会话或进入 Hosted Login。AuthGuard 检查
+Principal 当前状态，通过 HTTP-POST 将签名的 Response 和 Assertion 送到登记的 ACS。
+断言以 unspecified NameID 携带 canonical ID，并绑定 SP audience、接收方、请求 ID
+与有效期。SP 验证断言后维护自己的应用会话。
+
 ##### 联邦提供方注册与发现
 
-部署方在 `authn.federation.{oidc,saml2,oauth2}.static_providers` 定义静态 provider，以稳定 ID 通过 path 选择。静态 provider 无 `email_domain`。静态 OIDC 必须明确配置 `issuer`、`authorization_endpoint`、`token_endpoint`、`jwks_uri`，可按需配置 `userinfo_endpoint`。AuthN 启动时不拉取上游 OIDC discovery。OIDC 和 OAuth2 默认使用 S256 PKCE，可对单个 provider 设置 `pkce_enabled: false`。
+部署方在 `authn.federation.{oidc,saml2,oauth2}.static_providers` 定义静态 provider，以稳定 ID 通过 path 选择，`display_name` 用作 Hosted Login 按钮文案。静态 provider 无 `email_domain`。静态 OIDC 必须明确配置 `issuer`、`authorization_endpoint`、`token_endpoint`、`jwks_uri`，可按需配置 `userinfo_endpoint`。AuthN 启动时不拉取上游 OIDC discovery。OIDC 和 OAuth2 默认使用 S256 PKCE，可对单个 provider 设置 `pkce_enabled: false`。
 
-可信的机构注册服务先验证域名归属并审核 IdP，再使用 `server.authn.federation_admin_secret_ref` 对应的 Bearer 凭据访问 AuthN 私有管理监听器。凭据使用 AuthN 环境或投影密钥中的 `secret_ref`。SQLite/PostgreSQL 的 `iam_authn_federation_provider` 每行保存一个唯一的小写邮箱域名。OIDC 仅在注册或刷新时拉取 `{issuer}/.well-known/openid-configuration`，校验 issuer 并固化端点。SAML2 固化 metadata 中的 SSO 地址与签名证书。OAuth2 使用显式端点。更新即时生效，旧配置发起的登录需要重试。
+可信的机构注册服务先验证域名归属并审核 IdP，再使用 `server.authn.federation_admin_secret_ref` 对应的 Bearer 凭据访问 AuthN 私有管理监听器。凭据使用 AuthN 环境或投影密钥中的 `secret_ref`。SQLite/PostgreSQL 的 `iam_authn_federation_provider` 每行保存一个唯一的小写邮箱域名。同一租户最多启用一个动态 OIDC 或 SAML IdP。可提前保存禁用的候选配置，切换时先停用原 IdP。该约束由初始数据库结构执行。OIDC 仅在注册或刷新时拉取 `{issuer}/.well-known/openid-configuration`，校验 issuer 并固化端点。SAML2 固化 metadata 中的 SSO 地址与签名证书。OAuth2 使用显式端点。更新即时生效，旧配置发起的登录需要重试。
 
-Hosted Login 通过 `POST /auth/federation/discover` 提交邮箱域名。接口接受 `{"email":"alice@customer.example"}` 或 `{"domain":"customer.example"}`，请求体最多 1024 字节，只读本地库，按域名精确匹配已启用的动态 provider。成功仅返回 `protocol`、`provider`、`endpoint`，浏览器跳转到对应的 `/auth/federation/{protocol}/{id}/connect`。格式错误返回 `400 invalid_email`，未命中返回 `404 sso_not_enabled`，页面回到可用的登录方式，优先选择已启用的 standalone 密码和 TOTP。响应不可缓存。公共元数据 v3 仅公开启用的静态 provider 数组与 `discoverEndpoint`。选择域名不授予账户关联或资源权限。
+Hosted Login 通过 `POST /auth/federation/discover` 提交邮箱域名。接口接受 `{"email":"alice@customer.example"}` 或 `{"domain":"customer.example"}`，请求体最多 1024 字节，只读本地库，按域名精确匹配已启用的动态 provider。成功后返回命中记录的 `protocol`、`provider`、`displayName` 与同源 `endpoint`，浏览器跳转到对应的 `/auth/federation/{protocol}/{id}/connect`。格式错误返回 `400 invalid_email`，未命中返回 `404 sso_not_enabled`，页面回到可用的登录方式，优先选择已启用的 standalone 密码和 TOTP。响应不可缓存。公共元数据 v3 仅公开启用的静态 provider 数组与 `discoverEndpoint`。选择域名不授予账户关联或资源权限。
 
 #### 5.4 Kerberos / SPNEGO 企业免密 SSO
 
@@ -406,7 +439,7 @@ HR/Central IAM 在集团目录创建员工，ServiceNow 审批更新 AD Group，
 
 使用 `GET/POST /api/v1/policy/approvers` 查询和委派审批权。委派指定 `principal_id`，可选 `policy_id` 或 `role_id`、`resource_urn` 与 UTC 毫秒级过期时间。使用 `DELETE /api/v1/policy/approvers/{principal_id}?delegation_id=<id>` 撤销指定委派。审批事务检查有效委派、禁止自批，并在批准时创建绑定固定版本的 Binding。已有 Binding 可独立撤销。
 
-AuthZ 启动时从 [系统 Policy 清单](../../etc/authz/manifest/authguard-authz.v1.policy.yaml) 同步保留的 `authguard` 服务定义。部署方预置清单中指定的服务账号后，可通过 `authz.system_binding_manifest` 显式加载 [内置 Binding 清单](../../etc/authz/manifest/authguard-authz.v1.binding.yaml)。业务管理员通过认证后的 `PUT /api/v1/policy` 导入 JSON。每条策略声明服务内唯一的 scope、规范 URN 与可选 HTTP method。省略 statements 表示一条无条件 ALLOW，访问仍需有效 Binding。
+AuthZ 启动时从 [系统 Policy 清单](../../etc/authz/manifests/authguard-authz.v1.policy.yaml) 同步保留的 `authguard` 服务定义。部署方预置清单中指定的服务账号后，可通过 `authz.system_binding_manifest` 显式加载 [内置 Binding 清单](../../etc/authz/manifests/authguard-authz.v1.binding.yaml)。业务管理员通过认证后的 `PUT /api/v1/policy` 导入 JSON。每条策略声明服务内唯一的 scope、规范 URN 与可选 HTTP method。省略 statements 表示一条无条件 ALLOW，访问仍需有效 Binding。
 
 清单外层使用 `schemaVersion`、`kind`、`metadata` 和 `data`。Policy 另有 `policyVersion`，策略列表放在 `data.policies`。Binding 使用 `data.bindings` 为单个策略 scope 指定成员与可选条件。AuthGuard 自身定义来自私有启动清单。业务 Policy 存入数据库，通常由认证后的 Policy API 注册，受信运维可用受控 DML 初始化。[Policy Schema](../../etc/authz/schema/policy.v1.schema.json) 与 [Binding Schema](../../etc/authz/schema/binding.v1.schema.json) 定义各自格式。customer-growth 的 [Policy](../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/customer-growth.v1.policy.json) 与 [Binding](../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/customer-growth.v1.binding.yaml) 示例随业务部署维护。
 
@@ -416,6 +449,7 @@ AuthZ 启动时从 [系统 Policy 清单](../../etc/authz/manifest/authguard-aut
 
 GET 策略以已配置字段映射的集合标记和 `/**` 结尾时，集合根路径会收到有效子资源授权的签名并集。集合标记之前可以含有通配段，AuthZ 会先将每条授权与请求中的具体集合路径求交。项目级列表只返回该路径所指定工作区和项目的行。SDK 将路径字段值转换为绑定参数的 SQL 条件。显式拒绝的子资源会被排除。允许范围与拒绝范围部分重叠且无法安全表达时，丢弃该允许项。
 
+<a id="resource-policy"></a>
 ### 7. HTTP 与资源授权模型
 
 R 表示读取，CUD 表示 Create/Update/Delete（创建、更新、删除）。
@@ -444,6 +478,7 @@ urn:iam:default:crm:customer:stores/{storeId}/customers/{customerId}
 
 条件支持源 IP CIDR、环境、时间窗、可信 HTTP 属性及身份声明。DENY 执行同样的条件校验，缺少必要可信上下文时拒绝访问。
 
+<a id="scope-enforcement"></a>
 ### 8. Scope 交付与 SQL/对象执行
 
 AuthZ MUST 把判定所得的 allow/deny Resource URN 范围与 canonical Principal、action、resource、policy revision 和时效绑定。较小上下文使用签名 direct header；较大上下文使用 Redis 中的短期 opaque scope token，由 SDK 经独立 gRPC resolver 获取。直接上下文当前采用 HMAC-SHA256，不能表述为业务服务只拿公开验签密钥。
@@ -490,14 +525,20 @@ AuthN 与 AuthZ 共享一个 IAM schema。AuthN 将身份关联、凭据和联�
 Canonical 登录令牌标识客户端及获准访问的 API audience，不携带全部权限快照。根级共享 `backend-apps` 定义应用 ID、可信 Host 与 Hosted Login 展示信息，Helm 对应入口为 `authguard.backend-apps`；Web 从 AuthN metadata 读取其公共投影。AuthN 在入口将 HTTP/2 `:authority` 归一为与 HTTP/1 `Host` 相同的应用解析输入，不信任 `X-Forwarded-Host`。AuthZ 在本次请求放行后，使用同一份定义解析原始请求 Host，将应用 ID 写入内部 JWT 的 `aud`，同时携带当前 Principal 与 `authguardOrigin: true`。业务代码通过 SDK 声明固定应用名，例如 `AuthguardAuthzClient.fromEnv().forApplication("business-app")`；无需 audience 专用的 Gateway 注解，也不重复配置 AuthN/AuthZ 应用表。SDK 校验签名、issuer、有效期、来源标记、audience 及 scope 与令牌的 Principal 一致性。每请求权限仍使用独立签名 Header 或有界 opaque reference，后者经 TLS gRPC 解析。
 
 
-两个进程读取同一份 `authguard.yaml`，各自解析职责范围；配置优先级为 `defaults < YAML < AUTHGUARD__... environment`。共享 `authguard-common` 不得造成 AuthN 依赖 AuthZ 策略实现。四语言 SDK 独立定义协议模型，Rust SDK 不依赖服务端包。`AuthguardAuthnClient.fromEnv()` 创建认证总入口，与 AuthZ 入口一致；再通过实例方法 `forWorkloadIdentity()` 获取并复用 `authn/workloadidentity/` 下的 `WorkloadIdentityClient`；`AuthguardAuthzClient` 统一提供框架适配与 action 绑定的 SQL scope，内部按 `authz/{access,filter,model,util}` 分包。PostgreSQL 用于多副本持久化，Redis 用于跨副本瞬态数据；仅配置这两者不等于已经具备策略一致性。
+两个进程读取同一份 `authguard.yaml`，各自解析职责范围；配置优先级为 `defaults < 可选基础 YAML < 当前 YAML < AUTHGUARD__... environment`。Docker 配置用 `extends` 引用一份共享基础配置。共享 `authguard-common` 不得造成 AuthN 依赖 AuthZ 策略实现。四语言 SDK 独立定义协议模型，Rust SDK 不依赖服务端包。`AuthguardAuthnClient.fromEnv()` 创建认证总入口，与 AuthZ 入口一致；再通过实例方法 `forWorkloadIdentity()` 获取并复用 `authn/workloadidentity/` 下的 `WorkloadIdentityClient`；`AuthguardAuthzClient` 统一提供框架适配与 action 绑定的 SQL scope，内部按 `authz/{access,filter,model,util}` 分包。PostgreSQL 用于多副本持久化，Redis 用于跨副本瞬态数据；仅配置这两者不等于已经具备策略一致性。
 
-服务 CLI 仅以 `--config` / `-c` 指定配置。`server.authn` 定义 `service_name`、`api_http_bind`；`server.authz` 定义 `service_name`、`api_http_bind`、`ext_auth_grpc_bind`、`scope_grpc_bind` 和 `api_key`，HTTP bind 为 null 时关闭管理 API。console 在 AuthZ Pod 内读取该角色配置，在进程内调用管理 handler。运行配置统一 snake_case，`authn` 按 `canonical`、`resign`、`standalone`、`federation` 排列，`authz` 按 `principal_discovery`、`policy`、`scope_delivery` 排列。员工权限 API 使用 `authz.policy.public_key_base64` 提供的 AuthN 签发公钥，在 AuthZ 本地验证 canonical USER access token。AuthZ 在 IAM 存储中检查 Principal 状态与项目审批委派。短环境引用使用 `${AG_<MODULE>_<DOMAIN>_...}`，递归覆盖继续使用 `AUTHGUARD__<SECTION>__<FIELD>`。证书和私钥只通过所属角色 env 文件中的 `*_base64: ${AG_...}` 配置，不支持文件回退；`auth.type` 明确选择发现认证方式。metadata v3 通过 `federation.{ldap,oauth2,oidc,saml2}` 列出静态能力并提供 `discoverEndpoint`。通过 `standalone.{password,webauthn,wallet,oidc_server,mobile}` 叶级开关，`accountLinking.providers` 只暴露已配置的 `support_providers` 绑定选项，品牌信息为 `bizApp`，原生 RP 信息为 `oidcServer`，不保留扁平兼容字段。OIDC 不支持的参数、类型、认证方式和端点均明确拒绝并记录 `warn`，不记录凭据值；UserInfo 仅支持 Authorization bearer。
+服务 CLI 仅以 `--config` / `-c` 指定配置。`server.authn` 定义 `service_name`、`api_http_bind`；`server.authz` 定义 `service_name`、`api_http_bind`、`ext_auth_grpc_bind`、`scope_grpc_bind` 和 `api_key`，HTTP bind 为 null 时关闭管理 API。console 在 AuthZ Pod 内读取该角色配置，在进程内调用管理 handler。运行配置统一 snake_case，`authn` 按 `canonical`、`resign`、`standalone`、`federation` 排列，`authz` 按 `principal_discovery`、`policy`、`scope_delivery` 排列。员工权限 API 使用 `authz.policy.public_key_base64` 提供的 AuthN 签发公钥，在 AuthZ 本地验证 canonical USER access token。AuthZ 在 IAM 存储中检查 Principal 状态与项目审批委派。短环境引用使用 `${AG_<MODULE>_<DOMAIN>_...}`，递归覆盖继续使用 `AUTHGUARD__<SECTION>__<FIELD>`。证书和私钥只通过所属角色 env 文件中的 `*_base64: ${AG_...}` 配置，不支持文件回退；`auth.type` 明确选择发现认证方式。OIDC 不支持的参数、类型、认证方式和端点均明确拒绝并记录 `warn`，不记录凭据值；UserInfo 仅支持 Authorization bearer。
+
+`GET /.well-known/authn.json` 是 AuthGuard 的公开认证能力发现接口，返回 v3 JSON。`session` 提供会话和退出路径，`accountLinking.bindingsEndpoint` 提供已绑定身份的查询路径，`accountLinking.providers` 列出已配置的关联方式。`standalone` 描述本地凭据流程（含 TOTP 登记）及原生协议服务。启用原生 OIDC 后，`standalone.oidcServer` 返回标准发现、授权、令牌、UserInfo 和 JWKS URL。`enabled` 与客户端字段表示 issuer 同源、匹配 `bizApp` 的第一方 Hosted Login 能力。启用 SAML IdP 后，`standalone.saml2Server` 返回 entity ID、元数据和 SSO URL。
+
+`federation.{ldap,oauth2,oidc,saml2}` 列出已启用的静态 provider 和本地端点。动态 provider 通过 `federation.discoverEndpoint` 按邮箱域名发现。动态联邦可用时，`federation.dynamicRoutes` 提供路径模板，客户端使用发现结果中的 provider ID 填充模板。公共文档仅暴露客户端能力。
 
 | 已有接口 | 职责 |
 |---|---|
 | `GET /auth/oidc/authorize`、`POST /auth/oidc/token`、`GET/POST /auth/oidc/userinfo` | opt-in 统一 USER/WORKLOAD OIDC，见 [5.1.1](#native-oidc) |
-| `GET /.well-known/openid-configuration` | opt-in 原生协议发现 |
+| `GET /.well-known/openid-configuration`、`GET /.well-known/oauth-authorization-server` | opt-in 原生协议发现 |
+| `GET /auth/saml2/metadata` | 下游 SAML IdP 元数据，包含 entity ID、签名证书和 SSO URL |
+| `GET /auth/saml2/sso` | SAML IdP Web SSO。接收 HTTP-Redirect AuthnRequest，或以 `interaction_id` 续接 Hosted Login。浏览器将签名响应 POST 到已登记的 SP ACS。 |
 | `POST /auth/totp/enroll/challenge`、`/verify` | Principal 级 TOTP enrollment |
 | `/auth/federation/oauth2/{id}/{connect,callback,link,token-exchange}` | OAuth2/OAuth2-like 联邦与显式 linking |
 | `/auth/federation/oidc/{id}/{connect,callback,link,token-exchange}` | 外部 OIDC client，与原生 OIDC server 分离 |
@@ -551,17 +592,17 @@ Hosted Login Web 路由为 `GET /auth/login`、`GET /auth/register`、`GET /auth
 <a id="reference-implementation"></a>
 ## Reference Implementation（参考实现与差距审查）
 
-**2026-12-04 源码复核**涵盖原生 OIDC issuer、联邦 Provider、Principal 解析、策略持久化/发布、管理面认证、Gateway、SDK 及对应纵向场景。用户 Authorization Code + PKCE 与 workload `client_credentials` + `private_key_jwt` 共用 `/auth/oidc/token`；密码和联邦验证先建立 AS session。R1、R2、R4 和 R6 仍待补齐。R3 记录授权改为逐请求读库后仍需验证的多副本行为。
+**2026-12-27 源码复核**涵盖原生 OIDC issuer、联邦 Provider、Principal 解析、策略持久化/发布、管理面认证、Gateway、SDK 及对应纵向场景。用户 Authorization Code + PKCE 与 workload `client_credentials` + `private_key_jwt` 共用 `/auth/oidc/token`；密码和联邦验证先建立 AS session。R1、R2、R4 和 R6 仍待补齐。R3 记录授权改为逐请求读库后仍需验证的多副本行为。
 
 ### 已实现且方向一致的边界
 
 | 代码 | 已有能力 |
 |---|---|
-| [`src/authn`](../../src/authn/src/handler/standalone/oidc/issuer.rs) | route → handler → provider；统一 Principal 与 OIDC 签发；OIDC/OAuth2-like/SAML 联邦、opt-in standalone/WebAuthn/wallet |
+| [AuthN](../../src/authn/src/handler/) | 统一身份绑定、OIDC 签发、可选 SAML IdP、OIDC/OAuth2-like/SAML/LDAP 联邦与本地凭据 |
 | [`migration`](../../migration/) | PostgreSQL/SQLite DDL 与 DML：canonical Principal/identity 唯一约束、独立 credential 与资源授权目录 |
 | [`Envoy SecurityPolicy`](../../deploy/helm/authguard/templates/gateway/security-policy.yaml) | 受保护业务路由 canonical JWT + `ext_authz`，`failOpen: false` |
 | [`AuthZ evaluator`](../../src/authz/src/handler/policy/mod.rs) | URL-to-URN、RoleBinding、显式 DENY 与默认拒绝 |
-| [`SDK / SQL`](../../src/sdk/rust/src/sdk/authz/util/mod.rs) | 签名/opaque scope 与显式列映射的 allow/deny SQL 编译 |
+| [SDK 授权](../../src/sdk/README.md#authorization) | 签名/opaque scope 与显式列映射的 allow/deny SQL 编译 |
 | [`Principal connectors`](../../src/authz/src/handler/principal.rs) | Keycloak/LDAP/HTTP discovery 与 SCIM subset 管理面投影 |
 
 ### 重要差距与修复优先级
@@ -584,10 +625,13 @@ P1 表示会破坏本企业治理/撤权/一致性要求的优先事项；P2 表
 
 | 边界 | 纵向场景证据 | 限制 |
 |---|---|---|
-| User/workload OIDC 签发 | `authn/standalone/s04_oidc_server.py`：发现、code/PKCE、私钥断言、重放/非法参数、密钥轮换、禁用 Principal、SQLite/PostgreSQL 重启、真实 TLS Envoy/PDP 与四语言 SDK | 不提供 password grant、共享密码 workload 登录、implicit 或 refresh token |
+| User/workload OIDC 签发 | `authn/standalone/s04_oidc_login.py`：发现、code/PKCE、私钥断言、重放/非法参数、密钥轮换、禁用 Principal、SQLite/PostgreSQL 重启、真实 TLS Envoy/PDP 与四语言 SDK | 不提供 password grant、共享密码 workload 登录、implicit 或 refresh token |
+| 下游 SAML 浏览器 SSO | [场景 07](../../use-cases/customer-growth-analysis-platform/verifier/authn/standalone/s07_saml2_login.py)通过 OneLogin `python3-saml` SP 与 Chromium 经 TLS 验证 Hosted Login、会话复用、签名断言及非法请求和重放拒绝 | 需启用 `authn.standalone.saml2_server` 并注册 SP。支持 SP 发起、HTTP-Redirect 请求与 HTTP-POST 响应。 |
+| 动态企业联邦 | [场景 08](../../use-cases/customer-growth-analysis-platform/verifier/authn/federation/s08_dynamic_federation_login.py) 经真实 Keycloak 按邮箱域名路由，分别完成原生 OIDC 和 SAML 服务端登录，并验证租户 IdP 互斥、切换及重启持久化 | SQLite、PostgreSQL 与独立 SP 验证 |
 | 外部认证 | `authn/federation/s10`–`s18`、`authn/standalone/s19`–`s25` 及 `s04`：真实 Keycloak OIDC/SAML、LDAP user bind、密码/TOTP、WebAuthn、钱包；各 OAuth2 Provider 使用明确的 mock IdP | 专有 DSP/custom SPI 注册和直接 SPNEGO 仍属 R6 |
 | 身份预授权 / SCIM | `authz/s30_principal_preauthorization.py`：精确身份收敛、幂等物化、禁用/恢复与授权持久化 | SCIM 存储不能证明组成员撤权或集团准入已生效（R1/R2） |
-| API/数据执行 | `authz/s31_gateway_authorization.py`：真实 Envoy JWT/ext_authz、USER/WORKLOAD 区分、五个栈、SQL scope、CRUD 拒绝、header/token 篡改与种子数据不变 | 未验收所有外部业务的批量/后台/对象存储路径 |
+| API/数据执行 | [场景 31](../../use-cases/customer-growth-analysis-platform/verifier/authz/s31_gateway_authorization.py)验证真实 Envoy JWT/ext_authz、USER/WORKLOAD 区分、五个栈、SQL scope、CRUD 拒绝、header/token 篡改与种子数据不变 | 未验收所有外部业务的批量/后台/对象存储路径 |
+| 员工资源申请 | [场景 33](../../use-cases/customer-growth-analysis-platform/verifier/authz/s33_resource_policy.py)验证真实 LDAP、Profile UI、有界审批委派、单步审批、五栈行范围读取和 AuthZ 重启后的持久化 | 需要配置员工权限申请与符合条件的审批人。集团准入和多副本行为仍按 R1/R3 验收。 |
 | 管理与 UI | `web/s40_authguard_ui.py`、`s41_hosted_login.py`、`s42_module_federation.py`：revision 感知编辑、安全回跳、浏览器导航、独立/MF 页面隔离及菜单按需导入 | `s32` 明确使用管理 API fixture；单进程 revision 检查不等于 R3/R4 已完成 |
 | 运行证据 | `otel/s50_metrics.py`、`s51_tracing.py`、`s52_logs.py` | 证明所执行拓扑的可观测性，不证明多副本一致性 |
 | 产物生命周期 | `infra/s03_release_lifecycle.py`：真实 Git/Helm 配合明确的 GitHub/GHCR API fixture；Release 校验真实发布的 platform descriptor 和 Chart 拉取 | fixture 不代替真实合并后的 Release 执行 |

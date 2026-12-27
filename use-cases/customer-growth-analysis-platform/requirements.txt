@@ -3,5 +3,9 @@ eth-account==0.13.7
 fido2==1.2.0
 pyotp==2.9.0
 playwright==1.62.0
+python3-saml==1.16.0
+# Keep the SP wheel versions aligned for their shared libxml2 ABI.
+lxml==6.2.1
+xmlsec==1.3.18
 -r util/requirements.txt
 -r ../../src/sdk/python/requirements.txt

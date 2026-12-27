@@ -1,4 +1,4 @@
-# AuthGuard workload SDK boundary
+# AuthGuard SDKs
 
 The SDKs consume AuthGuard's signed access context for scope enforcement and provide
 an independent OIDC server workload token provider for outbound service calls. They do not
@@ -6,13 +6,23 @@ import an AuthN/AuthZ server implementation or interpret external IdP protocols.
 Each SDK owns its protocol models, signature verification and scope compiler.
 The Rust SDK has no path dependencies or imports from the service workspace.
 
+## Protect one route
+
+1. **Register the route and grant access.** Map the business host in `backend-apps`, enable Envoy external authorization on the route, and register a Policy with its HTTP method, action scope, and resource URN. Publish the corresponding Binding for a Principal or grant it through a role. [Helm configuration](../../deploy/helm/authguard/README.md#employee-resource-policy) · [Example Policy](../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/customer-growth.v1.policy.json) · [Example Binding](../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/config/customer-growth.v1.binding.yaml)
+2. **Resolve the trusted context.** Bind the [inbound SDK adapter](#authorization) to the registered application ID. Map URN fields to the columns your application permits. [Python resource mapping](../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-growth-job-service-python/source/app/authorization/customer_growth_job_resource_filter.py)
+3. **Apply the action-bound scope.** In the Python growth service, `current_scope_for_table(action, "jobs", mapping)` yields the predicate for the requested action. The repository combines it with business filters and binds the values for reads, updates, and deletes. For creates, validate the candidate's tenant, owner, and parent against the application rules and the authorized scope. [Python service](../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-growth-job-service-python/source/app/service/customer_growth_job_service.py) · [SQLAlchemy repository](../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-growth-job-service-python/source/app/repository/sqlalchemy_customer_growth_job_repository.py)
+
+[Expected read and write results](../../use-cases/customer-growth-analysis-platform/README.md#same-api-different-rows) · [TLS identities and trust](../../deploy/helm/authguard/README.md#tls-identities-and-trust) · [Inspect a local deployment](../../deploy/docker/README.md#4-inspect-or-stop)
+
+## SDK projects
+
 All four SDKs are independent projects. Rust owns `src/sdk/rust/Cargo.toml` and
 `Cargo.lock`, with explicit package/dependency/lint settings and its own workspace root.
 The server workspace does not reference it. Run `cargo test --locked` inside `src/sdk/rust`, or
 `make test-sdk-rust` from the repository root. The root Makefile orchestrates
 the SDKs separately, just as it invokes Go, Python and Java builds/tests.
 
-## Source layout
+### Source layout
 
 ```text
 src/sdk/
