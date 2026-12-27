@@ -168,7 +168,9 @@ class E2EOtherDefinitions:
         "50": ("Observability: metrics and diagnostics", "verifier.otel.s50_metrics"),
         "51": ("Observability: distributed tracing", "verifier.otel.s51_tracing"),
         "52": ("Observability: structured logs", "verifier.otel.s52_logs"),
+        "53": ("Observability: Grafana infrastructure and application dashboards", "verifier.otel.s53_grafana"),
     }
+    KUBERNETES_ONLY_SCENARIOS = frozenset({"53"})
     # Independent fixtures finish before the full topology to bound memory.
     DEFAULT_SCENARIOS = (
         "01",
@@ -202,6 +204,7 @@ class E2EOtherDefinitions:
         "50",
         "51",
         "52",
+        "53",
         # Registration faults roll both services and reset process-local metrics.
         "25",
         "26",

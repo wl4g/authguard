@@ -36,9 +36,16 @@ class E2EImagesDefinitions:
         "spring-jdbc": "registry.cn-shenzhen.aliyuncs.com/wl4g/e2e-authguard-customer-growth-java:e2e-local",
         "spring-jpa": "registry.cn-shenzhen.aliyuncs.com/wl4g/e2e-authguard-customer-growth-java:e2e-local",
     }
+    UPSTREAM_OBSERVABILITY_IMAGES = {
+        "grafana": "docker.io/grafana/grafana:12.1.1",
+        "redis_exporter": "docker.io/oliver006/redis_exporter:v1.100.0",
+        "postgres_exporter": "quay.io/prometheuscommunity/postgres-exporter:v0.21.1",
+    }
     MATRIX = {
         "aliyun": {
+            **UPSTREAM_OBSERVABILITY_IMAGES,
             "mailpit": "registry.cn-shenzhen.aliyuncs.com/wl4g/axllent_mailpit:v1.34.1",
+            "prometheus": "registry.cn-shenzhen.aliyuncs.com/wl4g/prom_prometheus:v3.5.0",
             "cert_manager_controller": f"registry.cn-shenzhen.aliyuncs.com/wl4g/quay.io_jetstack_cert-manager-controller:{CERT_MANAGER_VERSION}",
             "cert_manager_webhook": f"registry.cn-shenzhen.aliyuncs.com/wl4g/quay.io_jetstack_cert-manager-webhook:{CERT_MANAGER_VERSION}",
             "cert_manager_cainjector": f"registry.cn-shenzhen.aliyuncs.com/wl4g/quay.io_jetstack_cert-manager-cainjector:{CERT_MANAGER_VERSION}",
@@ -64,7 +71,9 @@ class E2EImagesDefinitions:
             "debian": "registry.cn-shenzhen.aliyuncs.com/wl4g/debian:trixie-slim",
         },
         "global": {
+            **UPSTREAM_OBSERVABILITY_IMAGES,
             "mailpit": "docker.io/axllent/mailpit:v1.34.1",
+            "prometheus": "docker.io/prom/prometheus:v3.5.0",
             "cert_manager_controller": f"quay.io/jetstack/cert-manager-controller:{CERT_MANAGER_VERSION}",
             "cert_manager_webhook": f"quay.io/jetstack/cert-manager-webhook:{CERT_MANAGER_VERSION}",
             "cert_manager_cainjector": f"quay.io/jetstack/cert-manager-cainjector:{CERT_MANAGER_VERSION}",
@@ -92,7 +101,8 @@ class E2EImagesDefinitions:
         },
     }
     SOLANA_ARM64 = "registry.cn-shenzhen.aliyuncs.com/wl4g/anza_solana:3.1.14-arm64"
-    HOST_OVERRIDES = {"Darwin": {"solana": SOLANA_ARM64}}
+    GRAFANA_ARM64 = "registry.cn-shenzhen.aliyuncs.com/wl4g/grafana_grafana:12.1.1"
+    HOST_OVERRIDES = {"Darwin": {"solana": SOLANA_ARM64, "grafana": GRAFANA_ARM64}}
     for _source, _images in MATRIX.items():
         for _key, _image in LOCAL_IMAGES.items():
             _images[_key] = (
@@ -103,6 +113,10 @@ class E2EImagesDefinitions:
     del _source, _images, _key, _image
     COMPONENT_ENV = {
         "mailpit": "AUTHGUARD_E2E_MAILPIT_IMAGE",
+        "grafana": "AUTHGUARD_E2E_GRAFANA_IMAGE",
+        "prometheus": "AUTHGUARD_E2E_PROMETHEUS_IMAGE",
+        "redis_exporter": "AUTHGUARD_E2E_REDIS_EXPORTER_IMAGE",
+        "postgres_exporter": "AUTHGUARD_E2E_POSTGRES_EXPORTER_IMAGE",
         "notification": "AUTHGUARD_E2E_NOTIFICATION_IMAGE",
         "authguard": "AUTHGUARD_E2E_AUTHGUARD_IMAGE",
         "web": "AUTHGUARD_E2E_WEB_IMAGE",
@@ -509,6 +523,10 @@ class E2EImagesDefinitions:
             raise ValueError(
                 "E2E application and middleware images must use linux/amd64"
             )
+        if component == "grafana" and cls.host_system() == "Darwin":
+            default = cls.GRAFANA_ARM64 if cls.source(environment) == "aliyun" else ""
+            if environment.get(cls.COMPONENT_ENV[component], default) == cls.GRAFANA_ARM64:
+                return "linux/arm64"
         expected = (
             "linux/arm64"
             if component == "solana"
@@ -535,11 +553,11 @@ class E2EImagesDefinitions:
     @classmethod
     def reference_platform(cls, reference: str, environment=None) -> str:
         environment = os.environ if environment is None else environment
-        solana = cls.references(environment)["solana"]
-        component = (
-            "solana"
-            if cls.canonical_reference(reference) == cls.canonical_reference(solana)
-            else "default"
+        images = cls.references(environment)
+        component = next(
+            (name for name in ("solana", "grafana")
+             if cls.canonical_reference(reference) == cls.canonical_reference(images[name])),
+            "default",
         )
         return cls.image_platform(component, environment)
 

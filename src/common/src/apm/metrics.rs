@@ -146,6 +146,7 @@ pub struct AuthzMetrics {
     registry: Arc<Mutex<Registry>>,
     authorization_decisions: Family<DecisionLabels, Counter>,
     authorization_duration: Histogram,
+    envoy_check_duration: Histogram,
     http_requests: Family<HttpLabels, Counter>,
     policy_reloads: Family<ReloadLabels, Counter>,
     policy_revision: Gauge,
@@ -158,6 +159,7 @@ impl Default for AuthzMetrics {
     fn default() -> Self {
         let authorization_decisions = Family::default();
         let authorization_duration = Histogram::new(exponential_buckets(0.000_25, 2.0, 14));
+        let envoy_check_duration = Histogram::new(exponential_buckets(0.000_25, 2.0, 14));
         let http_requests = Family::default();
         let policy_reloads = Family::default();
         let policy_revision = Gauge::default();
@@ -180,6 +182,11 @@ impl Default for AuthzMetrics {
             "authguard_http_requests",
             "HTTP requests by stable route, method, and status",
             http_requests.clone(),
+        );
+        registry.register(
+            "authguard_envoy_check_duration_seconds",
+            "AuthGuard decision latency for Envoy ext_authz Check requests in seconds",
+            envoy_check_duration.clone(),
         );
         registry.register(
             "authguard_policy_reloads",
@@ -211,6 +218,7 @@ impl Default for AuthzMetrics {
             registry: Arc::new(Mutex::new(registry)),
             authorization_decisions,
             authorization_duration,
+            envoy_check_duration,
             http_requests,
             policy_reloads,
             policy_revision,
@@ -222,6 +230,11 @@ impl Default for AuthzMetrics {
 }
 
 impl AuthzMetrics {
+    pub fn record_envoy_check(&self, status: u16, seconds: f64) {
+        self.record_http("envoy.service.auth.v3.Authorization/Check", "gRPC", status);
+        self.envoy_check_duration.observe(seconds);
+    }
+
     pub fn record_authorization(&self, allowed: bool, reason: &str, seconds: f64) {
         let labels = DecisionLabels {
             decision: if allowed { "allow" } else { "deny" }.to_string(),

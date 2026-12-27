@@ -1,0 +1,18 @@
+image: prom/prometheus:v3.5.0
+imagePullPolicy: Never
+scrapeInterval: 5s
+scrapeTimeout: 4s
+authnService: authguard-authn
+authzService: authguard
+managementPort: 9091
+caSecretName: authguard-authn-tls
+redis:
+  image: oliver006/redis_exporter:v1.100.0
+  passwordInitImage: python:3.12-slim
+  secretName: authguard-redis
+  targets: []
+postgresql:
+  image: quay.io/prometheuscommunity/postgres-exporter:v0.21.1
+  service: postgresql
+  database: e2e_authguard_customer_growth
+  secretName: postgresql-credentials

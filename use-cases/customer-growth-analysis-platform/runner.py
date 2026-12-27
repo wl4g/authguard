@@ -68,15 +68,18 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def selected_scenarios(raw_values: list[str]) -> list[str]:
+def selected_scenarios(raw_values: list[str], deployer: str) -> list[str]:
+    unavailable = E2EOtherDefinitions.KUBERNETES_ONLY_SCENARIOS if deployer != "kubernetes" else ()
     if not raw_values:
-        return list(E2EOtherDefinitions.DEFAULT_SCENARIOS)
+        return [scenario for scenario in E2EOtherDefinitions.DEFAULT_SCENARIOS if scenario not in unavailable]
     selected: list[str] = []
     for raw_value in raw_values:
         for scenario_id in raw_value.split(","):
             scenario_id = scenario_id.strip().zfill(2)
             if scenario_id not in E2EOtherDefinitions.SCENARIOS:
                 raise ValueError(f"Unknown verifier id: {scenario_id}")
+            if scenario_id in unavailable:
+                raise ValueError(f"Verifier {scenario_id} requires the Kubernetes deployer")
             if scenario_id not in selected:
                 selected.append(scenario_id)
     return selected
@@ -178,7 +181,7 @@ def main() -> int:
         print("--timeout must be at least 1", file=sys.stderr)
         return 2
     try:
-        scenario_ids = selected_scenarios(args.scenario)
+        scenario_ids = selected_scenarios(args.scenario, args.deployer)
     except ValueError as error:
         print(error, file=sys.stderr)
         return 2

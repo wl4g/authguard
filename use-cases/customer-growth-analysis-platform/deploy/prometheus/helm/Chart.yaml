@@ -1,0 +1,6 @@
+apiVersion: v2
+name: prometheus
+description: Prometheus and exporters for AuthGuard customer-growth E2E
+type: application
+version: 0.1.0
+appVersion: v3.5.0

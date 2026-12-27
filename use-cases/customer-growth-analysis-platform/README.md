@@ -105,7 +105,7 @@ customer-growth-analysis-platform/
                                        shared account/TOTP state and workload proof helpers
     authz/s30_*.py, s31_*.py, s32_*.py
     web/s40..s42_*.py
-    otel/s50_metrics.py, s51_tracing.py, s52_logs.py
+    otel/s50_metrics.py, s51_tracing.py, s52_logs.py, s53_grafana.py
   util/
     process.py                         E2EProcessHelper
     images.py                          E2EImagesDefinitions; the only image matrix
@@ -481,6 +481,35 @@ to both browser journeys. `authn/federation/oauth2.py` shares provider wire asse
 `authn/standalone/wallet.py` shares proof signers, and `authn/standalone/oidc_topology.py` owns
 the isolated native-OIDC fixture. Metrics and log assertions live in
 their numbered scenarios.
+
+### Grafana observability
+
+Scenario `53` installs Prometheus, Grafana, and the Redis and PostgreSQL exporters
+in the customer-growth Kubernetes namespace. Run it with the business and LDAP
+fixtures from scenarios `00`, `30`, `32`, and `18`.
+
+```bash
+use-cases/customer-growth-analysis-platform/util/.venv/bin/python \
+  use-cases/customer-growth-analysis-platform/runner.py \
+  --deployer kubernetes --scenario 00,30,32,18,53
+```
+
+The Infrastructure dashboard shows node and pod CPU and memory, plus CPU and
+memory grouped by Deployment or StatefulSet pod
+name. Prometheus reads kubelet metrics over TLS with `nodes/metrics` access.
+It retains the selected namespace's pod series and the node-level series.
+
+The Applications dashboard shows AuthN authentication outcomes and p50, p90,
+and p99 flow latency. AuthZ shows Envoy `Check` allow and deny/error ratios
+and p50, p90, and p99 decision latency. Links open the upstream Redis and PostgreSQL
+exporter dashboards. The runner uses live LDAP and protected business requests
+to generate traffic. Playwright checks the data frames Grafana loads for the
+plotted curves and records screenshots in `reports/round-XX/evidence/53/`.
+
+The upstream dashboard snapshots come from [Redis Exporter v1.100.0](https://github.com/oliver006/redis_exporter/blob/v1.100.0/contrib/grafana_prometheus_redis_dashboard.json)
+and [PostgreSQL Exporter v0.21.1](https://github.com/prometheus-community/postgres_exporter/blob/v0.21.1/postgres_mixin/dashboards/postgres-overview.json).
+Their datasource references point to the provisioned Prometheus instance. The Kubernetes
+matrix includes scenario `53`. The Docker Compose matrix covers its existing scenarios.
 
 Persistent-state checks follow the function being exercised:
 

@@ -514,6 +514,8 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             self.cert_manager_release = self.namespace + "-cert-manager"
             self.pki_release = self.namespace + "-pki"
             self.releases = (
+                "grafana",
+                "prometheus",
                 self.authguard_release,
                 self.support_release,
                 self.pki_release,

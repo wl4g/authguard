@@ -56,6 +56,7 @@ REQUIRED_PATHS = {
     ),
 }
 SUPPORT_PROJECTS = {
+    "grafana",
     "mailpit",
     "mock-biz-gateway-service",
     "anvil",
@@ -64,6 +65,7 @@ SUPPORT_PROJECTS = {
     "ldap",
     "mock-external-idp-service",
     "mock-notification-service",
+    "prometheus",
 }
 AUTHGUARD_REQUIRED_PATHS = (
     "src/common/src/route/management.rs",
@@ -256,6 +258,7 @@ REAL_E2E_VERIFIERS = (
     "otel/s50_metrics.py",
     "otel/s51_tracing.py",
     "otel/s52_logs.py",
+    "otel/s53_grafana.py",
 )
 AUTHN_PROTOCOL_VERIFIERS = tuple(
     module.removeprefix("verifier.").replace(".", "/") + ".py"
@@ -555,6 +558,18 @@ class E2ES01StructureVerifier(BaseVerifier):
             if E2EImagesDefinitions.source(environment) != source:
                 errors.append(f"Incorrect image source for {environment}")
             for component, reference in images.items():
+                upstream = E2EImagesDefinitions.UPSTREAM_OBSERVABILITY_IMAGES.get(component)
+                if upstream:
+                    expected = (
+                        E2EImagesDefinitions.HOST_OVERRIDES
+                        .get(E2EImagesDefinitions.host_system(), {})
+                        .get(component, upstream)
+                        if source == "aliyun"
+                        else upstream
+                    )
+                    if reference != expected:
+                        errors.append(f"Incorrect {source} observability image for {component}: {reference}")
+                    continue
                 mirrored = reference.startswith("registry.cn-shenzhen.aliyuncs.com/")
                 if mirrored != (source == "aliyun"):
                     errors.append(
@@ -959,14 +974,12 @@ class E2ES01StructureVerifier(BaseVerifier):
                 f"E2E Envoy Gateway controller isolation is incomplete: {missing}"
             )
         for verifier in REAL_E2E_VERIFIERS:
-            source = (verifier_dir / verifier).read_text(encoding="utf-8")
+            module = importlib.import_module("verifier." + verifier.removesuffix(".py").replace("/", "."))
             if not any(
-                isinstance(node, ast.ClassDef)
-                and any(
-                    isinstance(base, ast.Name) and base.id == "BaseVerifier"
-                    for base in node.bases
-                )
-                for node in ast.walk(ast.parse(source))
+                isinstance(candidate, type)
+                and candidate.__module__ == module.__name__
+                and issubclass(candidate, BaseVerifier)
+                for candidate in vars(module).values()
             ):
                 errors.append(f"{verifier}: scenario must be a BaseVerifier subclass")
         deployment_sources = "\n".join(
@@ -1661,7 +1674,7 @@ class E2ES01StructureVerifier(BaseVerifier):
             "Mock sources keep application layers; Python E2E scenarios verify deployed APIs and data",
             "AuthGuard common/AuthN/AuthZ source boundaries match the converged module contract",
             f"The {E2E_NAMESPACE} namespace isolates formal component resource names; SQL uses {E2E_SQL_PREFIX}; host forwards use 288xx",
-            "Kubernetes and Docker share 00 deployment -> 30 pre-authorization -> 10..24 authentication -> 31 row authorization -> 40/41 UI -> 50..52 observability; independent structure/data/release/UI/runtime/configuration fixtures run before the full topology",
+            "Kubernetes and Docker share deployment, authentication, authorization, UI and observability scenarios through 52. Kubernetes also runs the Grafana UI in scenario 53.",
             "Runner selects a deployer and supports one-shot or post-run cleanup of owned resources",
             "Docker Compose uses the same reflected AuthGuard keys, real dependencies, and Envoy PEP order as Helm",
             "Hosted Login theming uses an immutable Web image plus a business service Helm Chart local directory mounted as a ConfigMap",

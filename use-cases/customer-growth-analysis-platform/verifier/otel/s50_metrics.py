@@ -231,14 +231,18 @@ class E2ES50MetricsVerifier(BaseVerifier):
                     f"metric accounting mismatch: {histogram}={actual}, {counter}={expected}"
                 )
         deliveries = cls.metric_sum(authz, "authguard_scope_deliveries_total")
+        check_route = {
+            "route": "envoy.service.auth.v3.Authorization/Check",
+            "method": "gRPC",
+        }
+        checks = cls.metric_sum(authz, "authguard_http_requests_total", check_route)
+        durations = cls.metric_sum(authz, "authguard_envoy_check_duration_seconds_count")
+        if checks <= 0 or durations != checks:
+            raise RuntimeError(f"Envoy Check latency samples {durations} differ from requests {checks}")
         allowed = cls.metric_sum(
             authz,
             "authguard_http_requests_total",
-            {
-                "route": "envoy.service.auth.v3.Authorization/Check",
-                "method": "gRPC",
-                "status": "200",
-            },
+            {**check_route, "status": "200"},
         )
         if deliveries != allowed:
             raise RuntimeError(
