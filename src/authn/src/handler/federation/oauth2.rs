@@ -168,9 +168,9 @@ impl OAuth2LikeFederationHandler {
                 state.principals.resolve_login(&authentication, PrincipalKind::User).await
             }
             .map_err(ApiError::authentication)?;
-            let response =
-                LoginResponse::federated(&authentication, issued, &state.oidc, flow.return_uri)?;
-            let mut response = response.into_redirect()?;
+            let mut response =
+                LoginResponse::federated(&authentication, issued, &state.oidc, flow.return_uri)?
+                    .into_redirect();
             response.headers_mut().append(
                 axum::http::header::SET_COOKIE,
                 crate::handler::LoginResponse::cookie(&cookie_name, "", 0)?,

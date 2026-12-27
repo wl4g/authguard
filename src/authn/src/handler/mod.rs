@@ -68,16 +68,16 @@ impl LoginResponse {
         Ok(Self { return_uri, principal: session.principal, sso })
     }
 
-    pub(crate) fn into_redirect(self) -> Result<Response, ApiError> {
+    pub(crate) fn into_redirect(self) -> Response {
         if self.return_uri.is_empty() {
-            return Ok(self.into_response());
+            return self.into_response();
         }
         let mut response = Redirect::to(&self.return_uri).into_response();
         if let Some(cookie) = self.sso {
             response.headers_mut().append(header::SET_COOKIE, cookie);
         }
         response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        Ok(response)
+        response
     }
 }
 

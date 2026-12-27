@@ -111,7 +111,7 @@ impl SamlIssuer {
         let timestamp = |seconds| {
             i64::try_from(seconds)
                 .ok()
-                .and_then(|seconds| DateTime::from_timestamp_secs(seconds))
+                .and_then(DateTime::from_timestamp_secs)
                 .ok_or_else(|| ApiError::unauthorized("invalid SAML browser session"))
         };
         let expires = timestamp(session.expires_at)?;

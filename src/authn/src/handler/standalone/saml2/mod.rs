@@ -3,7 +3,7 @@
 mod issuer;
 mod request;
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, future, sync::Arc};
 
 use anyhow::Context as _;
 use authguard_common::cache::ICache;
@@ -72,14 +72,14 @@ impl Saml2StandaloneHandler {
         })))
     }
 
-    pub(crate) async fn metadata(State(server): State<Arc<Self>>) -> impl IntoResponse {
-        (
+    pub(crate) fn metadata(State(server): State<Arc<Self>>) -> future::Ready<impl IntoResponse> {
+        future::ready((
             [
                 (header::CONTENT_TYPE, "application/samlmetadata+xml"),
                 (header::CACHE_CONTROL, "no-store"),
             ],
             server.metadata.clone(),
-        )
+        ))
     }
 
     pub(crate) async fn sso(

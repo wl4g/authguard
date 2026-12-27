@@ -51,7 +51,7 @@ impl Default for Saml2AuthnProperties {
 }
 
 impl Saml2AuthnProperties {
-    /// Validates the downstream IdP and its registered SP destinations.
+    /// Validates the downstream `IdP` and its registered SP destinations.
     ///
     /// # Errors
     /// Rejects missing credentials, duplicate entities, and insecure endpoints.

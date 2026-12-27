@@ -264,7 +264,7 @@ impl Saml2FederationHandler {
             .map_err(ApiError::authentication)?;
             let mut response =
                 LoginResponse::federated(&proof, principal, &handler.oidc, flow.return_uri)?
-                    .into_redirect()?;
+                    .into_redirect();
             response.headers_mut().append(header::SET_COOKIE, Self::cookie(&cookie_name, "", 0)?);
             Ok(response)
         }

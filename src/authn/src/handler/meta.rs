@@ -478,8 +478,8 @@ impl MetaHandler {
             Some((&application.id, client, client.redirect_uris.iter().next()?))
         }) {
             metadata.enabled = true;
-            metadata.client_id = id.clone();
-            metadata.redirect_uri = redirect_uri.clone();
+            metadata.client_id.clone_from(id);
+            metadata.redirect_uri.clone_from(redirect_uri);
             metadata.scope = client.scopes.iter().cloned().collect::<Vec<_>>().join(" ");
         }
         metadata

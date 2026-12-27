@@ -237,7 +237,7 @@ impl<'a> RedirectRequest<'a> {
 }
 
 impl HttpRequest for RedirectRequest<'_> {
-    fn method(&self) -> &str {
+    fn method(&self) -> &'static str {
         "GET"
     }
     fn url(&self) -> &str {

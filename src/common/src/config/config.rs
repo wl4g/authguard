@@ -2234,7 +2234,9 @@ impl TokenProperties {
             || issuer.fragment().is_some()
             || issuer.path() != "/"
         {
-            bail!("canonical issuer must be an HTTPS origin without credentials, query or fragment");
+            bail!(
+                "canonical issuer must be an HTTPS origin without credentials, query or fragment"
+            );
         }
         Ok(issuer)
     }
