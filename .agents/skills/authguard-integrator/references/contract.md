@@ -1,55 +1,144 @@
 # AuthGuard business service Helm Chart contract
 
-## 1. Dependency state
+## 1. Topology and values
+
+Use one application-facing `authguard:` root in the business Chart.
+
+| Deployment | `authguard.server.enabled` | `authguard.integration.enabled` |
+| --- | --- | --- |
+| Standalone app (`standalone`, default) | false | false |
+| IAM bundled with the app (`bundled-iam`) | true | true |
+| Shared IAM (`shared-iam`) | false | true |
 
 ```yaml
-# Chart.yaml
+# Business values.yaml
+authguard:
+  server:
+    enabled: false
+  integration:
+    enabled: false
+    applicationId: ""
+    issuer: ""
+```
+
+`server` owns deployment and upstream Chart values. `integration` owns the business
+Application ID, expected HTTPS issuer, SDK endpoints, client IDs and references to
+workload credentials or trust. Supply real values in environment overlays. The integration
+gate alone controls feature wiring in the business Pods, Gateway and browser. Ship one Chart
+with standalone defaults and separate bundled and shared IAM overlays. Use the same business
+integration code in both enabled modes, configured by the issuer, service endpoints and trust
+in the selected environment. For an existing integration, migrate the old values to their
+respective blocks and keep deployed resource
+names and release ownership stable. Changing the server gate from true to false on the same
+release removes its previously managed resources on upgrade.
+
+### Shared IAM onboarding
+
+The shared IAM overlay keeps the vendored server dependency disabled.
+
+```yaml
+authguard:
+  server:
+    enabled: false
+  integration:
+    enabled: true
+    applicationId: "<application-id>"
+    issuer: "https://<shared-iam-domain>"
+```
+
+Use the operator-approved OIDC discovery endpoint and verify its issuer, JWKS, CA and supported
+clients. Configure the AuthZ/scope target and required trust provided by the
+operator. Ask the operator to register the business Application and HTTPS return URIs, OIDC
+client redirects and workload public JWKs, and approve policy/RoleBindings and route protection.
+Keep central runtime settings, infrastructure and role Secrets under the IAM operator's ownership.
+
+For separate business and IAM origins, the business owns its OIDC callback and session.
+Coordinate the [business-origin routes for embedded UI](federation.md#remote-and-routing-contract)
+and the selected business route's active AuthZ policy. Pass the canonical access token as a
+Bearer credential where the business Gateway's policy requires it. Confirm that the installed
+AuthGuard release supports the SDK and requested remotes.
+
+## 2. Bundled IAM Helm dependency
+
+Use bundled IAM for personal development and other isolated environments that need AuthGuard
+deployed alongside the business app from the same Helm Chart.
+
+Use a template-free wrapper Chart named `authguard` in a sibling directory. Helm resolves
+`condition` in the parent's values and passes values to a child by name or alias. The wrapper
+maps the nested `authguard.server` block to the unmodified upstream Chart. It has no resources
+of its own.
+
+```yaml
+# <business-chart>/Chart.yaml (merge with existing dependencies)
+dependencies:
+  - name: authguard
+    version: "0.1.0"
+    repository: file://../authguard-server
+    condition: authguard.server.enabled
+```
+
+```yaml
+# <business-chart>/../authguard-server/Chart.yaml
+apiVersion: v2
+name: authguard
+type: application
+version: 0.1.0
 dependencies:
   - name: authguard-charts
-    alias: authguard-middleware
-    version: "<version-reported-by-helm-show>"
+    alias: server
+    version: "<latest-stable-version>"
     repository: oci://ghcr.io/wl4g
-    condition: authguard-middleware.enabled
 ```
 
-The resolved latest stable version must be exact. The Chart must contain one matching
-`charts/authguard-charts-<version>.tgz` plus Helm-generated `Chart.lock`; forbid floating versions,
-multiple AuthGuard archives, and hand-edited lock data.
+Use the stable release selected by Helm and record the OCI digest reported by the pull.
+Build the wrapper before the business Chart. Commit both Helm-generated locks, the upstream
+archive in the wrapper's `charts/` and the generated wrapper archive in the business Chart's
+`charts/`. Bump the wrapper version when its dependency pin changes and update both locks.
 
-## 2. Required values
+```bash
+helm show chart oci://ghcr.io/wl4g/authguard-charts --version '>=0.0.0'
+mkdir -p <business-chart>/../authguard-server/charts
+helm pull oci://ghcr.io/wl4g/authguard-charts --version <latest-stable-version> \
+  --destination <business-chart>/../authguard-server/charts
+helm dependency update <business-chart>/../authguard-server
+helm dependency update <business-chart>
+```
 
-Replace every placeholder with developer-provided values.
+Example bundled IAM overlay (merge with the defaults above):
 
 ```yaml
-# values.yaml
-authguard-middleware:
-  nameOverride: authguard-middleware
-  enabled: false
-  envoy_gateway:
-    # Keep false when the cluster already owns a compatible controller.
-    enabled: false
-  authguard:
-    backend-apps:
-      "<application-id>":
-        hosts: ["<business-service-domain>"]
-        display_name: "<business-service-name>"
-        return_uris: ["https://<business-service-domain>/**"]
-    authn:
-      enabled: true
-    web:
-      enabled: true
-    authz:
-      enabled: true
+authguard:
+  server:
+    enabled: true
+    envoy_gateway:
+      # Keep false when the platform already owns a compatible controller.
+      enabled: false
+    authguard:
+      backend-apps:
+        "<application-id>":
+          hosts: ["<business-domain>"]
+          display_name: "<business-name>"
+          return_uris: ["https://<business-domain>/<allowed-path>"]
+      authn:
+        enabled: true
+      web:
+        enabled: true
+      authz:
+        enabled: true
+  integration:
+    enabled: true
+    applicationId: "<application-id>"
+    issuer: "https://<issuer-domain>"
 ```
 
-Obtain every public domain from the developer unless the repository already contains an
-unambiguous production value. Hosts are exact lower-case DNS names without schemes or paths.
-Return URIs are HTTPS URLs for those hosts and may use only a trailing `/**` wildcard.
+Application hosts are exact lower-case DNS names. Return URIs use HTTPS on registered
+hosts and support just a trailing `/**` wildcard where needed.
 
-Configure PostgreSQL, Redis, Envoy Gateway, images, storage, replicas, and observability according
-to actual ownership. Reuse the business service Helm Chart's Secret mechanism; never store
-production credentials in values. Keep `authguard-middleware.enabled: false` for normal service
-releases and enable it only for the separately managed AuthGuard release.
+Configure PostgreSQL, Redis, Envoy Gateway, images, storage, replicas and observability
+according to ownership. Reuse the business Chart's Secret mechanism and keep secret values
+outside values files. Where IAM needs its own Helm release, use the Chart's actual business
+workload gate in its server-only release. The business release then uses the shared-IAM flags
+against that endpoint.
 
 Use the application ID in the business SDK's `forApplication(...)` initialization.
 Runtime `backend-apps` is shared by Web metadata, AuthN and AuthZ. AuthZ derives
@@ -64,10 +153,8 @@ once inside that YAML or override it through `authguard.backend-apps`.
 ## 3. Routing boundary
 
 Web owns GET `/auth/login`, `/auth/register`, `/auth/activate`, `/auth/oidc/callback`, `/auth/account/security`, `/auth/profile`, and `/auth/assets/*` (including the federation entry); AuthN owns
-`/.well-known/*` and `/auth/*`. Web also publishes `/auth/assets/authguard-remoteEntry.js`. The dedicated `/auth/management/api/*` route rewrites to the AuthZ management API without claiming the business API namespace. The business service Helm Chart retains `/api/*` and `/*`. The
-browser-facing business Web route MUST use that same Gateway origin; a NodePort, port-forward, or
-direct Service URL bypasses Hosted Login routing and is not a valid integration endpoint. Protect
-only intended business HTTPRoutes by setting their **`metadata.labels`**, for example:
+`/.well-known/*` and `/auth/*`. Web also publishes `/auth/assets/authguard-remoteEntry.js`. The dedicated `/auth/management/api/*` route rewrites to the AuthZ management API without claiming the business API namespace. The business service Helm Chart retains `/api/*` and `/*`. Use the browser-facing Gateway for validation. Set **`metadata.labels`** only on intended
+business HTTPRoutes while `authguard.integration.enabled` is true, for example:
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -91,6 +178,8 @@ authorization service does not read Pod annotations to activate protection. Putt
 Selection defaults to the policy's namespace (`protectedRouteSelector.namespaces.from: Same`).
 For cross-namespace selection, configure the selector's namespaces explicitly and a matching
 `ReferenceGrant` in the target namespace; the target namespace must be watched by Envoy Gateway.
+For a route attached to a Gateway in another namespace, configure listener `allowedRoutes`.
+For Service backends in another namespace, obtain a `ReferenceGrant` from the backend owner.
 Verify the route labels, active policy selector, and policy/route acceptance status; the label
 alone does not create a policy or prove that requests are protected. Never attach the AuthGuard
 Dashboard catch-all to a business service domain. Resolve Applications from the
@@ -152,31 +241,45 @@ scenario 05; scenario 06 covers declarative contracts and disposable PKI bootstr
 
 ## 4. Optional Hosted Login theme
 
-When requested, merge `theme.files: files/authguard-theme/*` into the existing top-level
-`authguard-middleware` map. Under its existing Application, add `logo`, `theme.id`, and `theme.stylesheet`
-using `/auth/assets/themes/custom/<application-id>.*`; do not create another values root. Set the
-ConfigMap name through `global.authguard.themeConfigMap` and version it with
-`global.authguard.themeRevision`.
+For bundled IAM deployments, use [the theme CSS](../assets/theme.css) and
+[ConfigMap template](../assets/authguard-theme.yaml) when requested. In the bundled Application
+(`authguard.server.authguard.backend-apps`), reference its optional `logo`, `theme.id` and
+`theme.stylesheet` via `/auth/assets/themes/custom/<application-id>.*`.
+Set `global.authguard.themeConfigMap` and increment `global.authguard.themeRevision` when
+content changes. The Helm `global` bridge propagates the ConfigMap name to the bundled Web Chart.
 
-Store assets under `files/authguard-theme/` and the ConfigMap template at
-`templates/authguard-theme.yaml`. Use unique basenames and only CSS, SVG, PNG, WebP, WOFF, or WOFF2
-within the 900 KiB safety budget. Mount it read-only only in Web at
-`/usr/share/nginx/html/assets/themes/custom`. Increment `themeRevision` when content changes;
-without this delta, retain the built-in cyan fallback.
+```yaml
+global:
+  authguard:
+    themeRevision: v1
+    themeConfigMap: '{{ .Release.Name }}-authguard-theme-{{ .Values.global.authguard.themeRevision }}'
+```
+
+Place assets in `files/authguard-theme/` and the template in `templates/authguard-theme.yaml`.
+Use unique basenames and CSS, SVG, PNG, WebP, WOFF or WOFF2 within the 900 KiB budget.
+Scope CSS under `.authguard-root[data-application-theme='<application-id>']`. Preserve
+authentication controls, focus/error states, light/dark, mobile and reduced-motion behavior.
+Exclude remote URLs, `@import`, tracking pixels and executable content. Mount the ConfigMap
+read-only only in Web at `/usr/share/nginx/html/assets/themes/custom`. Verify the built-in
+cyan fallback for an Application without theme assets. In shared IAM, the operator owns any
+requested theme and publishes its assets on the IAM deployment.
 
 ## 5. Acceptance
 
-- The locked version equals GHCR's latest stable version at integration time.
-- The default render contains no AuthGuard dependency resources; the enabled render contains them.
-- Only selected components and infrastructure render, with correct Applications, routes, and Secrets.
-- The authorized test release reaches Helm `deployed` and its workloads become ready.
-- Metadata, Hosted Login/AuthN, and one protected route pass smoke tests.
-- A real business-page sign-out reaches `POST /auth/logout`, clears the canonical cookie, and
-  returns to `GET /auth/login` through the same Gateway origin without a 404.
-- Optional theme assets mount only in Web, and the no-theme fallback remains functional.
-- Normal service upgrades cannot own, upgrade, or delete the separate AuthGuard release.
-
-React applications also complete the default [federation integration](federation.md) and its acceptance checks.
+- With both gates off the business app runs on its existing paths without AuthGuard deployment,
+  credentials, SDK activity, protected route labels or remote requests.
+- Bundled IAM renders include the selected AuthGuard workloads, Application config and TLS
+  routes. Validate the pinned package and both lock files.
+- Shared-IAM renders enable business integration without creating the server, its infrastructure,
+  Secrets or theme. Verify the Application and clients at the approved issuer and prove that the
+  Gateway policy applies to the selected business route.
+- In a separate server-only release the integration gate stays off. Check that business release
+  upgrades leave the separately managed IAM resources alone.
+- In either integrated mode test discovery, Hosted Login/callback, authorized and denied
+  business requests, and business-page sign-out. A first-party sign-out reaches `POST /auth/logout`
+  and clears the canonical cookie. A separate-origin RP clears its own session and uses the
+  operator-supported issuer logout flow.
+- React hosts also complete [federation acceptance](federation.md#isolation-and-acceptance).
 
 ## 6. Unified OIDC user/workload authentication
 

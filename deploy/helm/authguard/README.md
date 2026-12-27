@@ -121,96 +121,17 @@ and HTTPS `return_uris`. The chart overlays that map onto the runtime
 configuration, including when `authguard.authguard-config` is replaced. Keep
 the AuthGuard Web image immutable.
 
-The simplest business integration needs no extra image. Vendor the immutable
-AuthGuard tgz, keep CSS/SVG/font files inside the business Chart, and create a
-ConfigMap with `.Files.Glob`:
+Use the [business Chart contract](../../../.agents/skills/authguard-integrator/references/contract.md)
+for the standalone defaults, bundled and shared IAM values, dependency pinning and optional
+Hosted Login theme. Repository-aware agents can apply
+[`$authguard-integrator`](../../../.agents/skills/authguard-integrator/SKILL.md) to
+wire the same Chart, SDK and React application for all three deployment modes.
 
-```yaml
-# business/Chart.yaml
-dependencies:
-  - name: authguard-charts
-    alias: authguard-middleware
-    version: 0.1.0
-    repository: oci://ghcr.io/wl4g
-    condition: authguard-middleware.enabled
-```
-
-```yaml
-# business/values.yaml
-global:
-  authguard:
-    themeRevision: v1
-    themeConfigMap: '{{ .Release.Name }}-authguard-theme-{{ .Values.global.authguard.themeRevision }}'
-authguard:
-  enabled: false
-  theme:
-    files: files/authguard-theme/*
-  authguard:
-    backend-apps:
-      example-app:
-        hosts: [app.example.com]
-        display_name: Example App
-        logo: /auth/assets/themes/custom/example-app.svg
-        theme:
-          id: example-app
-          stylesheet: /auth/assets/themes/custom/example-app.css
-        return_uris: [https://app.example.com/**]
-```
-
-```yaml
-# business/templates/authguard-theme.yaml
-{{- $authguard := index .Values "authguard-middleware" }}
-{{- if $authguard.enabled }}
-{{- $files := .Files.Glob $authguard.theme.files }}
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ tpl .Values.global.authguard.themeConfigMap . }}
-immutable: true
-data:
-{{ $files.AsConfig | indent 2 }}
-{{- end }}
-```
-
-Put uniquely named files under `business/files/authguard-theme/`; Helm packages
-the directory into the business tgz and AuthGuard mounts it read-only at
-`/auth/assets/themes/custom/`. `.Files` can only read files inside the Chart,
-not an arbitrary host directory outside its package. Keep ConfigMap-backed
-assets below Kubernetes' object-size limit (approximately 1 MiB), so CSS, SVG,
-and fonts should remain compact. To update an immutable theme, increment
-`global.authguard.themeRevision`; custom URLs are revalidated, while hashed Web
-bundles retain their immutable cache policy.
-
-Use a separate one-time middleware release from the same business Chart. This
-is important: disabling a dependency in a later upgrade of the *same* release
-would delete resources previously owned by that release.
-
-```bash
-helm upgrade --install business-authguard ./business \
-  --set application.enabled=false \
-  --set authguard-middleware.enabled=true \
-  --set-string 'authguard-middleware.theme.files=files/authguard-theme/*'
-
-# Frequent application releases keep authguard-middleware.enabled=false and therefore
-# never create, upgrade, or remove the separate middleware release.
-helm upgrade --install business ./business
-```
-
-`application.enabled` represents the business Chart's own workload gate; use
-its actual name. The Customer Growth reference uses `support.enabled=false`.
-
-The complete executable reference is
-[`use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/helm`](../../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/helm):
-its default business release disables AuthGuard, while a second release enables
-the vendored tgz and packages `files/authguard-theme/`. The real Chromium E2E
-verifies both that ConfigMap mount and the no-theme fallback.
-
-Repository-aware coding agents can use
-[`$authguard-integrator`](../../../.agents/skills/authguard-integrator/SKILL.md)
-to discover the latest stable GHCR Chart, vendor and pin that exact release,
-obtain the real business service domain, wire the complete opt-in dependency
-values, validate disabled/enabled renders, and run an explicitly targeted
-deployment smoke test. A scoped local Hosted Login theme remains optional.
+A custom theme uses a Chart-local ConfigMap built with `.Files.Glob` and mounted
+read-only by AuthGuard Web. Increment `global.authguard.themeRevision` when
+changing its immutable assets. The
+[Customer Growth gateway fixture](../../../use-cases/customer-growth-analysis-platform/deploy/mock-biz-gateway-service/helm)
+exercises this mount and the no-theme fallback in real Chromium.
 
 Both `logo` and `theme` are optional per Application. If neither is configured,
 Hosted Login still replaces the product name from Host-resolved metadata while
@@ -220,7 +141,7 @@ The chart never loads theme JavaScript or arbitrary HTML. The Web HTTPRoute owns
 `GET /auth/login`, `GET /auth/oidc/callback`, `GET /auth/account/security`, and `GET /auth/assets/*`; the
 AuthN HTTPRoute owns `/.well-known/*` and the remaining `/auth/*`. This leaves
 an application's `/api/*` and `/*` routes to its own chart. Enable
-`authguard-middleware.authguard.web.route.dashboard` only on a dedicated AuthGuard Dashboard hostname.
+`authguard.web.route.dashboard` only on a dedicated AuthGuard Dashboard hostname.
 
 Application routes attach to the HTTPS listener, so Hosted Login remains on the application's
 browser origin. Label each protected business `HTTPRoute` with
