@@ -3,6 +3,10 @@
 from __future__ import annotations
 from util.images import E2EImagesDefinitions
 from util.constant import E2EOtherDefinitions
+from util.process import E2EProcessHelper
+from pathlib import Path
+import sys
+import tempfile
 import ast
 import importlib
 import tarfile
@@ -291,10 +295,125 @@ class E2ES01StructureVerifier(BaseVerifier):
     requires_deployer = False
 
     def verifier(self, context: VerificationContext) -> VerificationResult:
-        return self.step(
+        structure = self.step(
             "inspect source, deployment, and verifier boundaries",
             lambda: E2ES01StructureVerifier._verify(self.context),
         )
+        self.details.extend(structure.details)
+        if structure.passed and context.deployer == "kubernetes":
+            return self.execute(
+                lambda: self.step(
+                    "render standalone, bundled IAM, and shared IAM through the skill validator",
+                    self._verify_skill_topologies,
+                )
+            )
+        return structure
+
+    def _verify_skill_topologies(self) -> None:
+        root = E2EOtherDefinitions.PROJECT_ROOT
+        skill = root / ".agents/skills/authguard-integrator"
+        upstream = root / "deploy/helm/authguard"
+        upstream_version = yaml.safe_load((upstream / "Chart.yaml").read_text())["version"]
+
+        def run(*arguments: str, error: str | None = None) -> None:
+            result = E2EProcessHelper.run_command(
+                arguments, cwd=root, timeout_seconds=self.context.timeout_seconds, stream=False,
+            )
+            self.commands.append(result)
+            if error:
+                assert not result.passed and error in result.output, result.output
+            else:
+                assert result.passed, result.output
+
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            app = base / "business"
+            templates = app / "templates"
+            templates.mkdir(parents=True)
+            chart = {"apiVersion": "v2", "name": "business", "version": "0.1.0"}
+            manifest = app / "Chart.yaml"
+            manifest.write_text(yaml.safe_dump(chart))
+            (app / "values.yaml").write_text(yaml.safe_dump({"authguard": {
+                "server": {"enabled": False}, "integration": {"enabled": False},
+            }}))
+            route = templates / "route.yaml"
+            route_template = """apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: business
+  {{- if .Values.authguard.integration.enabled }}
+  labels:
+    authguard.io/protected: "true"
+  annotations:
+    fixture.example.test/issuer: {{ required "IAM issuer required" .Values.authguard.integration.issuer | quote }}
+  {{- end }}
+spec:
+  parentRefs:
+    - name: gateway
+      sectionName: https
+"""
+            route.write_text(route_template)
+            validate = (sys.executable, str(skill / "scripts/validate.py"), "--chart", str(app))
+            standalone = (*validate, "--mode", "standalone")
+            shared_values = base / "shared-values.yaml"
+            shared_values.write_text(yaml.safe_dump({"authguard": {
+                "server": {"enabled": False},
+                "integration": {"enabled": True, "issuer": "https://iam.example.test"},
+            }}))
+            shared = (*validate, "--mode", "shared-iam", "--values", str(shared_values))
+            run(*shared)
+            route.write_text(route_template.replace("if .Values.authguard.integration.enabled", "if true"))
+            run(*standalone, "--set", "authguard.integration.issuer=https://iam.example.test",
+                error="protected business route rendered")
+            route.write_text(route_template)
+
+            wrapper = base / "authguard-server"
+            wrapper.mkdir()
+            (wrapper / "Chart.yaml").write_text(yaml.safe_dump({
+                **chart, "name": "authguard", "type": "application",
+                "dependencies": [{
+                    "name": "authguard-charts", "alias": "server",
+                    "version": upstream_version, "repository": f"file://{upstream}",
+                }],
+            }))
+            manifest.write_text(yaml.safe_dump({
+                **chart, "dependencies": [{
+                    "name": "authguard", "condition": "authguard.server.enabled",
+                    "version": "0.1.0", "repository": "file://../authguard-server",
+                }],
+            }))
+            run("helm", "dependency", "update", str(wrapper))
+            run("helm", "dependency", "update", str(app))
+
+            theme_dir = app / "files/authguard-theme"
+            theme_dir.mkdir(parents=True)
+            (theme_dir / "business.css").write_text(
+                (skill / "assets/theme.css").read_text().replace("APPLICATION_ID", "business")
+            )
+            (templates / "authguard-theme.yaml").write_text(
+                (skill / "assets/authguard-theme.yaml").read_text()
+            )
+            bundled = (*validate, "--mode", "bundled-iam", "--allow-local-repository")
+            overrides = base / "bundled-values.yaml"
+            overrides.write_text(yaml.safe_dump({
+                "global": {"authguard": {"themeConfigMap": "{{ .Release.Name }}-theme"}},
+                "authguard": {
+                    "server": {
+                        "enabled": True,
+                        "envoy_gateway": {"enabled": False},
+                        "authguard": {"backend-apps": {"business": {"hosts": ["app.example.test"]}}},
+                    },
+                    "integration": {"enabled": True, "issuer": "https://app.example.test"},
+                },
+            }))
+            application = (*bundled, "--values", str(overrides), "--application-id", "business")
+            run(*application, "--application-host", "app.example.test")
+            run(*application, "--application-host", "unregistered.example.test",
+                error="lacks Application")
+            run(*standalone)
+            run(*shared)
+
+        self.details.append("Helm validated three modes of the same business Chart using distinct values.")
 
     @staticmethod
     def _verify_mock_chart_dependencies(errors: list[str]) -> None:
@@ -1410,38 +1529,6 @@ class E2ES01StructureVerifier(BaseVerifier):
             errors.append(
                 f"business umbrella Chart optional AuthGuard integration is incomplete: {missing}"
             )
-        skill_root = (
-            E2EOtherDefinitions.PROJECT_ROOT
-            / ".agents/skills/authguard-integrator"
-        )
-        skill_source = "\n".join(
-            (
-                path.read_text(encoding="utf-8")
-                for path in (
-                    skill_root / "SKILL.md",
-                    skill_root / "references/contract.md",
-                    skill_root / "scripts/validate.py",
-                )
-            )
-        )
-        skill_markers = (
-            "oci://ghcr.io/wl4g/authguard-charts",
-            "helm pull",
-            "helm dependency update",
-            "authguard-middleware.enabled: false",
-            "exactly one top-level `authguard-middleware:` map",
-            "--application-host",
-            "--deploy-release",
-            "--deploy-namespace",
-            "files/authguard-theme",
-            "/auth/assets/themes/custom/",
-            "app.kubernetes.io/component: authguard-login-theme",
-            "theme-pack-installer",
-        )
-        if missing := [
-            marker for marker in skill_markers if marker not in skill_source
-        ]:
-            errors.append(f"AuthGuard integration skill is incomplete: {missing}")
         docker_root = E2EOtherDefinitions.PROJECT_ROOT / "deploy/docker"
         docker_compose = docker_root / "docker-compose.yaml"
         docker_env = docker_root / ".env.example"

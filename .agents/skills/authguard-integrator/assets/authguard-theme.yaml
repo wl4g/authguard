@@ -1,9 +1,8 @@
-{{- $authguard := index .Values "authguard-middleware" -}}
-{{- if $authguard.enabled -}}
-{{- $pattern := required "authguard-middleware.theme.files must contain a chart-relative glob" $authguard.theme.files -}}
+{{- if .Values.authguard.server.enabled -}}
+{{- $pattern := "files/authguard-theme/*" -}}
 {{- $files := .Files.Glob $pattern -}}
 {{- if eq (len $files) 0 -}}
-{{- fail (printf "authguard-middleware.theme.files matched no files: %s" $pattern) -}}
+{{- fail (printf "AuthGuard theme matched no files: %s" $pattern) -}}
 {{- end -}}
 {{- $nameTemplate := required "global.authguard.themeConfigMap is required" .Values.global.authguard.themeConfigMap -}}
 apiVersion: v1

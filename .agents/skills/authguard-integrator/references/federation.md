@@ -8,6 +8,13 @@ or reported as blocked, never silently replaced with an iframe.
 Verify that the deployed release exposes each requested menu module as well; an older remote
 entry with page exports alone cannot satisfy the menu contract. Upgrade or report the missing export.
 
+Expose the Helm integration gate to the host through its existing public configuration mechanism.
+When disabled, keep the host's original menu and routes, including direct navigation, and skip
+remote registration, imports, preloads and session/API calls. For an image reused across
+environments, conditionally register and load the remote through the host's federation runtime.
+For environment-specific builds, conditionally configure the AuthGuard remote in the build.
+Leave any unrelated federation remotes in place.
+
 ## Remote and routing contract
 
 AuthGuard is an ESM Module Federation remote named `authguard`. Register it with explicit
@@ -20,8 +27,19 @@ any management credential from the existing authorized server/session flow. Neve
 service API token in `VITE_*`, source files or a frontend bundle. An in-memory, short-lived token can
 be passed as `authguard_api_token`; hiding menu items is not server-side authorization.
 
+In shared IAM with a separate issuer origin, route `/auth/assets/*` through the business
+Gateway to shared Web, preserving paths for dynamically loaded chunks. Route the embedded UI's
+required AuthN paths (including `/auth/session`) and `/auth/management/api/*` to the approved
+endpoints, using the correct Host, TLS trust and namespace permissions. For IAM in a different
+cluster, use the operator-approved HTTPS proxy or backend instead of a cross-namespace Service
+reference. Keep OIDC discovery
+and redirects on the actual issuer. The business owns its RP callback and session and passes
+the canonical USER token through `authguard_access_token` in memory where required. Use the
+issuer's first-party cookies only on its own origin.
+
 For a Vite host, install `@module-federation/vite` as a dev dependency with the host's package
-manager, preserving its lockfile. Reuse an existing federation configuration; otherwise add:
+manager, preserving its lockfile. Reuse an existing federation configuration. For a build with
+the integration enabled, the static registration looks like this.
 
 ```ts
 import { federation as authguard_federation } from '@module-federation/vite'
@@ -135,6 +153,8 @@ refresh/deep link, locale/theme changes while mounted and unmounted, dark/system
 remote load failure, session expiry and recovery. Assert exactly one sidebar and one host header,
 no document-level preference/style changes, no host computed-style changes, no horizontal overflow,
 no duplicate React errors and no remote entry requests before the first menu/page activation.
+Repeat the ordinary host flow and a direct access-management link with integration disabled.
+Assert zero requests for the remote entry, its chunks or AuthGuard APIs.
 Verify each menu alone, the requested subset, empty/omitted selections, unselected-chunk laziness,
 two-way settings changes, pending/failed sign-out and credential updates. Language/theme-only
 menus must not fetch the session or management APIs. Test dropdown outside-click/Escape and
