@@ -10,8 +10,12 @@ cp deploy/docker/.env.example deploy/docker/.env && \
 ${EDITOR:-vi} deploy/docker/.env
 ```
 
-Replace every active placeholder. OAuth/OIDC and wallet-chain settings belong in
-[`config/authguard.yaml`](config/authguard.yaml).
+Replace every active placeholder. [`config/authguard.yaml`](config/authguard.yaml)
+extends the shared [`etc/authguard.yaml`](../../etc/authguard.yaml). It contains
+Docker-specific settings and examples. Shared defaults and documentation live in
+the base file. Compose mounts both files read-only. A replacement YAML selected
+with `AUTHGUARD_CONFIG_FILE` can be self-contained or name its own base using
+`extends`. Use an AuthGuard image built with support for layered YAML.
 
 Prepare the separate AuthN/AuthZ env bundles referenced by
 `AUTHGUARD_AUTHN_ENV_FILE` and `AUTHGUARD_AUTHZ_ENV_FILE`. Mount them read-only with
@@ -63,6 +67,11 @@ and the remaining `/auth/*` paths to AuthN. Keep the application's `/` and
 
 Envoy obtains AuthN's public key from `/auth/oidc/jwks`; no script,
 init image, or private-key mount is required.
+
+Choose public cookie names and bearer realms in
+`authn.canonical.http_params` in `config/authguard.yaml`. When changing
+`access_cookie`, set the same name in the Envoy JWT provider's
+`from_cookies` list in `config/envoy.yaml` or its Compose override.
 
 ## 4. Inspect or stop
 

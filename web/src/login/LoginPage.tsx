@@ -1,4 +1,4 @@
-import { ArrowRight, Fingerprint, Github, KeyRound, MessageCircle, ScanFace, Shield, Sparkles } from 'lucide-react'
+import { ArrowRight, Fingerprint, Github, KeyRound, MessageCircle, ScanFace, Shield, Sparkles, Users, WalletCards } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { authn, authnUrl, discoverFederation, metadata as loadMetadata, type AuthnMetadata, type StaticProviderMetadata, type CeremonyResponse } from '../core/api'
@@ -16,15 +16,18 @@ const providerMark: Record<string, React.ReactNode> = {
   wechat: <MessageCircle/>, wecom: <MessageCircle/>, qq: <span className="authguard-provider-letter">QQ</span>,
 }
 
+type AccountMethod = 'password' | 'ldap' | 'passkey' | 'wallet'
+const directoryAccountLabel = 'AD (LDAP)'
+
 export function LoginPage() {
   const { t } = useI18n()
   const location = useLocation()
   const hosted = location.pathname === '/auth/login'
   const returnTo = new URLSearchParams(location.search).get('return_to') || (hosted ? '/' : '')
-  const pendingAuthorization = returnTo.startsWith('/auth/oidc/authorize?interaction_id=')
+  const pendingAuthorization = /^\/auth\/(?:oidc\/authorize|saml2\/sso)\?interaction_id=/.test(returnTo)
   const authorizationStarted = useRef(false)
   const [meta, setMeta] = useState<AuthnMetadata | null>(null)
-  const [passwordSource, setPasswordSource] = useState<'standalone' | 'ldap'>('standalone')
+  const [selectedMethod, setSelectedMethod] = useState<AccountMethod | null>(null)
   const [login, setLogin] = useState('')
   const [password, setPassword] = useState('')
   const [totp, setTotp] = useState('')
@@ -34,13 +37,31 @@ export function LoginPage() {
   const [error, setError] = useState('')
 
   useEffect(() => { loadMetadata().then(async value => {
-    setMeta(value); if (value.federation.ldap.length) setPasswordSource('ldap')
+    setMeta(value)
     if (value.standalone.oidcServer.enabled && !pendingAuthorization && !authorizationStarted.current) {
       authorizationStarted.current = true; setBusy('oidc')
       await beginAuthorization(value.standalone.oidcServer, returnTo)
     }
   }).catch(() => { setError(t('apiError')); setBusy(''); authorizationStarted.current = false }) }, [])
   const ldapProvider = meta?.federation.ldap[0]
+  const methods = ([
+    { id: 'password', enabled: meta?.standalone.password.enabled, label: t('password'), icon: KeyRound },
+    { id: 'ldap', enabled: !!ldapProvider, label: directoryAccountLabel, icon: Users },
+    { id: 'passkey', enabled: meta?.standalone.webauthn.enabled, label: t('passkeyMethod'), icon: ScanFace },
+    { id: 'wallet', enabled: meta?.standalone.wallet.enabled, label: t('walletMethod'), icon: WalletCards },
+  ] as const).filter(method => method.enabled)
+  const method = (methods.find(option => option.id === selectedMethod) ?? methods[0])?.id
+  const passwordProvider = method === 'ldap'
+    ? ldapProvider
+    : method === 'password' ? meta?.standalone.password : undefined
+
+  function chooseMethod(next: AccountMethod | null) {
+    setSelectedMethod(next)
+    setPassword('')
+    setTotp('')
+    setError('')
+  }
+
   function authenticated(result: CeremonyResponse) {
     if (hosted) {
       // AuthN has already normalized this to an allow-listed same-origin path.
@@ -52,19 +73,19 @@ export function LoginPage() {
   }
 
   async function passwordLogin(event: FormEvent) {
-    event.preventDefault(); if (!meta) return
+    event.preventDefault(); if (!meta || !passwordProvider) return
     setBusy('password'); setError('')
     try {
       if (meta.standalone.oidcServer.enabled && !pendingAuthorization) { await beginAuthorization(meta.standalone.oidcServer, returnTo); return }
-      const endpoint = passwordSource === 'ldap' ? ldapProvider!.loginEndpoint : meta.standalone.password.loginEndpoint
-      authenticated(await authn<CeremonyResponse>(endpoint, {
+      authenticated(await authn<CeremonyResponse>(passwordProvider.loginEndpoint, {
         method: 'POST', body: JSON.stringify({ login, password, totp: totp || null, returnTo }),
       }))
     } catch (cause) { setError(cause instanceof Error ? cause.message : t('apiError')) }
     finally { setBusy('') }
   }
 
-  async function passkeyLogin() {
+  async function passkeyLogin(event: FormEvent) {
+    event.preventDefault()
     if (!meta || !login) return
     setBusy('webauthn'); setError('')
     try {
@@ -106,10 +127,7 @@ export function LoginPage() {
         redirectToProvider(provider.endpoint)
         return
       }
-      if (meta?.standalone.password.enabled) {
-        setPasswordSource('standalone')
-        setPassword(''); setTotp('')
-      }
+      chooseMethod(null)
       setSsoOpen(false); setError(t('ssoUnavailable')); setBusy('')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('apiError')); setBusy('')
@@ -137,28 +155,47 @@ export function LoginPage() {
         <div className="authguard-mobile-brand">{brand?.logo ? <img src={brand.logo} alt=""/> : <Fingerprint/>}<b>{brandName}</b></div>
         <h2>{hosted && brand ? `${t('signInTo')} ${brandName}` : t('login')}</h2><p>{t('authenticatedAs')} <code>canonical principal</code></p>
         {!meta ? <p>{t('connecting')}</p> : meta.standalone.oidcServer.enabled && !pendingAuthorization ? <button type="button" data-testid="authguard-oidc-login" className="authguard-primary" disabled={busy !== ''} onClick={() => {
-          if (!meta.standalone.oidcServer.enabled) return
           setBusy('oidc'); setError('')
           void beginAuthorization(meta.standalone.oidcServer, returnTo).catch(() => { setError(t('apiError')); setBusy('') })
-        }}>{busy ? t('connecting') : t('login')}</button> : ssoOpen ? <form onSubmit={ssoLogin}>
+        }}>{busy ? t('connecting') : t('login')}</button> : ssoOpen ? <form onSubmit={ssoLogin} aria-label={t('businessEmailSso')}>
           <label>{t('businessEmail')}<input data-testid="login-sso-email" type="email" autoComplete="email" autoFocus value={businessEmail} maxLength={254} placeholder={t('businessEmailPlaceholder')} onChange={event => setBusinessEmail(event.target.value)} disabled={busy !== ''} required /></label>
           <button data-testid="login-sso-continue" className="authguard-primary" disabled={busy !== ''}>{busy === 'sso' ? t('connecting') : t('continueLogin')}<ArrowRight size={18}/></button>
           <button type="button" className="authguard-back-link" disabled={busy !== ''} onClick={() => { setSsoOpen(false); setError('') }}>{t('cancel')}</button>
         </form> : <>
-        {(meta.standalone.password.enabled || !!ldapProvider) && <form onSubmit={passwordLogin}>
-          {ldapProvider && meta?.standalone.password.enabled && <label>{t('provider')}<select data-testid="login-password-source" value={passwordSource} disabled={busy !== ''} onChange={event => { setPasswordSource(event.target.value as 'standalone' | 'ldap'); setPassword(''); setTotp('') }}><option value="ldap">{t('directoryAccount')}</option><option value="standalone">{t('standaloneAccount')}</option></select></label>}
-          <label>{t('loginId')}<input data-testid="login-id" autoComplete="username" value={login} onChange={event => setLogin(event.target.value)} required /></label>
-          <label>{t('password')}<input data-testid="login-password" type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} required /></label>
-          {(passwordSource === 'ldap' ? ldapProvider?.totp.enabled : meta?.standalone.password.totp.enabled) && <label>{t('totp')}<input data-testid="login-totp" inputMode="numeric" autoComplete="one-time-code" value={totp} onChange={event => setTotp(event.target.value)} /></label>}
-          <button data-testid="login-password-submit" className="authguard-primary" disabled={busy !== '' || !(passwordSource === 'ldap' ? !!ldapProvider : meta?.standalone.password.enabled)}><KeyRound size={18}/>{busy === 'password' ? t('connecting') : t('login')}</button>
-        </form>}
-        {!meta.standalone.password.enabled && !ldapProvider && meta.standalone.webauthn.enabled && <label>{t('loginId')}<input data-testid="login-id" autoComplete="username" value={login} onChange={event => setLogin(event.target.value)} required /></label>}
-        {meta?.standalone.webauthn.enabled && <button data-testid="login-webauthn" className="authguard-auth-method" disabled={busy !== '' || !login} onClick={passkeyLogin}><ScanFace size={19}/><span>{t('passkey')}</span><i>FIDO2</i></button>}
-        {meta.standalone.wallet.enabled && <Suspense fallback={null}><WalletLogin metadata={meta} returnTo={returnTo} onAuthenticated={authenticated}/></Suspense>}
-        {(discoverEndpoint || !!federatedProviders.length) && <><div className="authguard-divider"><span>{t('orFederated')}</span></div><div className="authguard-provider-grid">
-          {discoverEndpoint && <button type="button" data-testid="login-sso" disabled={busy !== ''} onClick={() => { setSsoOpen(true); setError('') }}><Shield/><span>SSO</span></button>}
-          {federatedProviders.map(provider => <button data-testid={`login-provider-${provider.id.toLowerCase()}`} key={provider.id} disabled={busy !== ''} onClick={() => void federationLogin(provider)}>{providerMark[provider.id.toLowerCase()] || <Shield/>}<span>{provider.displayName || (provider.id === 'entraid' ? 'Microsoft Entra ID' : provider.id)}</span></button>)}
-        </div></>}
+          {passwordProvider && <form onSubmit={passwordLogin} aria-label={method === 'ldap' ? directoryAccountLabel : t('standaloneAccount')}>
+            <label>{t('loginId')}<input data-testid="login-id" autoComplete="username" value={login} onChange={event => setLogin(event.target.value)} required /></label>
+            <label>{t('password')}<input data-testid="login-password" type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} required /></label>
+            {passwordProvider.totp.enabled && <label>{t('totp')}<input data-testid="login-totp" inputMode="numeric" autoComplete="one-time-code" value={totp} onChange={event => setTotp(event.target.value)} /></label>}
+            <button data-testid="login-password-submit" className="authguard-primary" disabled={busy !== ''}><KeyRound size={18}/>{busy === 'password' ? t('connecting') : t('login')}</button>
+          </form>}
+          {method === 'passkey' && <form onSubmit={passkeyLogin} aria-label={t('passkey')}>
+            <label>{t('loginId')}<input data-testid="login-id" autoComplete="username" value={login} onChange={event => setLogin(event.target.value)} required /></label>
+            <button data-testid="login-webauthn" className="authguard-primary" disabled={busy !== '' || !login}><ScanFace size={18}/>{busy === 'webauthn' ? t('connecting') : t('passkey')}</button>
+          </form>}
+          {method === 'wallet' && <Suspense fallback={<p>{t('connecting')}</p>}>
+            <WalletLogin metadata={meta} returnTo={returnTo} onAuthenticated={authenticated} busy={busy === 'wallet'} onBusyChange={active => setBusy(current => active ? 'wallet' : current === 'wallet' ? '' : current)}/>
+          </Suspense>}
+          {methods.length > 1 && <div className="authguard-account-methods" role="group" aria-label={t('loginMethods')}>
+            {methods.map(({ id, label, icon: Icon }) => (
+              <button key={id} type="button" data-testid={`login-method-${id}`} aria-pressed={id === method} disabled={busy !== ''} onClick={() => chooseMethod(id)}>
+                <Icon size={16} aria-hidden="true"/><span>{label}</span>
+              </button>
+            ))}
+          </div>}
+          {(discoverEndpoint || !!federatedProviders.length) && <>
+            <div className="authguard-divider"><span>{t('orFederated')}</span></div>
+            {!!federatedProviders.length && <div className="authguard-provider-grid">
+              {federatedProviders.map(provider => <button type="button" data-testid={`login-provider-${provider.id.toLowerCase()}`} key={provider.id} disabled={busy !== ''} onClick={() => federationLogin(provider)}>
+                {providerMark[provider.id.toLowerCase()] || <Shield/>}
+                <span>{provider.displayName || (provider.id === 'entraid' ? 'Microsoft Entra ID' : provider.id)}</span>
+              </button>)}
+            </div>}
+            {discoverEndpoint && <button type="button" data-testid="login-sso" className="authguard-auth-method" disabled={busy !== ''} onClick={() => {
+              setPassword(''); setTotp(''); setError(''); setSsoOpen(true)
+            }}>
+              <Shield size={18} aria-hidden="true"/><span>{t('businessEmailSso')}</span><ArrowRight size={16} aria-hidden="true"/>
+            </button>}
+          </>}
         </>}
         {!ssoOpen && meta?.standalone.password.registration.public.enabled && <Link className="authguard-back-link" data-testid="registration-open" to="/auth/register">{t('registrationOpen')}</Link>}
         {error && <div className="authguard-error-banner" role="alert">{error}</div>}

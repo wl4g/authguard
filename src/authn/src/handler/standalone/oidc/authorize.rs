@@ -1,8 +1,11 @@
+use authguard_common::utils::sha256_base64url_parts;
 use axum::extract::{Query, State};
 use axum::response::Response;
 
-use super::*;
-use crate::handler::standalone::oidc::OidcIssuer;
+use super::{challenge::ChallengeError, interaction::BrowserInteraction, *};
+
+const INTERACTION: BrowserInteraction =
+    BrowserInteraction::new("authguard-oidc-interaction:v1", AUTHORIZE_PATH);
 
 #[derive(Deserialize)]
 pub(crate) struct AuthorizeQuery {
@@ -131,23 +134,19 @@ impl OidcStandaloneHandler {
         request: &str,
     ) -> Result<Response, OidcError> {
         let tokens = &server.oidc;
-        if request.len() > 128 {
-            return Err(OidcError::grant());
-        }
-        let cookie_name =
-            format!("authguard_flow_{}", &OidcStandaloneHandler::digest(&[request])[..16]);
-        let binding =
-            OidcStandaloneHandler::cookie(headers, &cookie_name).ok_or_else(OidcError::grant)?;
         let session = tokens.browser_session(headers).map_err(|_| OidcError::grant())?;
-        let request_key = OidcStandaloneHandler::digest(&[request, &binding]);
-        let authorization: AuthorizationRequest = OidcIssuer::consume_json(
-            server.cache.as_ref(),
-            "authguard-oidc-interaction:v1",
-            &request_key,
-        )
-        .await
-        .map_err(|_| OidcError::unavailable())?
-        .ok_or_else(OidcError::grant)?;
+        let (authorization, cookie): (AuthorizationRequest, _) = INTERACTION
+            .consume(
+                server.cache.as_ref(),
+                headers,
+                &tokens.http_params().interaction_cookie_prefix,
+                request,
+            )
+            .await
+            .map_err(|error| match error {
+                ChallengeError::InvalidState => OidcError::grant(),
+                ChallengeError::Backend => OidcError::unavailable(),
+            })?;
         let fresh = !authorization.require_fresh
             || (!session.federated
                 && session.auth_time >= authorization.requested_at
@@ -157,11 +156,7 @@ impl OidcStandaloneHandler {
         } else {
             OidcStandaloneHandler::authorization_error(&authorization, "login_required")?
         };
-        response.headers_mut().append(
-            header::SET_COOKIE,
-            crate::handler::LoginResponse::cookie(&cookie_name, "", 0)
-                .map_err(|_| OidcError::unavailable())?,
-        );
+        BrowserInteraction::clear(&mut response, &cookie).map_err(|_| OidcError::unavailable())?;
         Ok(response)
     }
 
@@ -171,36 +166,10 @@ impl OidcStandaloneHandler {
         session: Option<TokenSession>,
     ) -> Result<Response, OidcError> {
         authorization.previous_session = session.map(|session| session.session_id);
-        let request = OidcIssuer::random_id();
-        let binding = OidcIssuer::random_id();
-        let key = OidcStandaloneHandler::digest(&[&request, &binding]);
-        OidcIssuer::put_json(
-            server.cache.as_ref(),
-            "authguard-oidc-interaction:v1",
-            &key,
-            &authorization,
-            server.oidc.config.canonical.challenge_ttl,
-        )
-        .await
-        .map_err(|_| OidcError::unavailable())?;
-        let return_to = format!("/auth/oidc/authorize?interaction_id={request}");
-        let mut login = url::Url::parse(&server.oidc.endpoint("/auth/login"))
-            .map_err(|_| OidcError::unavailable())?;
-        login.query_pairs_mut().append_pair("return_to", &return_to);
-        let mut response = Redirect::to(login.as_str()).into_response();
-        let cookie_name =
-            format!("authguard_flow_{}", &OidcStandaloneHandler::digest(&[&request])[..16]);
-        response.headers_mut().append(
-            header::SET_COOKIE,
-            crate::handler::LoginResponse::cookie(
-                &cookie_name,
-                &binding,
-                server.oidc.config.canonical.challenge_ttl.as_secs(),
-            )
-            .map_err(|_| OidcError::unavailable())?,
-        );
-        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        Ok(response)
+        INTERACTION
+            .start(&server.oidc, server.cache.as_ref(), &authorization)
+            .await
+            .map_err(|_| OidcError::unavailable())
     }
 
     pub(super) fn code_key(
@@ -209,7 +178,7 @@ impl OidcStandaloneHandler {
         redirect_uri: &str,
         challenge: &str,
     ) -> String {
-        OidcStandaloneHandler::digest(&[code, client, redirect_uri, challenge])
+        sha256_base64url_parts(&[code, client, redirect_uri, challenge])
     }
 
     fn authorization_error(

@@ -117,7 +117,7 @@ spec:
               subPath: authguard-authz.v1.policy.yaml
               readOnly: true
             - name: policy-manifest
-              mountPath: /etc/authz/manifest/authguard-authz.v1.binding.yaml
+              mountPath: /etc/authz/manifests/authguard-authz.v1.binding.yaml
               subPath: authguard-authz.v1.binding.yaml
               readOnly: true
             - name: tmp

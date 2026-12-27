@@ -37,6 +37,38 @@ fn native_oidc_requires_shared_cache_outside_loopback_development() {
     assert!(validate_authn(&authn, &cache).is_err());
 }
 
+#[test]
+fn public_http_authentication_names_validate_in_both_roles() {
+    let mut config = AppConfigProperties::default();
+    let defaults = config.authn.canonical.http_params.clone();
+    for http in [
+        crate::config::HttpAuthenticationProperties {
+            access_cookie: "invalid cookie".into(),
+            ..defaults.clone()
+        },
+        crate::config::HttpAuthenticationProperties {
+            sso_cookie: defaults.access_cookie.clone(),
+            ..defaults.clone()
+        },
+        crate::config::HttpAuthenticationProperties {
+            federation_cookie_prefix: format!("{}nested_", defaults.interaction_cookie_prefix),
+            ..defaults.clone()
+        },
+        crate::config::HttpAuthenticationProperties {
+            bearer_realm: "realm\"".into(),
+            ..defaults.clone()
+        },
+    ] {
+        config.authn.canonical.http_params = http;
+        assert!(config.validate().unwrap_err().to_string().contains("authn.canonical.http_params"));
+        assert!(validate_authn(&config.authn, &config.cache).is_err());
+    }
+    config.authn.canonical.http_params.access_cookie = "__Host-growth_access".into();
+    config.authn.canonical.http_params.bearer_realm = "Customer Growth".into();
+    config.validate().unwrap();
+    validate_authn(&config.authn, &config.cache).unwrap();
+}
+
 struct EnvCleanup(Vec<&'static str>);
 
 impl Drop for EnvCleanup {
@@ -759,5 +791,15 @@ fn reference_examples_do_not_register_clients_or_providers_in_deployed_configs()
 fn docker_configuration_uses_the_current_runtime_schema() {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/docker/config/authguard.yaml");
-    AppConfigProperties::from_file(path).expect("Docker runtime configuration");
+    let docker = AppConfigProperties::from_file(path).expect("Docker runtime configuration");
+    let reference = AppConfigProperties::from_default_yaml().expect("shared runtime configuration");
+
+    assert_eq!(docker.authn.canonical.http_params, reference.authn.canonical.http_params);
+    assert_eq!(docker.authn.standalone.password, reference.authn.standalone.password);
+    assert_eq!(docker.authn.canonical.token.issuer, "https://localhost:8080");
+    assert_eq!(docker.storage.provider, "Postgres");
+    assert_eq!(docker.cache.provider, "Redis");
+    assert!(!docker.authn.standalone.oidc_server.enabled);
+    assert!(docker.authn.standalone.oidc_server.clients["authguard"].browser_session);
+    assert!(!docker.authn.federation.saml2.static_providers[0].enabled);
 }

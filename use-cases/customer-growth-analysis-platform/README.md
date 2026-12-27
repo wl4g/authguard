@@ -2,31 +2,50 @@
 
 This portable E2E use case models an enterprise data team that collaborates on
 customer growth jobs in the same workspace. Analysts, job runners, workspace owners,
-external users, and auditors have different Resource URN grants while querying
-the same `customer_growth_jobs` business table.
+external users, and auditors share one job API and table, with different Resource
+URN grants.
+
+## Same API, different rows
+
+Scenario 31 uses the seeded data below to verify these results across Go, Rust,
+Python, Spring JDBC, and Spring JPA. Both users list the same
+`/customer-growth/workspace/customer-insights/project/retention-analytics/jobs` route.
+
+| Request | Effective grant | Expected result |
+| --- | --- | --- |
+| List jobs as `direct-reader` | Project-wide read access | HTTP 200 with IDs `1, 2, 6` |
+| List jobs as `token-editor` | Read grants on selected jobs and an explicit deny on `vip-retention-risk-audit` | HTTP 200 with IDs `1, 6`. A direct read of job `2` returns 403. |
+| Update `daily-churn-risk-score` as `direct-reader` | Read access only | HTTP 403. A subsequent read verifies job `1` is still `READY`. |
 
 The fixture binds business routes to the `example-corp` tenant; partner-corp rows verify
 URN/SQL isolation. Social providers and wallets do not fabricate tenant claims.
 
-The example exercises the complete application-side authorization path:
+Envoy checks the JWT and calls AuthZ to evaluate the action, Resource URN, and
+conditions. On an allowed request, the service verifies the returned scope and
+uses its SDK to constrain the query or write. Scenario 31 checks the deployed
+Envoy, AuthZ, and PostgreSQL path with test identities and seed data.
+[Scenario 31](verifier/authz/s31_gateway_authorization.py) · [Seed rows](deploy/mock-biz-gateway-service/config/init.sql)
 
-```text
-caller -> Envoy JWT authentication -> AuthGuard AuthZ (ext_authz)
-       -> signed Authorization Scope -> business SDK -> scoped SQL -> database
-```
+Scenario 24 demonstrates a service account using its own token and a separate
+notification grant. Scenario 33 follows an employee's access request through
+approval to a scoped read in all five service profiles.
+[Workload scenario 24](verifier/authn/standalone/s24_workload_sa_login.py) · [Approval scenario 33](verifier/authz/s33_resource_policy.py)
+
+## Verification overview
 
 Every `sNN_description.py` exposes `E2ESNNDescriptionVerifier` with
 `deploy(context)`, `init(context)`, and `verifier(context)` in that order.
-Scenario 00 owns the full deployment. The 29 registered groups run independent
-structure/data/release/MF/native-OIDC fixtures first, then deploy the real topology,
+Scenario 00 owns the full deployment. The runner executes independent
+structure/data/release/MF/native protocol scenarios first, then deploy the real topology,
 publish administrator grants (30), and execute each authentication protocol (10–23),
 gateway CRUD (31), browser journeys (40/41), and observability (50–52). Each protocol
 has its own vertical scenario, including both cookie and bearer business access.
 Persistent-state checks belong to the scenario that produces them.
-The architecture boundaries in `docs/architecture/overview_ZH.md` and the two IAM
-whitepapers remain covered by authentication, Principal federation/provisioning,
-SDK scopes, gateway CRUD, browser login and runtime evidence. Planned capabilities
-listed as gaps in `docs/plans/iam-implementation-gaps_ZH.md` are not claimed as implemented tests.
+The [request flow](../../docs/index.md#architecture) and the architecture boundaries
+in the IAM whitepaper are covered by authentication, Principal federation/provisioning,
+SDK scopes, gateway CRUD, browser login and runtime evidence. The
+[implementation review](../../docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#reference-implementation)
+lists which architecture requirements each scenario covers.
 
 
 
@@ -36,10 +55,25 @@ CI provenance, aligned versions, unchanged chart payloads, force-push cleanup,
 other-PR/stable preservation, reruns, and visible failure handling. The merged
 Release workflow separately verifies actual GHCR manifests and chart pulls.
 
-Scenario 04 additionally starts the real current AuthN/AuthZ processes with disposable SQLite and PostgreSQL, a
-generated TLS CA, real Envoy and Keycloak, and production Web assets; it exercises native user/workload OIDC,
-OIDC/SAML federation, and all four SDKs/five example stacks without simulating authentication or authorization. Its LDAP, Keycloak and PostgreSQL fixtures use verified TLS. Scenario 24 separately verifies the five deployed business services' workload-to-notification flow; common proof vectors live in `standalone/workload_identity.py`. Run native OIDC conformance through
-`runner.py --scenario 04`; reports follow the same standard directory rules. These temporary process/container fixtures clean themselves and do not create Kubernetes Pods.
+Scenario 04 starts the current AuthN/AuthZ binaries, production Web assets, real Envoy,
+and disposable SQLite and PostgreSQL databases. It covers native user and workload OIDC,
+verified LDAP with TOTP, and all four SDKs and five example stacks. Run it through
+`runner.py --scenario 04`. Scenario 24 covers the deployed workload-to-notification flow.
+
+[Scenario 08](verifier/authn/federation/s08_dynamic_federation_login.py) owns dynamic
+enterprise federation. It registers different tenants against real Keycloak, verifies
+exact work-domain routing, and completes browser authentication through both the native
+OIDC server and the native SAML IdP with a OneLogin SP. Both downstream protocols verify
+the same canonical identity for each upstream provider. SQLite and PostgreSQL cover
+conflicting activation, switching the tenant's active IdP, callback rejection, restart
+persistence and removal. Scenarios 16 and 17 exercise static providers.
+
+Scenario 07 exercises AuthGuard as a native SAML IdP with a OneLogin
+`python3-saml` service provider over a real TLS Envoy edge. Chromium runs the
+production Hosted Login UI and posts the assertion to the SP. The toolkit
+imports metadata, generates signed requests, and validates the response and
+assertion signatures before the SP issues its session. Run it through
+`runner.py --scenario 07`.
 
 The suite deploys the complete request path through Kubernetes or Docker Compose:
 Keycloak as an E2E-only external IdP, Envoy Gateway or Envoy, AuthN/AuthZ, Redis,
@@ -98,9 +132,10 @@ customer-growth-analysis-platform/
     context.py                         VerificationContext and shared runtime/result contract
     scenarios.json                     shared verification inputs and expected outcomes
     infra/s00..s03_*.py, s05_*.py, s06_*.py
+    authn/federation/s08_*.py          dynamic tenant federation through native OIDC and SAML
     authn/federation/s10..s18_*.py      provider-specific OAuth2, OIDC, SAML and LDAP
-    authn/standalone/s04_*.py, s19..s24_*.py
-                                       native OIDC conformance, credentials and workload SA
+    authn/standalone/s04_*.py, s07_*.py, s19..s24_*.py
+                                       native OIDC and SAML conformance, credentials and workload SA
     authn/standalone/account.py, workload_identity.py
                                        shared account/TOTP state and workload proof helpers
     authz/s30_*.py, s31_*.py, s32_*.py
@@ -192,6 +227,11 @@ util/.venv/bin/python runner.py --scenario 01,02,03,06
 util/.venv/bin/python runner.py --list
 util/.venv/bin/python runner.py --cleanup-after-run
 ```
+
+For the row-level case, select `--scenario 00,30,31 --cleanup-after-run` with
+the same runner. Scenario 00 deploys the reference topology, 30 prepares the
+Principals and grants, and 31 checks API decisions, returned rows, and
+database state after denied writes. See the report under `reports/round-XX/`.
 
 By default, every round cleans the selected deployment, builds its service images,
 and verifies the deployed request path. `--skip-clean` is available for local
@@ -477,7 +517,7 @@ provides native OIDC completion and business-access assertions to all authentica
 `otel/otel_contract.py` provides trace generation, Jaeger queries and
 trace graph assertions to authentication and authorization scenarios;
 `web/browser_authenticator.py` provides the wallet and CTAP2 browser transport
-to both browser journeys. `authn/federation/oauth2.py` shares provider wire assertions,
+to both browser journeys. `authn/federation/oauth2_base_login.py` shares provider wire assertions,
 `authn/standalone/wallet.py` shares proof signers, and `authn/standalone/oidc_topology.py` owns
 the isolated native-OIDC fixture. Metrics and log assertions live in
 their numbered scenarios.

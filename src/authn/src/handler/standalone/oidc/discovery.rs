@@ -16,10 +16,10 @@ impl OidcStandaloneHandler {
         }
         Ok(Json(json!({
             "issuer": server.oidc.config.canonical.token.issuer,
-            "authorization_endpoint": server.oidc.endpoint("/auth/oidc/authorize"),
-            "token_endpoint": server.oidc.endpoint("/auth/oidc/token"),
-            "userinfo_endpoint": server.oidc.endpoint("/auth/oidc/userinfo"),
-            "jwks_uri": server.oidc.endpoint("/auth/oidc/jwks"),
+            "authorization_endpoint": server.oidc.endpoint(AUTHORIZE_PATH),
+            "token_endpoint": server.oidc.endpoint(TOKEN_PATH),
+            "userinfo_endpoint": server.oidc.endpoint(USERINFO_PATH),
+            "jwks_uri": server.oidc.endpoint(JWKS_PATH),
             "response_types_supported":["code"], "response_modes_supported":["query"],
             "grant_types_supported":["authorization_code","client_credentials"],
             "subject_types_supported":["public"], "id_token_signing_alg_values_supported":["RS256"],
@@ -41,25 +41,17 @@ impl OidcStandaloneHandler {
                 "UserInfo supports only Authorization bearer authentication",
             ));
         }
-        let session = server.oidc.bearer_session(&headers).map_err(|_| OidcError {
-            code: "invalid_token",
-            description: "A current user access token is required",
-            status: axum::http::StatusCode::UNAUTHORIZED,
-        })?;
+        let realm = &server.oidc.http_params().bearer_realm;
+        let session = server
+            .oidc
+            .bearer_session(&headers)
+            .map_err(|_| OidcError::invalid_userinfo_token(realm))?;
         let principal = server
             .active_principal(&session.principal, PrincipalKind::User)
             .await
-            .map_err(|_| OidcError {
-                code: "invalid_token",
-                description: "A current user access token is required",
-                status: axum::http::StatusCode::UNAUTHORIZED,
-            })?;
+            .map_err(|_| OidcError::invalid_userinfo_token(realm))?;
         if !session.scope.split_ascii_whitespace().any(|scope| scope == "openid") {
-            return Err(OidcError {
-                code: "insufficient_scope",
-                description: "The openid scope is required",
-                status: axum::http::StatusCode::FORBIDDEN,
-            });
+            return Err(OidcError::userinfo_scope_required(realm));
         }
         let mut info = json!({"sub":session.principal.principal_id});
         if session.scope.split_ascii_whitespace().any(|scope| scope == "profile") {
@@ -94,6 +86,7 @@ impl OidcStandaloneHandler {
             code: "invalid_request",
             description: "OIDC endpoint is not supported",
             status: axum::http::StatusCode::NOT_FOUND,
+            challenge: None,
         })
     }
 }

@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{bail, Context as _};
 use serde::{Deserialize, Serialize};
 
-use super::TokenProperties;
+use super::{secure_browser_origin, TokenProperties};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -94,7 +94,7 @@ impl OidcAuthnProperties {
         if !self.enabled {
             return Ok(());
         }
-        let issuer = validate_issuer(token)?;
+        let issuer = token.browser_issuer()?;
         self.validate_lifetimes()?;
         if token.ttl.is_zero() {
             bail!("authn.canonical.token.ttl must be positive");
@@ -149,7 +149,7 @@ impl OidcAuthnProperties {
             }
             for redirect in &client.redirect_uris {
                 let url = reqwest::Url::parse(redirect).context("invalid OIDC redirect URI")?;
-                if !secure_origin(&url)
+                if !secure_browser_origin(&url)
                     || url.host_str().is_none()
                     || !url.username().is_empty()
                     || url.password().is_some()
@@ -205,34 +205,6 @@ impl OidcAuthnProperties {
     }
 }
 
-fn validate_issuer(token: &TokenProperties) -> anyhow::Result<reqwest::Url> {
-    let issuer = reqwest::Url::parse(&token.issuer).context("OIDC issuer must be an HTTPS URL")?;
-    if !secure_origin(&issuer)
-        || issuer.host_str().is_none()
-        || !issuer.username().is_empty()
-        || issuer.password().is_some()
-        || issuer.query().is_some()
-        || issuer.fragment().is_some()
-        || issuer.path() != "/"
-    {
-        bail!("OIDC issuer must be an HTTPS origin without credentials, query or fragment");
-    }
-    Ok(issuer)
-}
-
 #[cfg(test)]
 #[path = "../../tests/config/oidc.rs"]
 mod tests;
-
-// Literal loopback origins support local development; public issuers and redirects require TLS.
-fn secure_origin(url: &reqwest::Url) -> bool {
-    url.scheme() == "https"
-        || url.scheme() == "http"
-            && url.host_str().is_some_and(|host| {
-                host == "localhost"
-                    || host
-                        .trim_matches(['[', ']'])
-                        .parse::<std::net::IpAddr>()
-                        .is_ok_and(|ip| ip.is_loopback())
-            })
-}

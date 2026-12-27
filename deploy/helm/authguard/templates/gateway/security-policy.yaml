@@ -14,6 +14,10 @@
 {{- fail "envoy_gateway.ext_authz.enabled requires authguard.authz.enabled" }}
 {{- end }}
 {{- if and $ext.enabled .Values.authguard.authz.enabled }}
+{{- $accessCookie := dig "authn" "canonical" "http_params" "access_cookie" "authguard_token" $runtime }}
+{{- if not (and (kindIs "string" $accessCookie) (regexMatch "^[A-Za-z0-9_.-]{1,64}$" (toString $accessCookie))) }}
+{{- fail "authn.canonical.http_params.access_cookie must be a literal cookie name of 1 to 64 ASCII letters, digits, underscores, hyphens or dots" }}
+{{- end }}
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy
 metadata:
@@ -44,7 +48,7 @@ spec:
             - name: authorization
               valuePrefix: "Bearer "
           cookies:
-            - authguard_token
+            - {{ $accessCookie | quote }}
         {{- if $canonical.remote_jwks.uri }}
         remoteJWKS:
           uri: {{ $canonical.remote_jwks.uri | quote }}

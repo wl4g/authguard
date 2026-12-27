@@ -254,7 +254,8 @@ AUTHGUARD_FORBIDDEN_PATHS = (
 )
 REAL_E2E_VERIFIERS = (
     "infra/s00_infrastructure.py",
-    "authn/standalone/s04_oidc_server.py",
+    "authn/standalone/s04_oidc_login.py",
+    "authn/standalone/s07_saml2_login.py",
     "authz/s30_principal_preauthorization.py",
     "authz/s31_gateway_authorization.py",
     "web/s40_authguard_ui.py",
@@ -479,7 +480,7 @@ spec:
         )
         source_files = (
             source_chart / "values.yaml",
-            *(source_chart / "files/manifest").glob("*.yaml"),
+            *(source_chart / "files/manifests").glob("*.yaml"),
             *(source_chart / "templates").rglob("*.yaml"),
             *(source_chart / "templates").rglob("*.tpl"),
         )
@@ -980,7 +981,8 @@ spec:
             "authn/standalone/wallet.py",
             "authn/standalone/account.py",
             "authn/standalone/workload_identity.py",
-            "authn/federation/oauth2.py",
+            "authn/standalone/saml2_sp.py",
+            "authn/federation/oauth2_base_login.py",
             "otel/otel_contract.py",
             "web/browser_authenticator.py",
         }
@@ -1559,6 +1561,18 @@ spec:
                 errors.append(
                     f"Docker deployment is missing {path.relative_to(E2EOtherDefinitions.PROJECT_ROOT)}"
                 )
+        if docker_authguard_config.is_file() and docker_compose.is_file():
+            runtime = yaml.safe_load(docker_authguard_config.read_text())
+            services = yaml.safe_load(docker_compose.read_text())["services"]
+            base = runtime.get("extends")
+            reference = E2EOtherDefinitions.PROJECT_ROOT / "etc/authguard.yaml"
+            if not base or (docker_authguard_config.parent / base).resolve() != reference:
+                errors.append("Docker runtime configuration must inherit the shared YAML")
+            else:
+                for role in ("authn", "authz"):
+                    mount = f"../../etc/authguard.yaml:/etc/authguard/{base}:ro"
+                    if mount not in services[role]["volumes"]:
+                        errors.append(f"Docker {role} must mount the inherited runtime YAML")
         for obsolete in (
             docker_root / "compose.yaml",
             docker_root / "nginx.compose.conf",

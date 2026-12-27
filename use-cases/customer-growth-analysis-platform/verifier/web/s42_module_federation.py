@@ -940,7 +940,10 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
         authguard_current['value'] = authguard_empty()
         authguard_page.goto(authguard_url + '/login', wait_until='domcontentloaded')
         expect(authguard_page.locator('.authguard-login-card')).to_have_attribute('aria-busy', 'false')
-        for authguard_test_id in ('login-password-submit', 'login-webauthn', 'login-wallet', 'login-sso'):
+        for authguard_test_id in (
+            'login-password-submit', 'login-webauthn', 'login-wallet', 'login-sso',
+            'login-method-password', 'login-method-ldap', 'login-method-passkey', 'login-method-wallet',
+        ):
             expect(authguard_page.get_by_test_id(authguard_test_id)).to_have_count(0)
         for authguard_protocol in ('oauth2', 'oidc', 'saml2'):
             authguard_meta = authguard_empty()
@@ -952,21 +955,27 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
             authguard_current['value'] = authguard_meta
             authguard_page.goto(authguard_url + '/login', wait_until='domcontentloaded')
             expect(authguard_page.get_by_test_id('login-provider-' + provider_id)).to_have_count(1)
+            expect(authguard_page.get_by_test_id('login-sso')).to_have_count(0)
 
         authguard_meta = authguard_empty()
         authguard_meta['federation']['discoverEndpoint'] = '/auth/federation/discover'
         authguard_current['value'] = authguard_meta
         authguard_page.goto(authguard_url + '/login', wait_until='domcontentloaded')
-        expect(authguard_page.get_by_test_id('login-sso')).to_have_count(1)
+        authguard_sso = authguard_page.get_by_test_id('login-sso')
+        expect(authguard_sso).to_be_visible()
+        expect(authguard_page.locator('.authguard-provider-grid')).to_have_count(0)
+        authguard_sso.click()
+        expect(authguard_page.get_by_test_id('login-sso-email')).to_be_visible()
 
         authguard_meta = authguard_empty()
         authguard_meta['federation']['ldap'] = [{'id': 'ldap', 'loginEndpoint': '/auth/federation/ldap/verify', 'totp': {'enabled': True}}]
         authguard_current['value'] = authguard_meta
         authguard_page.goto(authguard_url + '/login', wait_until='domcontentloaded')
         expect(authguard_page.locator('.authguard-login-card')).to_have_attribute('aria-busy', 'false')
+        expect(authguard_page.get_by_role('form', name='AD (LDAP)', exact=True)).to_be_visible()
         expect(authguard_page.get_by_test_id('login-password-submit')).to_be_enabled()
         expect(authguard_page.get_by_test_id('login-totp')).to_be_visible()
-        expect(authguard_page.get_by_test_id('login-password-source')).to_have_count(0)
+        expect(authguard_page.locator('.authguard-login-card select')).to_have_count(0)
         authguard_meta = authguard_empty()
         authguard_meta['standalone']['webauthn']['enabled'] = True
         authguard_current['value'] = authguard_meta
@@ -975,7 +984,42 @@ class E2ES42ModuleFederationVerifier(BaseVerifier):
         expect(authguard_page.get_by_test_id('login-password')).to_have_count(0)
         authguard_page.get_by_test_id('login-id').fill('passkey-user')
         expect(authguard_page.get_by_test_id('login-webauthn')).to_be_enabled()
-        self.details.append('Metadata v3 renders static federation providers and one email-based SSO button. LDAP-only TOTP and passkey-only identifiers render correctly.')
+        authguard_meta['standalone']['password']['enabled'] = True
+        authguard_meta['standalone']['password']['totp']['enabled'] = True
+        authguard_meta['standalone']['wallet']['enabled'] = True
+        authguard_meta['federation']['ldap'] = [
+            {'id': 'ldap', 'loginEndpoint': '/auth/federation/ldap/verify', 'totp': {'enabled': False}},
+        ]
+        previous_viewport = authguard_page.viewport_size
+        authguard_page.set_viewport_size({"width": 390, "height": 844})
+        authguard_page.goto(authguard_url + '/login', wait_until='domcontentloaded')
+        local_method = authguard_page.get_by_test_id('login-method-password')
+        directory_method = authguard_page.get_by_test_id('login-method-ldap')
+        expect(local_method).to_have_attribute('aria-pressed', 'true')
+        expect(authguard_page.get_by_test_id('login-totp')).to_be_visible()
+        authguard_page.get_by_test_id('login-password').fill('discarded-password')
+        directory_method.click()
+        expect(directory_method).to_have_attribute('aria-pressed', 'true')
+        expect(authguard_page.get_by_test_id('login-password')).to_have_value('')
+        expect(authguard_page.get_by_test_id('login-totp')).to_have_count(0)
+        authguard_page.get_by_test_id('login-method-passkey').click()
+        expect(authguard_page.get_by_test_id('login-id')).to_be_visible()
+        expect(authguard_page.get_by_test_id('login-password')).to_have_count(0)
+        expect(authguard_page.get_by_test_id('login-webauthn')).to_be_visible()
+        authguard_page.get_by_test_id('login-method-wallet').click()
+        expect(authguard_page.get_by_test_id('login-wallet')).to_be_visible()
+        expect(authguard_page.get_by_test_id('login-id')).to_have_count(0)
+        local_method.click()
+        expect(authguard_page.get_by_test_id('login-password-submit')).to_be_visible()
+        expect(authguard_page.get_by_test_id('login-totp')).to_be_visible()
+        expect(authguard_page.locator('.authguard-login-card select')).to_have_count(0)
+        assert authguard_page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        if previous_viewport is not None:
+            authguard_page.set_viewport_size(previous_viewport)
+        self.details.append(
+            'Metadata v3 exposes static federation and the email SSO entry. On mobile, account buttons '
+            'switch local password/TOTP, directory password, passkey, and wallet independently.'
+        )
 
     def authguard_check_24_profile_remote_and_self_service(self):
         manifest = json.loads(E2EOtherDefinitions.POLICY_FIXTURE_PATH.read_text())

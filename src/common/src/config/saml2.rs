@@ -1,10 +1,112 @@
-//! SAML 2.0 service-provider federation configuration.
+//! SAML 2.0 identity-provider and service-provider configuration.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Saml2AuthnProperties {
+    pub enabled: bool,
+    pub entity_id: String,
+    #[serde(with = "humantime_serde")]
+    pub assertion_ttl: Duration,
+    pub signing: Saml2ServerSigningProperties,
+    pub clients: BTreeMap<String, Saml2ClientProperties>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Saml2ServerSigningProperties {
+    pub private_key_base64: String,
+    pub certificate_base64: String,
+}
+
+impl std::fmt::Debug for Saml2ServerSigningProperties {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Saml2ServerSigningProperties").finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Saml2ClientProperties {
+    pub entity_id: String,
+    pub assertion_consumer_service_url: String,
+    pub signing_certificates_base64: Vec<String>,
+}
+
+impl Default for Saml2AuthnProperties {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            entity_id: String::new(),
+            assertion_ttl: Duration::from_secs(120),
+            signing: Saml2ServerSigningProperties::default(),
+            clients: BTreeMap::new(),
+        }
+    }
+}
+
+impl Saml2AuthnProperties {
+    /// Validates the downstream IdP and its registered SP destinations.
+    ///
+    /// # Errors
+    /// Rejects missing credentials, duplicate entities, and insecure endpoints.
+    pub fn validate(&self, token: &super::TokenProperties) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        token.browser_issuer()?;
+        if token.private_key_bytes()?.is_none() {
+            bail!("SAML server requires the canonical browser session signing key");
+        }
+        validate_entity_id(&self.entity_id)?;
+        if !(1..=300).contains(&self.assertion_ttl.as_secs()) || self.clients.is_empty() {
+            bail!(
+                "SAML server requires an assertion_ttl of 1 to 300 seconds and registered clients"
+            );
+        }
+        for material in [&self.signing.private_key_base64, &self.signing.certificate_base64] {
+            if crate::utils::key_material::material_bytes(material)?.is_none() {
+                bail!("SAML server requires paired private_key_base64 and certificate_base64");
+            }
+        }
+        let mut entities = std::collections::BTreeSet::new();
+        for client in self.clients.values() {
+            validate_entity_id(&client.entity_id)?;
+            if client.entity_id == self.entity_id || !entities.insert(&client.entity_id) {
+                bail!("SAML server and client entity IDs must be distinct");
+            }
+            let acs = reqwest::Url::parse(&client.assertion_consumer_service_url)?;
+            if !super::secure_browser_origin(&acs)
+                || acs.host_str().is_none()
+                || !acs.username().is_empty()
+                || acs.password().is_some()
+                || client.assertion_consumer_service_url.chars().any(|value| {
+                    value.is_whitespace() || value.is_control() || matches!(value, '\\' | '*')
+                })
+                || acs.fragment().is_some()
+            {
+                bail!("SAML ACS URLs require HTTPS without credentials or fragments");
+            }
+            if client.signing_certificates_base64.len() > 8 {
+                bail!("a SAML client can register at most eight signing certificates");
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_entity_id(entity_id: &str) -> Result<()> {
+    if entity_id.len() > 1024 || entity_id.chars().any(char::is_whitespace) {
+        bail!("SAML entity_id must be an absolute URI of at most 1024 bytes");
+    }
+    reqwest::Url::parse(entity_id)?;
+    Ok(())
+}
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

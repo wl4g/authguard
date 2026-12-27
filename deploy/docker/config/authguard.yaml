@@ -1,84 +1,23 @@
-# Shared runtime schema; each role loads only its own secret payload.
+# Docker-specific overrides for the shared AuthGuard runtime configuration.
+extends: base.yaml
+
 server:
-  authn:
-    service_name: authguard-authn
-    api_http_bind: 0.0.0.0:8082
-    # federation_admin_secret_ref: AG_AUTHN_FEDERATION_ADMIN_KEY
-  authz:
-    service_name: authguard-authz
-    api_http_bind: 0.0.0.0:9090
-    ext_auth_grpc_bind: 0.0.0.0:8080
-    scope_grpc_bind: 0.0.0.0:8081
-    api_key: ${AG_AUTHZ_API_KEY}
-  tls:
-    certificate_base64: ${AG_RUNTIME_TLS_CERTIFICATE_BASE64}
-    private_key_base64: ${AG_RUNTIME_TLS_PRIVATE_KEY_BASE64}
-  shutdown_timeout: 15s
   request:
     trusted_proxies: [envoy]
-    max_message_bytes: 1048576
-    timeout: 5s
-  response:
-    max_message_bytes: 1048576
-  performance:
-    worker_threads: 2
-    max_in_flight_requests: 4096
-  deployment:
-    replica_count: 1
-logging:
-  mode: JSON
-  level: info,tower_http=info
 mgmt:
-  enabled: true
-  host: 0.0.0.0
-  port: 9091
-  context_path: /
-  health:
-    liveness_path: /healthz
-    readiness_path: /readyz
-  metrics:
-    enabled: true
-    path: /metrics
   otel:
-    enabled: false
     endpoint: https://jaeger:4317
-    protocol: grpc
-    timeout: 5s
-    sample_rate: 1.0
 storage:
   provider: Postgres
-  sqlite:
-    url: sqlite://authguard.db
-    max_connections: 1
-    connect_timeout: 5s
   postgres:
     url: postgresql://postgresql:5432/authguard?sslmode=verify-full&sslrootcert=/tmp/authguard-ca.crt
-    username: authguard
     password: ''
-    max_connections: 20
-    min_connections: 0
-    connect_timeout: 5s
-    idle_timeout: 10m
-    validate_on_acquire: true
 cache:
   provider: Redis
-  memory:
-    initial_capacity: 32
-    max_capacity: 65535
-    ttl: 1h
-    eviction_policy: LRU
   redis:
     nodes:
     - rediss://redis:6379
-    username: default
     password: ''
-    key_prefix: authguard
-    connection_timeout: 3s
-    response_timeout: 6s
-    retries: 8
-    max_retry_wait: 65s
-    min_retry_wait: 1280ms
-    read_from_replica: false
 backend-apps:
   authguard:
     display_name: AuthGuard
@@ -91,62 +30,10 @@ backend-apps:
 
 authn:
   canonical:
-    account_linking:
-      # Explicit linking only; values must be configured federation providers.
-      # Each entry only adds a binding option to the Account and Security page.
-      support_providers: [] # e.g. [ldap, oidc, saml2, "oauth2:github"]
     token:
       issuer: https://localhost:8080
       audience: authguard
-      ttl: 5m
-      private_key_base64: ${AG_AUTHN_CANONICAL_TOKEN_PRIVATE_KEY_BASE64}
-    challenge_ttl: 5m
-  resign:
-    enabled: false
-    max_ttl: 60s
-    private_key_base64: ${AG_AUTHN_RESIGN_PRIVATE_KEY_BASE64}
   standalone:
-    password:
-      enabled: false
-      min_length: 12
-      registration:
-        public:
-          enabled: true
-          # turnstile:
-          #   region: global # global | china; widget and Siteverify regions must match.
-          #   site_key: example-site-key
-          #   secret_key: "${AG_AUTHN_REGISTRATION_TURNSTILE_SECRET_KEY}"
-          #   action: registration
-          #   request_timeout: 5s
-        invitation:
-          enabled: true
-        # Shared one-use email/invitation proof lifetime; enrollment has its own TOTP deadline.
-        challenge_ttl: 1h
-        rate_limit:
-          email_attempts: 5
-          ip_attempts: 20
-          window: 1h
-          lock_ttl: 72h
-        # smtp:
-        #   enabled: true
-        #   host: smtp.example.com
-        #   port: 587
-        #   security: starttls # starttls | implicit; plaintext delivery is forbidden.
-        #   sender: "Authguard <no-reply@example.com>"
-        #   auth:
-        #     username: "${AG_AUTHN_REGISTRATION_SMTP_USERNAME}"
-        #     password: "${AG_AUTHN_REGISTRATION_SMTP_PASSWORD}"
-        #   tls:
-        #     enabled: true
-        #     trust_ca_cert_base64: "${AG_AUTHN_REGISTRATION_SMTP_TLS_CA}"
-        #   request_timeout: 10s
-      totp:
-        enabled: false
-        challenge_ttl: 1m
-        credential_encryption_key_base64: ${AG_AUTHN_PASSWORD_TOTP_KEY_BASE64}
-        digits: 6
-        step_seconds: 30
-        skew: 1
     # The native OIDC server (Authguard as provider); upstream IdPs live under federation.oidc.
     oidc_server:
       enabled: false
@@ -210,6 +97,7 @@ authn:
       static_providers:
         - id: oidc
           enabled: false
+          display_name: Corporate OIDC
           issuer: "https://sso.example.com/realms/example"
           authorization_endpoint: "https://sso.example.com/realms/example/protocol/openid-connect/auth"
           token_endpoint: "https://sso.example.com/realms/example/protocol/openid-connect/token"
@@ -238,6 +126,7 @@ authn:
       static_providers:
         - id: saml2
           enabled: false
+          display_name: Corporate SAML
           entity_id: https://auth.example.com
           idp_metadata_url: https://sso.example.com/realms/example/protocol/saml/descriptor
           metadata_base64: ''
@@ -257,6 +146,7 @@ authn:
       static_providers:
         - id: github
           enabled: false
+          display_name: GitHub
           client_id: example-github
           secret_ref: AG_AUTHN_OAUTH2_GITHUB_SECRET
           callback_url: https://auth.example.com/auth/federation/oauth2/github/callback
@@ -288,6 +178,7 @@ authn:
             trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_GITHUB_TLS_CA}
         - id: google
           enabled: false
+          display_name: Google
           client_id: example-google
           secret_ref: AG_AUTHN_OAUTH2_GOOGLE_SECRET
           callback_url: https://auth.example.com/auth/federation/oauth2/google/callback
@@ -319,6 +210,7 @@ authn:
             trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_GOOGLE_TLS_CA}
         - id: wechat
           enabled: false
+          display_name: WeChat
           client_id: example-wechat
           secret_ref: AG_AUTHN_OAUTH2_WECHAT_SECRET
           callback_url: https://auth.example.com/auth/federation/oauth2/wechat/callback
@@ -351,6 +243,7 @@ authn:
             trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_WECHAT_TLS_CA}
         - id: wecom
           enabled: false
+          display_name: WeCom
           client_id: example-wecom
           secret_ref: AG_AUTHN_OAUTH2_WECOM_SECRET
           callback_url: https://auth.example.com/auth/federation/oauth2/wecom/callback
@@ -381,6 +274,7 @@ authn:
             trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_WECOM_TLS_CA}
         - id: qq
           enabled: false
+          display_name: QQ
           client_id: example-qq
           secret_ref: AG_AUTHN_OAUTH2_QQ_SECRET
           callback_url: https://auth.example.com/auth/federation/oauth2/qq/callback
@@ -415,7 +309,7 @@ authn:
             enabled: true
             trust_ca_cert_base64: ${AG_AUTHN_OAUTH2_QQ_TLS_CA}
 authz:
-  # system_binding_manifest: /etc/authz/manifest/authguard-authz.v1.binding.yaml
+  # system_binding_manifest: /etc/authz/manifests/authguard-authz.v1.binding.yaml
   principal_discovery:
     ldap:
       enabled: false
@@ -529,15 +423,3 @@ authz:
       response_max_bytes: 1m
       max_page_size: 100
       allow_insecure_http: false
-  policy:
-    enabled: false
-    environment: dev
-    request_config:
-      max_duration_seconds: 3600
-    public_key_base64: "${AG_AUTHZ_CANONICAL_TOKEN_PUBLIC_KEY_BASE64}"
-  scope_delivery:
-    direct_urn_limit: 32
-    max_direct_header_bytes: 8192
-    direct_context_hmac_key: ${AG_AUTHZ_SCOPE_HMAC_KEY}
-    context_ttl: 30s
-    scope_token_ttl: 30s

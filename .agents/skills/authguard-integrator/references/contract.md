@@ -58,6 +58,12 @@ and the selected business route's active AuthZ policy. Pass the canonical access
 Bearer credential where the business Gateway's policy requires it. Confirm that the installed
 AuthGuard release supports the SDK and requested remotes.
 
+For a business application that consumes SAML browser SSO, register its SAML SP
+entity ID and HTTPS ACS with the IAM operator under `authn.standalone.saml2_server.clients`.
+Import the IdP metadata at `/auth/saml2/metadata` and validate the signed response at
+the application's ACS. The OIDC client and SDK settings above apply to AuthGuard
+API access and workload credentials.
+
 ## 2. Bundled IAM Helm dependency
 
 Use bundled IAM for personal development and other isolated environments that need AuthGuard
@@ -291,6 +297,11 @@ with `grant_types: [authorization_code]`, `token_endpoint_auth_method: none`, ex
 business origin implements its own OIDC RP callback and session; it must not receive the
 Authguard first-party cookie. Users authenticate in Hosted Login; password/TOTP endpoints remain
 private ceremony APIs and are never exposed as a password grant or client credentials.
+
+When the deployment customizes public authentication names in `authn.canonical.http_params`,
+the bundled Gateway reads the configured `access_cookie` from the rendered runtime YAML.
+For shared IAM with a separate Gateway, use the operator's access cookie name if the route
+authenticates first-party browser requests.
 
 Register each workload independently with `grant_types: [client_credentials]`,
 `token_endpoint_auth_method: private_key_jwt`, its own active WORKLOAD `principal_id`, audience,

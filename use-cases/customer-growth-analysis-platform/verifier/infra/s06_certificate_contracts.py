@@ -135,8 +135,10 @@ class E2ES06CertificateContractsVerifier(BaseVerifier):
         provider = next(item for item in resources if item["kind"] == "SecurityPolicy")["spec"]["jwt"]["providers"][0]
         assert provider["issuer"] == runtime["authn"]["canonical"]["token"]["issuer"]
         assert provider["audiences"] == [runtime["authn"]["canonical"]["token"]["audience"]]
+        assert provider["extractFrom"]["cookies"] == ["authguard_token"]
         assert "includeRouteMetadata" not in next(item for item in resources if item["kind"] == "SecurityPolicy")["spec"]["extAuth"]
         runtime["authn"]["canonical"]["token"].update(issuer="https://canonical.example.com", audience="canonical-api")
+        runtime["authn"]["canonical"]["http_params"]["access_cookie"] = "growth_access"
         resources = self.resources({"authguard": {"authguard-config": json.dumps(runtime)}})
         configmap = next(item for item in resources if "authguard.yaml" in item.get("data", {}))
         clients = yaml.safe_load(configmap["data"]["authguard.yaml"])["authn"]["standalone"]["oidc_server"]["clients"]
@@ -144,6 +146,8 @@ class E2ES06CertificateContractsVerifier(BaseVerifier):
         provider = next(item for item in resources if item["kind"] == "SecurityPolicy")["spec"]["jwt"]["providers"][0]
         assert provider["issuer"] == "https://canonical.example.com"
         assert provider["audiences"] == ["canonical-api"]
+        assert provider["extractFrom"]["cookies"] == ["growth_access"]
+        assert yaml.safe_load(configmap["data"]["authguard.yaml"])["authn"]["canonical"]["http_params"]["access_cookie"] == "growth_access"
 
     def forwarding_boundary(self):
         resources = self.resources()

@@ -12,7 +12,7 @@ from verifier.context import VerificationContext
 from util.constant import E2EOtherDefinitions
 
 
-class E2ES17Saml2LoginVerifier(AuthnProtocolVerifier):
+class E2ES17Saml2FederationLoginVerifier(AuthnProtocolVerifier):
     scenario_id = "17"
     title = "AuthN: SAML federation login"
 

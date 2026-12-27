@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from uuid import UUID
 from verifier.authn.authn_protocol import AuthenticatedLogin, AuthnProtocolVerifier
-from verifier.authn.federation.oauth2 import OAuth2LoginVerifier
+from verifier.authn.federation.oauth2_base_login import OAuth2LoginVerifier
 from verifier.authn.standalone.account import StandaloneAccount, AuthenticatorAppTotpOracle, AccountEnrollment
 
 

@@ -85,7 +85,7 @@ impl PolicyHandler {
             Some(path) => std::borrow::Cow::Owned(std::fs::read_to_string(path)?),
             None => std::borrow::Cow::Borrowed(include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../../etc/authz/manifest/authguard-authz.v1.policy.yaml"
+                "/../../etc/authz/manifests/authguard-authz.v1.policy.yaml"
             ))),
         };
         anyhow::ensure!(contents.len() <= 1_048_576, "system policy manifest exceeds 1 MiB");

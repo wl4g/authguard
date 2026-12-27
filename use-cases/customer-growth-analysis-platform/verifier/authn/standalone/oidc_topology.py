@@ -131,7 +131,7 @@ class OidcTopology:
             raise RuntimeError(result.output[-6000:])
         return result.output
 
-    def build(self):
+    def build_authn(self):
         size = (
             int(self.command(("du", "-sk", "target")).split()[0])
             if (self.root / "target").exists()
@@ -143,6 +143,13 @@ class OidcTopology:
             ("cargo", "build", "-p", "authguard-cmd", "--features", "web3"),
             environment={"CARGO_BUILD_JOBS": "2"},
         )
+    def build_web(self):
+        if not (self.root / "web/node_modules").exists():
+            self.command(("npm", "ci"), self.root / "web")
+        self.command(("npm", "run", "build"), self.root / "web")
+
+    def build(self):
+        self.build_authn()
         manifest = self.root / "src/sdk/rust/Cargo.toml"
         metadata = json.loads(
             self.command(
@@ -218,9 +225,7 @@ class OidcTopology:
                 "test-compile",
             )
         )
-        if not (self.root / "web/node_modules").exists():
-            self.command(("npm", "ci"), self.root / "web")
-        self.command(("npm", "run", "build"), self.root / "web")
+        self.build_web()
 
     def postgres(self, stack):
         self.pg_name = "authguard-oidc-e2e-" + secrets.token_hex(6)
@@ -367,6 +372,42 @@ class OidcTopology:
                 f"INSERT INTO iam_principal(id,kind,display_name) VALUES ('{principal}','WORKLOAD','worker'); INSERT INTO iam_authn_principal_link(id,principal_id,provider,issuer,subject) VALUES ('{identity}','{principal}','workload','e2e','worker');"
             )
 
+    def prepare_reader_policy(self, headers):
+        api = "/auth/management/api/v1"
+        base = "urn:iam:default:tenant-api:job:customer-growth/jobs/"
+        status, result, _ = self.http(
+            api + "/policy",
+            method="PUT",
+            headers=headers,
+            json_body=self.policy_manifest([{"scope": "access.read", "urn": base + "*", "method": "GET"}]),
+        )
+        assert status == 200, (status, result)
+        status, published, _ = self.http(api + "/policy?published=true", headers=headers)
+        assert status == 200, (status, published)
+        policy_id = next(item["id"] for item in published["policies"] if item["scope"] == "access.read")
+        status, role, _ = self.http(
+            api + "/roles",
+            headers=headers,
+            json_body={"name": "Reader", "policy_ids": [policy_id]},
+        )
+        assert status == 201, (status, role)
+        self.reader_role = role["id"]
+        self.read_resource = base + "daily"
+        return role
+
+    def grant_reader(self, principal_id, headers):
+        status, binding, _ = self.http(
+            "/auth/management/api/v1/role-bindings",
+            headers=headers,
+            json_body={
+                "principal_id": principal_id,
+                "role_id": self.reader_role,
+                "resource_urn": self.read_resource,
+            },
+        )
+        assert status == 201, (status, binding)
+        return binding
+
     def start_pdp(self, stack):
         log = stack.enter_context((self.directory / "pdp.log").open("w"))
         process = subprocess.Popen(
@@ -438,9 +479,8 @@ class OidcTopology:
             request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
         )
 
-    def start_idp(self, stack):
+    def prepare_edge(self, stack):
         self.pki = E2ETls(self.directory / "pki", ["localhost"])
-        idp_tls = E2ETls(self.directory / "idp-tls", ["localhost"], self.pki)
         self.edge_sockets = {}
         self.edge_ports = {}
         for backend in ("sqlite", "postgres"):
@@ -458,6 +498,9 @@ class OidcTopology:
             self.edge_sockets[backend] = binding
             self.edge_ports[backend] = binding.getsockname()[1]
             stack.callback(binding.close)
+    def start_idp(self, stack):
+        self.prepare_edge(stack)
+        idp_tls = E2ETls(self.directory / "idp-tls", ["localhost"], self.pki)
         self.idp_secret = secrets.token_urlsafe(32)
         realm = {
             "realm": "authguard-e2e",
@@ -666,7 +709,7 @@ class OidcTopology:
         self.record_evidence("04.00", "LDAP initialization", "log", evidence)
         raise RuntimeError("verified LDAPS and directory-assigned entryUUID did not become ready: " + result.output[-1000:])
 
-    def configure(self):
+    def configure(self, *, federation_idp=False):
         with socket.socket() as connection_socket:
             connection_socket.bind(("127.0.0.1", 0))
             self.port = connection_socket.getsockname()[1]
@@ -681,7 +724,10 @@ class OidcTopology:
         self.totp_key = base64.b64encode(secrets.token_bytes(32)).decode()
         self.password = secrets.token_urlsafe(24)
         self.redirect = self.origin + "/auth/oidc/callback"
-        config = yaml.safe_load((self.root / "etc/authguard.yaml").read_text())
+        base_config = self.root / "etc/authguard.yaml"
+        config = yaml.safe_load(base_config.read_text())
+        config["extends"] = str(base_config)
+        config.pop("logging", None)  # Exercise inherited runtime settings in both roles.
         # Build only this topology's runtime settings; never expand commented examples.
         config["authn"]["canonical"].setdefault("token", {})
         standalone = config["authn"]["standalone"]
@@ -746,6 +792,17 @@ class OidcTopology:
         config["mgmt"]["port"] = self.federation_management_port
         config["mgmt"]["metrics"]["path"] = "/metrics"
         config["mgmt"]["otel"]["enabled"] = False
+        self.http_names = config["authn"]["canonical"]["http_params"]
+        if self.backend == "postgres":
+            self.http_names.update(
+                access_cookie="growth_access",
+                sso_cookie="growth_sso",
+                interaction_cookie_prefix="growth_flow_",
+                federation_cookie_prefix="growth_link_",
+                bearer_realm="Customer Growth",
+                api_realm="Growth Administration",
+                policy_realm="Growth Policies",
+            )
         config["authn"]["canonical"]["token"].update(
             issuer=self.origin,
             audience="authguard",
@@ -761,41 +818,8 @@ class OidcTopology:
         registration["invitation"]["enabled"] = False
         registration["smtp"] = {"enabled": False}
 
-        self.federation_admin_key = secrets.token_urlsafe(32)
-        config["server"]["authn"]["federation_admin_secret_ref"] = "AG_AUTHN_FEDERATION_ADMIN_KEY"
-        issuer = self.idp_origin + "/realms/authguard-e2e"
-        oidc_endpoints = issuer + "/protocol/openid-connect"
-        identity_tls = {
-            "enabled": True,
-            "trust_ca_cert_base64": base64.b64encode(self.ca.read_bytes()).decode(),
-        }
-        federation["oidc"] = {"static_providers": [{
-            "id": "corporate",
-            "enabled": True,
-            "issuer": issuer,
-            "authorization_endpoint": oidc_endpoints + "/auth",
-            "token_endpoint": oidc_endpoints + "/token",
-            "jwks_uri": oidc_endpoints + "/certs",
-            "userinfo_endpoint": oidc_endpoints + "/userinfo",
-            "tls": identity_tls,
-            "client_id": "authguard",
-            "secret_ref": "AG_AUTHN_OIDC_CLIENT_SECRET",
-            "callback_url": self.origin + "/auth/federation/oidc/corporate/callback",
-            "scopes": ["openid", "profile"],
-            "identity": {"subject": "$.sub", "username": "$.preferred_username", "email": "$.email"},
-        }]}
-        federation["saml2"] = {"static_providers": [{
-            "id": "saml2",
-            "enabled": True,
-            "tls": identity_tls,
-            "entity_id": "urn:authguard:e2e:saml",
-            "idp_metadata_url": issuer + "/protocol/saml/descriptor",
-            "callback_url": self.origin + "/auth/federation/saml2/saml2/callback",
-            "signing": {
-                "secret_ref": "AG_AUTHN_SAML2_PRIVATE_KEY_BASE64",
-                "certificate_base64": base64.b64encode(self.saml_certificate).decode(),
-            },
-        }]}
+        if federation_idp:
+            self.configure_federation(config)
         config["authn"]["federation"]["ldap"].update(
             enabled=True,
 
@@ -856,12 +880,53 @@ class OidcTopology:
         self.config_path = self.directory / "authguard.yaml"
         self.config_path.write_text(yaml.safe_dump(config))
         self.authn_env_file = self.directory / "authn.env"
-        self.authn_env_file.write_text(
-            f"AG_AUTHN_FEDERATION_ADMIN_KEY={self.federation_admin_key}\n"
-            f"AG_AUTHN_OIDC_CLIENT_SECRET={self.idp_secret}\n"
-            f"AG_AUTHN_SAML2_PRIVATE_KEY_BASE64={base64.b64encode(self.saml_key).decode()}\n"
-        )
-        self.authn_env_file.chmod(0o600)
+        self.authn_env_file.touch(mode=0o600)
+        if federation_idp:
+            self.authn_env_file.write_text(
+                f"AG_AUTHN_FEDERATION_ADMIN_KEY={self.federation_admin_key}\n"
+                f"AG_AUTHN_OIDC_CLIENT_SECRET={self.idp_secret}\n"
+                f"AG_AUTHN_SAML2_PRIVATE_KEY_BASE64={base64.b64encode(self.saml_key).decode()}\n"
+            )
+
+    def configure_federation(self, config):
+        federation = config["authn"]["federation"]
+        self.federation_admin_key = secrets.token_urlsafe(32)
+        config["server"]["authn"]["federation_admin_secret_ref"] = "AG_AUTHN_FEDERATION_ADMIN_KEY"
+        issuer = self.idp_origin + "/realms/authguard-e2e"
+        oidc_endpoints = issuer + "/protocol/openid-connect"
+        identity_tls = {
+            "enabled": True,
+            "trust_ca_cert_base64": base64.b64encode(self.ca.read_bytes()).decode(),
+        }
+        federation["oidc"] = {"static_providers": [{
+            "id": "corporate",
+            "display_name": "Corporate OIDC",
+            "enabled": True,
+            "issuer": issuer,
+            "authorization_endpoint": oidc_endpoints + "/auth",
+            "token_endpoint": oidc_endpoints + "/token",
+            "jwks_uri": oidc_endpoints + "/certs",
+            "userinfo_endpoint": oidc_endpoints + "/userinfo",
+            "tls": identity_tls,
+            "client_id": "authguard",
+            "secret_ref": "AG_AUTHN_OIDC_CLIENT_SECRET",
+            "callback_url": self.origin + "/auth/federation/oidc/corporate/callback",
+            "scopes": ["openid", "profile"],
+            "identity": {"subject": "$.sub", "username": "$.preferred_username", "email": "$.email"},
+        }]}
+        federation["saml2"] = {"static_providers": [{
+            "id": "saml2",
+            "display_name": "Corporate SAML",
+            "enabled": True,
+            "tls": identity_tls,
+            "entity_id": "urn:authguard:e2e:saml",
+            "idp_metadata_url": issuer + "/protocol/saml/descriptor",
+            "callback_url": self.origin + "/auth/federation/saml2/saml2/callback",
+            "signing": {
+                "secret_ref": "AG_AUTHN_SAML2_PRIVATE_KEY_BASE64",
+                "certificate_base64": base64.b64encode(self.saml_certificate).decode(),
+            },
+        }]}
 
     def start(self, stack):
         self.log = stack.enter_context((self.directory / "server.log").open("a"))
@@ -909,13 +974,17 @@ class OidcTopology:
         )
 
     def stop(self):
-        if self.process.poll() is None:
-            self.process.terminate()
+        self.stop_process(self.process)
+
+    @staticmethod
+    def stop_process(process):
+        if process.poll() is None:
+            process.terminate()
             try:
-                self.process.wait(timeout=5)
+                process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait(timeout=5)
+                process.kill()
+                process.wait(timeout=5)
 
     def http(
         self, path, json_body=None, form=None, headers=None, opener=None, method=None,
@@ -1074,7 +1143,9 @@ class OidcTopology:
             },
         )
         jwt = manager["http_filters"][0]["typed_config"]["providers"]["authguard_authn"]
+        runtime = yaml.safe_load(self.config_path.read_text())
         jwt["issuer"] = self.origin
+        jwt["from_cookies"] = [runtime["authn"]["canonical"]["http_params"]["access_cookie"]]
         jwt["remote_jwks"]["http_uri"]["uri"] = "https://authn/auth/oidc/jwks"
         edge = self.directory / "edge"
         edge.mkdir(exist_ok=True)
@@ -1103,7 +1174,7 @@ class OidcTopology:
         gateway = os.getenv("AUTHGUARD_E2E_HOST_GATEWAY") or (
             "host.lima.internal" if "colima" in context else "host.docker.internal"
         )
-        self.grpc_port = int(yaml.safe_load(self.config_path.read_text())["server"]["authz"]["ext_auth_grpc_bind"].rsplit(":", 1)[1])
+        self.grpc_port = int(runtime["server"]["authz"]["ext_auth_grpc_bind"].rsplit(":", 1)[1])
         ports = {
             "authn_http": self.port,
             "authz_api": self.pdp_port,
@@ -1119,7 +1190,7 @@ class OidcTopology:
             ]["trusted_ca"]["filename"] = "/work/ca.crt"
             address.update(address=gateway, port_value=ports[cluster["name"]])
         (edge / "envoy.yaml").write_text(yaml.safe_dump(config))
-        name = "authguard-oidc-envoy-" + secrets.token_hex(6)
+        name = f"authguard-s{self.scenario_id}-envoy-" + secrets.token_hex(6)
         self.envoy_name = name
         self.edge_sockets[self.backend].close()
         stack.callback(lambda: self.command(("docker", "rm", "--force", name)))
@@ -1158,7 +1229,7 @@ class OidcTopology:
             )
         )
         self.details.append(
-            "TLS terminates in real Envoy; public AuthN/RP routes and protected business requests reuse production jwt_authn -> ext_authz filters, real AuthN JWKS and real PDP. No Python authentication proxy."
+            "Real Envoy terminates TLS and routes public AuthN and Hosted Login requests using the production route configuration."
         )
 
     def claims(self, token, *, issuer=None):

@@ -6,8 +6,8 @@ use anyhow::Context as _;
 use authguard_common::{
     config::AppConfigProperties,
     model::{
-        identity::access_token, BindingRestriction, PolicyBinding, PolicyBindingRequest,
-        PolicyConditions, PrincipalKind,
+        identity::access_token_with_cookie, BindingRestriction, PolicyBinding,
+        PolicyBindingRequest, PolicyConditions, PrincipalKind,
     },
     utils::{
         jwt::{canonical_public_key, verify_canonical_token},
@@ -35,6 +35,8 @@ struct IdentityVerifier {
     public_key: String,
     issuer: String,
     audiences: Vec<String>,
+    access_cookie: String,
+    realm: String,
     service: Arc<PolicyAccess>,
 }
 
@@ -159,6 +161,8 @@ impl PolicyAccessRoutes {
             public_key,
             issuer: config.authn.canonical.token.issuer.clone(),
             audiences: config.authn.canonical_access_audiences().map(str::to_owned).collect(),
+            access_cookie: config.authn.canonical.http_params.access_cookie.clone(),
+            realm: config.authn.canonical.http_params.policy_realm.clone(),
             service: service.clone(),
         };
         let employee = Router::new()
@@ -182,7 +186,8 @@ impl PolicyAccessRoutes {
             )
             .with_state(service)
             .route_layer(middleware::from_fn_with_state(
-                ApiAuthenticator::new(Some(config.server.authz.api_key.clone())),
+                ApiAuthenticator::new(Some(config.server.authz.api_key.clone()))
+                    .with_bearer_realm(&config.authn.canonical.http_params.api_realm),
                 ApiAuthenticator::authenticate,
             ));
         Ok(employee.merge(management))
@@ -488,8 +493,8 @@ impl IdentityVerifier {
         {
             return PolicyAccessError::Forbidden.into_response();
         }
-        let Some(token) = access_token(headers) else {
-            return unauthorized();
+        let Some(token) = access_token_with_cookie(headers, &verifier.access_cookie) else {
+            return verifier.unauthorized();
         };
         let Ok(session) = verify_canonical_token(
             &verifier.public_key,
@@ -498,10 +503,10 @@ impl IdentityVerifier {
             verifier.audiences.iter().map(String::as_str),
             "access",
         ) else {
-            return unauthorized();
+            return verifier.unauthorized();
         };
         if session.principal.kind != PrincipalKind::User {
-            return unauthorized();
+            return verifier.unauthorized();
         }
         let principal = match verifier.service.require_user(&session.principal.principal_id).await {
             Ok(principal) => principal,
@@ -521,6 +526,15 @@ impl IdentityVerifier {
             .headers_mut()
             .insert(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
         response
+    }
+
+    fn unauthorized(&self) -> Response {
+        (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, format!("Bearer realm=\"{}\"", self.realm))],
+            Json(serde_json::json!({"code": "invalid_identity", "message": "employee authentication is required"})),
+        )
+            .into_response()
     }
 }
 
@@ -550,9 +564,6 @@ fn require_approver(actor: &Actor) -> Result<(), PolicyAccessError> {
 }
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
-}
-fn unauthorized() -> Response {
-    (StatusCode::UNAUTHORIZED,[(header::WWW_AUTHENTICATE,"Bearer realm=\"authguard-policies\"")],Json(serde_json::json!({"code":"invalid_identity","message":"employee authentication is required"}))).into_response()
 }
 impl IntoResponse for PolicyAccessError {
     fn into_response(self) -> Response {

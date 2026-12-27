@@ -19,7 +19,6 @@ from urllib import parse, request
 from cryptography.hazmat.primitives.asymmetric import rsa
 from playwright.sync_api import expect, sync_playwright
 import pyotp
-import re
 import yaml
 from util.constant import E2EOtherDefinitions
 from util.images import E2EImagesDefinitions
@@ -29,7 +28,7 @@ from verifier.authn.standalone.oidc_topology import OidcTopology
 from verifier.authn.standalone.workload_identity import WorkloadIdentityProof
 
 
-class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
+class E2ES04OidcLoginVerifier(OidcTopology, BaseVerifier):
     scenario_id = "04"
 
     title = "AuthN: native OIDC user/workload, four SDKs and real browser over TLS"
@@ -62,7 +61,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
             self.step(
                 "Build current AuthN, Web and all four native SDK examples", self.build
             )
-            self.start_idp(stack)
+            self.prepare_edge(stack)
             for self.backend in ("sqlite", "postgres"):
                 with ExitStack() as runtime:
                     if self.backend == "postgres":
@@ -107,28 +106,16 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                             self.policy_approval,
                         ),
                         (
+                            "Canonical cookie names and public authentication challenges",
+                            self.http_authentication_names,
+                        ),
+                        (
                             "Chromium login/callback/reload/logout and styled layouts",
                             self.browser,
                         ),
                         (
-                            "Register live OIDC and SAML IdPs, reject conflicts and invalidate changed flows",
-                            self.register_dynamic_federation_providers,
-                        ),
-                        (
-                            "Real Keycloak federation connect/callback and native OIDC completion",
-                            self.federated_browser,
-                        ),
-                        (
-                            "Real Keycloak SAML, signed requests/assertions, browser binding and native OIDC completion",
-                            self.saml_browser,
-                        ),
-                        (
                             "Credential rotation, disabled Principal and restart persistence",
                             self.rotation,
-                        ),
-                        (
-                            "Database SSO survives restart and deletion immediately removes discovery",
-                            self.delete_dynamic_federation_providers,
                         ),
                         (
                             "Commented reference examples leave authentication features disabled",
@@ -174,6 +161,8 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
         for path in (
             "/.well-known/openid-configuration",
             "/.well-known/oauth-authorization-server",
+            "/auth/saml2/metadata",
+            "/auth/saml2/sso",
             "/auth/federation/oidc/oidc/connect",
             "/auth/federation/oidc/corporate/connect",
             "/auth/federation/saml2/saml2/connect",
@@ -437,19 +426,6 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
         assert self.http(api + "/role-bindings/" + granted["id"] + "?published=true", method="DELETE", headers=admin)[0] == 204
 
 
-    def grant_reader(self, principal_id, headers):
-        status, binding, _ = self.http(
-            "/auth/management/api/v1/role-bindings",
-            headers=headers,
-            json_body={
-                "principal_id": principal_id,
-                "role_id": self.reader_role,
-                "resource_urn": self.read_resource,
-            },
-        )
-        assert status == 201, (status, binding)
-        return binding
-
     def uuid_storage(self):
         api = "/auth/management/api/v1"
         headers = {"Authorization": "Bearer " + self.admin_token}
@@ -470,25 +446,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
         )
         assert '"policy_revision"' in output, "console must work without a network API or API key"
 
-        base = "urn:iam:default:tenant-api:job:customer-growth/jobs/"
-        status, result, _ = self.http(
-            api + "/policy",
-            method="PUT",
-            headers=headers,
-            json_body=self.policy_manifest([{"scope": "access.read", "urn": base + "*", "method": "GET"}]),
-        )
-        assert status == 200, (status, result)
-        status, published, _ = self.http(api + "/policy?published=true", headers=headers)
-        assert status == 200, (status, published)
-        policy_id = next(item["id"] for item in published["policies"] if item["scope"] == "access.read")
-        status, role, _ = self.http(
-            api + "/roles",
-            headers=headers,
-            json_body={"name": "Reader", "policy_ids": [policy_id]},
-        )
-        assert status == 201, (status, role)
-        self.reader_role = role["id"]
-        self.read_resource = base + "daily"
+        role = self.prepare_reader_policy(headers)
         workload = "019c3a51-0000-7000-8000-000000000001"
         binding = self.grant_reader(workload, headers)
         assert uuid.UUID(role["id"]).version == uuid.UUID(binding["id"]).version == 7
@@ -506,7 +464,13 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
         before = self.business_hits
         status, job, _ = self.http(
             "/customer-growth/jobs/daily",
-            headers={"Authorization": "Bearer " + self.workload_token, "Cookie": "authguard_token=" + self.workload_token + "; business_session=keep"},
+            headers={"Cookie": "; ".join((
+                f'{self.http_names["access_cookie"]}={self.workload_token}',
+                f'{self.http_names["sso_cookie"]}=test',
+                self.http_names["interaction_cookie_prefix"] + "example=test",
+                self.http_names["federation_cookie_prefix"] + "example=test",
+                "business_session=keep",
+            ))},
             opener=self.new_opener(),
         )
         assert (
@@ -631,15 +595,18 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
         )
 
     def protocol(self):
-        assert (
-            self.http("/.well-known/authn.json")[1]["standalone"]["oidcServer"]["clientId"]
-            == "biz-app"
-        )
+        status, capabilities, _ = self.http("/.well-known/authn.json")
+        assert status == 200
+        oidc = capabilities["standalone"]["oidcServer"]
+        assert oidc["clientId"] == "biz-app"
+        assert capabilities["standalone"]["saml2Server"] == {"enabled": False}
+        assert capabilities["session"] == {"endpoint": "/auth/session", "logoutEndpoint": "/auth/logout"}
+        assert capabilities["accountLinking"]["bindingsEndpoint"] == "/auth/account/bindings"
         oidc_status, oidc_body, oidc_headers = self.http(
-            "/.well-known/openid-configuration", raw=True
+            parse.urlsplit(oidc["openidConfigurationEndpoint"]).path, raw=True
         )
         oauth_status, oauth_body, oauth_headers = self.http(
-            "/.well-known/oauth-authorization-server", raw=True
+            parse.urlsplit(oidc["oauthAuthorizationServerEndpoint"]).path, raw=True
         )
         assert oidc_status == oauth_status == 200
         assert oidc_headers.get_content_type() == oauth_headers.get_content_type() == "application/json"
@@ -647,6 +614,9 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
         metadata = json.loads(oidc_body)
         assert metadata["issuer"] == self.origin
         assert metadata["token_endpoint"] == self.origin + "/auth/oidc/token"
+        assert metadata["userinfo_endpoint"] == oidc["userinfoEndpoint"]
+        assert metadata["authorization_endpoint"] == oidc["authorizationEndpoint"]
+        assert metadata["jwks_uri"] == oidc["jwksUri"]
         assert set(metadata["grant_types_supported"]) >= {
             "authorization_code", "client_credentials"
         }
@@ -756,9 +726,8 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
             and "accessToken" not in registration
             and "access_token" not in registration
         )
-        assert "authguard_sso=" in ceremony_headers.get(
-            "Set-Cookie", ""
-        ) and "authguard_token=" not in ceremony_headers.get("Set-Cookie", "")
+        cookies = ceremony_headers.get_all("Set-Cookie")
+        assert [cookie.split("=", 1)[0] for cookie in cookies] == [self.http_names["sso_cookie"]]
         self.registration = registration
         status, capabilities, _ = self.http("/.well-known/authn.json")
         assert status == 200
@@ -947,7 +916,7 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
         session_cookie = "; ".join(
             cookie.name + "=" + cookie.value
             for cookie in jar
-            if cookie.name == "authguard_sso"
+            if cookie.name == self.http_names["sso_cookie"]
         )
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(
@@ -1155,6 +1124,34 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
             "All SDK total entries loaded sdk.authn.* via fromEnv (language equivalents), then reused their workload features: endpoint, client ID, scope, verified CA, private signing key and key ID; missing signing configuration failed before any token request. All five example stacks retained cache/invalidation behavior."
         )
 
+    def http_authentication_names(self):
+        cookie_name = self.http_names["access_cookie"]
+        for path in ("/auth/session", "/auth/management/api/v1/policy/me"):
+            assert self.http(
+                path, headers={"Cookie": f"{cookie_name}={self.user_token}"},
+                opener=self.new_opener(),
+            )[0] == 200
+            if cookie_name != "authguard_token":
+                assert self.http(
+                    path, headers={"Cookie": f"authguard_token={self.user_token}"},
+                    opener=self.new_opener(),
+                )[0] == 401
+        if cookie_name != "authguard_token":
+            assert self.http(
+                "/customer-growth/jobs/daily",
+                headers={"Cookie": f"authguard_token={self.workload_token}"},
+                opener=self.new_opener(),
+            )[0] == 401
+
+        for path, field, suffix in (
+            ("/auth/oidc/userinfo", "bearer_realm", ', error="invalid_token"'),
+            ("/auth/management/api/v1/policy/me", "policy_realm", ""),
+            ("/auth/management/api/v1/policy", "api_realm", ""),
+        ):
+            status, _, response = self.http(path, opener=self.new_opener())
+            assert status == 401
+            assert response["WWW-Authenticate"] == f'Bearer realm="{self.http_names[field]}"{suffix}'
+
     def browser(self):
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(
@@ -1209,9 +1206,30 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                         )
                         expect(page.get_by_test_id("login-id")).to_be_visible()
                         assert "interaction_id=" in parse.unquote(page.url)
-                        page.get_by_test_id("login-password-source").select_option(
-                            "standalone"
+                        assert any(
+                            cookie["name"].startswith(self.http_names["interaction_cookie_prefix"])
+                            for cookie in context.cookies(self.origin)
                         )
+                        local_method = page.get_by_test_id("login-method-password")
+                        directory_method = page.get_by_test_id("login-method-ldap")
+                        expect(local_method).to_have_attribute("aria-pressed", "true")
+                        if width == 1440:
+                            page.get_by_test_id("login-password").fill("discarded-local-password")
+                            page.get_by_test_id("login-totp").fill("123456")
+                            directory_method.click()
+                            expect(directory_method).to_have_attribute("aria-pressed", "true")
+                            expect(page.get_by_test_id("login-password")).to_have_value("")
+                            expect(page.get_by_test_id("login-totp")).to_have_value("")
+                            page.get_by_test_id("login-id").fill("unregistered-directory-user")
+                            page.get_by_test_id("login-password").fill("invalid-directory-password")
+                            with page.expect_response(
+                                self.origin + "/auth/federation/ldap/verify"
+                            ) as directory:
+                                page.get_by_test_id("login-password-submit").click()
+                            assert directory.value.status == 401
+                            local_method.click()
+                            expect(page.get_by_test_id("login-password")).to_have_value("")
+                            expect(page.get_by_role("alert")).to_have_count(0)
                         page.get_by_test_id("login-id").fill("oidc-browser")
                         page.get_by_test_id("login-password").fill(self.password)
                         page.get_by_test_id("login-password-submit").click()
@@ -1251,7 +1269,17 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                             "screenshot",
                             path,
                         )
-                        page.request.post(self.origin + "/auth/logout", data={})
+                        cookie_names = {self.http_names["access_cookie"], self.http_names["sso_cookie"]}
+                        assert cookie_names <= {cookie["name"] for cookie in context.cookies(self.origin)}
+                        logout = page.request.post(self.origin + "/auth/logout", data={})
+                        assert logout.status == 204
+                        cleared = logout.headers_array
+                        assert {
+                            header["value"].split("=", 1)[0]
+                            for header in cleared
+                            if header["name"].lower() == "set-cookie" and "Max-Age=0" in header["value"]
+                        } == cookie_names
+                        assert page.request.get(self.origin + "/auth/session").status == 401
                         page.goto(self.origin + "/auth/login")
                         expect(page.get_by_test_id("login-id")).to_be_visible()
                         assert not errors, errors
@@ -1283,486 +1311,6 @@ class E2ES04OidcServerVerifier(OidcTopology, BaseVerifier):
                         context.close()
             finally:
                 browser.close()
-
-    def federation_management(self, suffix="", body=None, method="GET", authorized=True):
-        headers = {"Authorization": f"Bearer {self.federation_admin_key}"} if authorized else {}
-        return self.http(
-            "/api/federation/providers" + suffix,
-            json_body=body,
-            headers=headers,
-            method=method,
-            origin=f"https://localhost:{self.federation_management_port}",
-        )
-
-    def register_dynamic_federation_providers(self):
-        runtime = yaml.safe_load(self.config_path.read_text())["authn"]["federation"]
-        static_oidc = runtime["oidc"]["static_providers"][0]
-        static_saml = runtime["saml2"]["static_providers"][0]
-        oidc = {
-            "id": "customer-oidc",
-            "tenant_id": "customer",
-            "protocol": "oidc",
-            "enabled": True,
-            "display_name": "Customer OIDC",
-            "email_domain": "Customer.Example.Org",
-            **{key: static_oidc[key] for key in ("issuer", "tls", "client_id", "secret_ref", "scopes", "identity")},
-        }
-        saml = {
-            **static_saml,
-            "id": "customer-saml",
-            "tenant_id": "customer",
-            "protocol": "saml2",
-            "display_name": "Customer SAML",
-            "email_domain": "customer-saml.example.org",
-            "entity_id": "urn:authguard:e2e:customer-saml",
-            "callback_url": self.origin + "/auth/federation/saml2/customer-saml/callback",
-        }
-        assert self.http("/api/federation/providers", origin=f"https://localhost:{self.port}")[0] == 404
-        assert self.federation_management(authorized=False)[0] == 401
-        assert self.federation_management(body=oidc, method="POST", authorized=False)[0] == 401
-        assert self.federation_management(body={**oidc, "id": "corporate"}, method="POST")[0] == 400
-        assert self.federation_management(body={**oidc, "client_secret": "invalid-field"}, method="POST")[0] == 400
-        assert self.federation_management(body={**oidc, "issuer": oidc["issuer"] + "/missing"}, method="POST")[0] == 400
-        assert self.federation_management()[1] == []
-        status, created, _ = self.federation_management(body=oidc, method="POST")
-        assert status == 201 and created["issuer"] == oidc["issuer"], created
-        assert created["email_domain"] == "customer.example.org"
-        assert created["config_json"]["jwks_uri"] == static_oidc["jwks_uri"]
-        assert created["config_json"]["secret_ref"] == static_oidc["secret_ref"]
-        assert "client_secret" not in created["config_json"]
-        assert self.federation_management("/customer-oidc")[1] == created
-        status, created_saml, _ = self.federation_management(body=saml, method="POST")
-        assert status == 201 and created_saml["config_json"]["sso_url"], created_saml
-        oauth = {
-            "id": "customer-oauth",
-            "tenant_id": "customer",
-            "protocol": "oauth2",
-            "enabled": True,
-            "display_name": "Customer OAuth",
-            "email_domain": "customer-oauth.example.org",
-            "client_id": "authguard",
-            "authorize_url": "https://idp.example.invalid/authorize",
-            "token_url": "https://idp.example.invalid/token",
-            "identity": {"endpoint": "https://idp.example.invalid/userinfo", "subject": "$.sub"},
-        }
-        status, _, _ = self.federation_management(body=oauth, method="POST")
-        assert status == 201
-        status, route, _ = self.http("/auth/federation/discover", json_body={"domain": oauth["email_domain"]})
-        assert status == 200 and route == {
-            "protocol": "oauth2",
-            "provider": oauth["id"],
-            "endpoint": "/auth/federation/oauth2/customer-oauth/connect",
-        }
-        status, _, headers = self.http(route["endpoint"])
-        assert status == 302 and headers["Location"].startswith(oauth["authorize_url"] + "?")
-        assert self.federation_management("/customer-oauth", method="DELETE")[0] == 204
-        status, registered, _ = self.federation_management()
-        assert status == 200 and {entry["id"] for entry in registered} == {"customer-oidc", "customer-saml"}
-        statement = "SELECT CAST(config_json AS TEXT) FROM iam_authn_federation_provider WHERE name = 'customer-oidc'"
-        if self.backend == "sqlite":
-            with sqlite3.connect(self.database) as database:
-                row = database.execute(statement).fetchone()[0]
-        else:
-            row = self.pg_query(statement).strip()
-        assert json.loads(row)["secret_ref"] == oidc["secret_ref"] and self.idp_secret not in row
-
-        conflict = {**oidc, "email_domain": "customer-saml.example.org"}
-        assert self.federation_management("/customer-oidc", conflict, "PUT")[0] == 409
-        assert self.federation_management()[1] == registered
-
-        provider = "/customer-oidc"
-        status, disabled, _ = self.federation_management(provider, {**oidc, "enabled": False}, "PUT")
-        assert status == 200 and disabled["enabled"] is False
-        assert self.http("/auth/federation/discover", json_body={"domain": "customer.example.org"})[0] == 404
-        assert self.http("/auth/federation/oidc/customer-oidc/connect")[0] == 404
-        assert self.federation_management(provider, {**oidc, "pkce_enabled": False}, "PUT")[0] == 200
-        status, _, headers = self.http("/auth/federation/oidc/customer-oidc/connect", opener=self.new_opener())
-        assert status == 302 and "code_challenge" not in parse.parse_qs(parse.urlsplit(headers["Location"]).query)
-        assert self.federation_management(provider, oidc, "PUT")[0] == 200
-
-        connect = "/auth/federation/oidc/customer-oidc"
-        status, _, headers = self.http(connect + "/connect", opener=self.new_opener())
-        assert status == 302
-        query = parse.parse_qs(parse.urlsplit(headers["Location"]).query)
-        assert query["code_challenge_method"] == ["S256"]
-        cookie = headers["Set-Cookie"].split(";", 1)[0]
-        assert self.federation_management("/customer-oidc/refresh", method="POST")[0] == 200
-        callback = connect + "/callback?" + parse.urlencode({"state": query["state"][0], "code": "unused"})
-        status, detail, _ = self.http(callback, headers={"Cookie": cookie}, opener=self.new_opener())
-        assert status == 400 and "provider changed" in detail["message"]
-
-    def delete_dynamic_federation_providers(self):
-        discovery = "/auth/federation/discover"
-        assert self.federation_management("/customer-oidc", method="DELETE", authorized=False)[0] == 401
-        for provider, domain in (
-            ("customer-oidc", "customer.example.org"),
-            ("customer-saml", "customer-saml.example.org"),
-        ):
-            status, found, _ = self.http(discovery, json_body={"domain": domain})
-            assert status == 200 and found["provider"] == provider
-            assert self.federation_management("/" + provider, method="DELETE")[0] == 204
-            assert self.federation_management("/" + provider)[0] == 404
-            assert self.federation_management("/" + provider, method="DELETE")[0] == 404
-            assert self.http(discovery, json_body={"domain": domain})[0] == 404
-            assert self.http(found["endpoint"])[0] == 404
-        assert self.federation_management()[1] == []
-
-    def federated_browser(self):
-        discovery = "/auth/federation/discover"
-        for protocol, provider, email in (
-            ("oidc", "customer-oidc", "reader@CUSTOMER.Example.Org"),
-            ("saml2", "customer-saml", "reader@customer-saml.example.org"),
-        ):
-            status, result, headers = self.http(discovery, json_body={"email": email})
-            assert status == 200 and result == {
-                "protocol": protocol,
-                "provider": provider,
-                "endpoint": f"/auth/federation/{protocol}/{provider}/connect",
-            }
-            assert headers["Cache-Control"] == "no-store"
-        for domain in ("oidc.example.org", "saml.example.org", "sub.customer.example.org"):
-            status, result, headers = self.http(discovery, json_body={"domain": domain})
-            assert status == 404 and result["error"] == "sso_not_enabled"
-            assert headers["Cache-Control"] == "no-store"
-        status, result, headers = self.http(discovery, json_body={"email": "invalid"})
-        assert status == 400 and result["error"] == "invalid_email"
-        assert headers["Cache-Control"] == "no-store"
-        status, result, headers = self.http(discovery, json_body={"domain": "a" * 1024})
-        assert status == 413 and result["error"] == "payload_too_large"
-        assert headers["Cache-Control"] == "no-store"
-        status, _, headers = self.http(
-            "/auth/federation/oidc/corporate/connect", opener=self.new_opener()
-        )
-        assert status == 302 and headers["Location"].startswith(self.idp_origin)
-        assert "authguard_federation_" in headers.get("Set-Cookie", "")
-        assert (
-            self.http(
-                "/auth/federation/oauth2/corporate/connect", opener=self.new_opener()
-            )[0]
-            == 404
-        )
-        state = parse.parse_qs(parse.urlsplit(headers["Location"]).query)[
-            "state"
-        ][0]
-        assert (
-            self.http(
-                "/auth/federation/oidc/corporate/callback?"
-                + parse.urlencode({"state": state, "code": "not-used"}),
-                opener=self.new_opener(),
-            )[0]
-            == 400
-        )
-        callback = "/auth/federation/oidc/corporate/callback?" + parse.urlencode(
-            {"state": state, "code": "not-used"}
-        )
-        binding = headers.get("Set-Cookie", "").split(";", 1)[0]
-        assert (
-            self.http(callback, headers={"Cookie": binding}, opener=self.new_opener())[
-                0
-            ]
-            == 503
-        )
-        assert (
-            self.http(callback, headers={"Cookie": binding}, opener=self.new_opener())[
-                0
-            ]
-            == 400
-        )
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(
-                headless=True,
-                args=["--proxy-server=direct://", "--proxy-bypass-list=*"],
-            )
-            try:
-                context = browser.new_context(
-                    ignore_https_errors=True, viewport={"width": 1440, "height": 1080}, locale="en-US"
-                )
-                page = context.new_page()
-                page.goto(
-                    self.origin + "/auth/login?return_to=%2Fauth%2Faccount%2Fsecurity"
-                )
-                sso = page.get_by_test_id("login-sso")
-                expect(sso).to_have_count(1)
-                sso.click()
-                email = page.get_by_test_id("login-sso-email")
-                submit = page.get_by_test_id("login-sso-continue")
-                expect(page.get_by_test_id("login-password")).to_have_count(0)
-                expect(page.get_by_test_id("login-provider-oidc")).to_have_count(0)
-                expect(page.get_by_test_id("login-provider-saml2")).to_have_count(0)
-                page.get_by_role("button", name="Cancel", exact=True).click()
-                expect(page.get_by_test_id("login-password")).to_be_visible()
-                sso.click()
-                email.fill("invalid-email")
-                submit.click()
-                expect(page.locator("input:invalid")).to_have_count(1)
-                email.fill("employee@unknown.example")
-                submit.click()
-                expect(page.get_by_role("alert")).to_have_text("SSO is not enabled for this account.")
-                expect(page.get_by_test_id("login-password-source")).to_have_value("standalone")
-                expect(page.get_by_test_id("login-totp")).to_be_visible()
-                fallback = self.evidence_path(self._active_case_id, f"sso_fallback_{self.backend}", "png")
-                page.screenshot(path=str(fallback), full_page=True)
-                self.record_evidence(self._active_case_id, "Unknown SSO domain and password/TOTP fallback", "image/png", fallback)
-                sso.click()
-                email.clear()
-                expect(email).to_have_attribute("placeholder", "Enter your business email")
-                screen = self.evidence_path(self._active_case_id, f"sso_email_{self.backend}", "png")
-                page.screenshot(path=str(screen), full_page=True)
-                self.record_evidence(self._active_case_id, "Enterprise SSO email form", "image/png", screen)
-                email.fill("employee@Customer.Example.Org")
-                with page.expect_request("**/auth/federation/discover") as request:
-                    submit.click()
-                assert request.value.post_data_json == {"domain": "Customer.Example.Org"}
-                page.locator("input[name=username]").fill("reader")
-                page.locator("input[name=password]").fill("corporate-test-password")
-                page.locator("#kc-login").click()
-                page.wait_for_url(self.origin + "/auth/account/security", timeout=30000)
-                expect(page.get_by_test_id("account-security-page")).to_be_visible()
-                expect(
-                    page.get_by_test_id("account-profile-completion")
-                ).to_be_visible()
-                session = page.request.get(self.origin + "/auth/session").json()
-                assert (
-                    session["principal"]["kind"] == "USER"
-                    and session["principal"]["amr"]
-                )
-                evidence = self.evidence_path(
-                    self._active_case_id, f"keycloak_{self.backend}", "png"
-                )
-                page.screenshot(path=str(evidence), full_page=True)
-                self.record_evidence(
-                    self._active_case_id,
-                    "Real external OIDC IdP -> Authguard AS -> RP callback",
-                    "screenshot",
-                    evidence,
-                )
-                context.close()
-            except Exception:
-                evidence = self.evidence_path(
-                    self._active_case_id, f"keycloak_failure_{self.backend}", "png"
-                )
-                page.screenshot(path=str(evidence), full_page=True)
-                self.record_evidence(
-                    self._active_case_id,
-                    "Federation browser failure",
-                    "screenshot",
-                    evidence,
-                )
-                self.details.append(
-                    json.dumps(
-                        {
-                            "path": parse.urlsplit(page.url).path,
-                            "body": page.locator("body").inner_text()[:1200],
-                        }
-                    )
-                )
-                raise
-            finally:
-                browser.close()
-
-    def saml_browser(self):
-        endpoint = "/auth/federation/saml2/customer-saml"
-        status, metadata, _ = self.http("/.well-known/authn.json")
-        assert status == 200 and metadata["federation"]["saml2"] == [
-            {"id": "saml2", "endpoint": "/auth/federation/saml2/saml2/connect"}
-        ]
-        assert "methods" not in metadata and "oauth2" not in metadata
-        status, document, _ = self.http(endpoint + "/metadata")
-        assert (
-            status == 200
-            and 'AuthnRequestsSigned="true"' in document
-            and 'WantAssertionsSigned="true"' in document
-        )
-        assert self.http(endpoint + "/callback")[0] == 405
-        assert self.http("/auth/federation/saml2/unknown/metadata")[0] == 404
-        callbacks = []
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(
-                args=["--proxy-server=direct://", "--proxy-bypass-list=*"]
-            )
-            try:
-                for intercept in (True, False):
-                    context = browser.new_context(
-                        ignore_https_errors=True,
-                        viewport={"width": 1440, "height": 1000} if intercept else {"width": 390, "height": 844},
-                        locale="en-US",
-                    )
-                    page = context.new_page()
-                    tokens = []
-
-                    def capture_token(route):
-                        # Read the real response before the RP navigates; forward it unchanged.
-                        response = route.fetch()
-                        if response.status == 200:
-                            tokens.append(response.json())
-                        route.fulfill(response=response)
-
-                    page.route(self.origin + "/auth/oidc/token", capture_token)
-                    if intercept:
-
-                        def stop_callback(route):
-                            callbacks.append(parse.parse_qs(route.request.post_data))
-                            route.abort()
-
-                        page.route(
-                            "**" + endpoint + "/callback",
-                            stop_callback,
-                        )
-                    try:
-                        page.goto(
-                            self.origin
-                            + "/auth/login?return_to=/auth/account/security",
-                            wait_until="domcontentloaded",
-                        )
-                        page.get_by_test_id("login-sso").click()
-                        page.get_by_test_id("login-sso-email").fill("employee@customer-saml.example.org")
-                        if not intercept:
-                            image = self.evidence_path(
-                                self._active_case_id, f"sso_email_{self.backend}_390", "png"
-                            )
-                            page.screenshot(path=str(image), full_page=True)
-                            self.record_evidence(
-                                self._active_case_id, "Enterprise SSO on mobile", "image/png", image
-                            )
-                        page.get_by_test_id("login-sso-continue").click()
-                        page.locator("#username").fill("reader")
-                        page.locator("#password").fill("corporate-test-password")
-                        page.locator("#kc-login").click()
-                        if intercept:
-                            page.wait_for_timeout(100)
-                            deadline = time.monotonic() + 15
-                            while not callbacks and time.monotonic() < deadline:
-                                page.wait_for_timeout(50)
-                            assert (
-                                callbacks
-                            ), "real SAML IdP did not POST a signed response"
-                            form = {
-                                key: value[0] for key, value in callbacks[-1].items()
-                            }
-                            cookies = [
-                                cookie
-                                for cookie in context.cookies(self.origin)
-                                if cookie["name"].startswith("authguard_federation_")
-                            ]
-                            assert cookies and all(
-                                cookie["secure"]
-                                and cookie["httpOnly"]
-                                and cookie["sameSite"] == "None"
-                                for cookie in cookies
-                            )
-                            binding = "; ".join(
-                                cookie["name"] + "=" + cookie["value"]
-                                for cookie in cookies
-                            )
-                            assert (
-                                self.http(
-                                    endpoint + "/callback",
-                                    form=form,
-                                    opener=self.new_opener(),
-                                )[0]
-                                == 400
-                            )
-                            xml = base64.b64decode(form["SAMLResponse"]).decode()
-                            tampered, count = re.subn(
-                                r"(<(?:[\w-]+:)?SignatureValue>\s*)([A-Za-z0-9+/])",
-                                lambda match: match[1]
-                                + ("A" if match[2] != "A" else "B"),
-                                xml,
-                                count=1,
-                            )
-                            assert count == 1
-                            assert (
-                                self.http(
-                                    endpoint + "/callback",
-                                    form=form
-                                    | {
-                                        "SAMLResponse": base64.b64encode(
-                                            tampered.encode()
-                                        ).decode()
-                                    },
-                                    headers={"Cookie": binding},
-                                    opener=self.new_opener(),
-                                )[0]
-                                == 401
-                            )
-                            assert (
-                                self.http(
-                                    endpoint + "/callback",
-                                    form=form,
-                                    headers={"Cookie": binding},
-                                    opener=self.new_opener(),
-                                )[0]
-                                == 400
-                            )
-                        else:
-                            page.wait_for_url(
-                                self.origin + "/auth/account/security", timeout=30_000
-                            )
-                            expect(
-                                page.get_by_test_id("account-security-page")
-                            ).to_be_visible()
-                            expect(
-                                page.get_by_test_id("account-profile-completion")
-                            ).to_be_visible()
-                            assert tokens and tokens[-1].get("id_token")
-                            claims = self.claims(tokens[-1]["access_token"])
-                            assert claims["principal_kind"] == "USER" and claims[
-                                "amr"
-                            ] == ["saml"]
-                            assert uuid.UUID(claims["sub"]).version == 7
-                            headers = {"Authorization": "Bearer " + self.admin_token}
-                            self.grant_reader(claims["sub"], headers)
-                            assert (
-                                self.http(
-                                    "/customer-growth/jobs/daily",
-                                    headers={
-                                        "Authorization": "Bearer "
-                                        + tokens[-1]["access_token"]
-                                    },
-                                    opener=self.new_opener(),
-                                )[0]
-                                == 200
-                            )
-                            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-                            image = self.evidence_path(
-                                self._active_case_id, f"saml_{self.backend}_390", "png"
-                            )
-                            page.screenshot(path=str(image), full_page=True)
-                            self.record_evidence(
-                                self._active_case_id,
-                                "Real SAML login and native OIDC completion",
-                                "image/png",
-                                image,
-                            )
-                    except Exception as failure:
-                        image = self.evidence_path(
-                            self._active_case_id, "saml_failure", "png"
-                        )
-                        page.screenshot(path=str(image), full_page=True)
-                        self.record_evidence(
-                            self._active_case_id,
-                            "SAML failure page",
-                            "image/png",
-                            image,
-                        )
-                        diagnostics = {
-                            "url": page.url,
-                            "body": page.locator("body").inner_text()[:1200],
-                            "warnings": [
-                                line
-                                for line in (self.directory / "server.log")
-                                .read_text()
-                                .splitlines()
-                                if "SAML" in line
-                            ][-15:],
-                        }
-                        raise AssertionError(json.dumps(diagnostics)) from failure
-                    context.close()
-            finally:
-                browser.close()
-        self.details.append(
-            f"{self.backend}: real Keycloak verified signed SP requests; signed SAML assertions established the AS session, native OIDC issued the business token, and Envoy/PDP admitted the granted principal. Missing browser binding, signature tampering and replay were denied."
-        )
 
     def rotation(self):
         old = self.signing_key

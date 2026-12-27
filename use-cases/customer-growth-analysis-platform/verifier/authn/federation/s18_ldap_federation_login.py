@@ -2,7 +2,7 @@
 from verifier.authn.authn_protocol import AuthnProtocolVerifier
 
 
-class E2ES18LdapLoginVerifier(AuthnProtocolVerifier):
+class E2ES18LdapFederationLoginVerifier(AuthnProtocolVerifier):
     scenario_id = "18"
     title = "AuthN: LDAP password login and business access"
 

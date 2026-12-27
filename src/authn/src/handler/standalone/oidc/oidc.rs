@@ -72,22 +72,6 @@ impl OidcStandaloneHandler {
             .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
     }
 
-    pub(super) fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
-        headers.get(header::COOKIE)?.to_str().ok()?.split(';').find_map(|entry| {
-            let (key, value) = entry.trim().split_once('=')?;
-            (key == name && !value.is_empty()).then(|| value.to_string())
-        })
-    }
-
-    pub(super) fn digest(parts: &[&str]) -> String {
-        let mut hash = Sha256::new();
-        for part in parts {
-            hash.update(part.as_bytes());
-            hash.update([0]);
-        }
-        URL_SAFE_NO_PAD.encode(hash.finalize())
-    }
-
     pub(super) fn redirect(uri: &str, values: &[(&str, &str)]) -> Result<Response, OidcError> {
         let mut destination = url::Url::parse(uri)
             .map_err(|_| OidcError::request("Invalid registered redirect URI"))?;

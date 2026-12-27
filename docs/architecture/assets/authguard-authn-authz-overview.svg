@@ -1,0 +1,148 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 612" width="1080" height="612" role="img" aria-labelledby="title description">
+  <title id="title">AuthGuard request architecture</title>
+  <desc id="description">AuthN verifies identity sources and issues a canonical JWT to the caller. Envoy Gateway validates protected requests and enforces decisions from AuthZ. The business SDK verifies the authorized scope and applies it to SQL reads and writes.</desc>
+  <defs>
+    <style>
+      text { font-family: "Helvetica Neue",Arial,sans-serif; }
+      .heading { fill: #202124; font-size: 35px; font-weight: 600; }
+      .subtitle { fill: #3c4043; font-size: 20px; }
+      .lane { fill: #555f67; font-size: 16px; font-weight: 600; letter-spacing: 1.2px; }
+      .runtime-lane { fill: #426557; }
+      .node-title { fill: #202124; font-size: 24px; font-weight: 600; }
+      .card-title { fill: #202124; font-size: 19px; font-weight: 600; }
+      .detail { fill: #3c4043; font-size: 16px; }
+      .sdk-title { fill: #355d4f; font-size: 18px; font-weight: 600; }
+      .sdk-detail { fill: #3c4043; font-size: 16px; }
+      .edge-label { fill: #4d555d; font-size: 15px; font-weight: 600; }
+      .peer-card { fill: #e8f2fb; stroke: #9db5c7; stroke-width: 1.25; }
+      .runtime-card { fill: #e7f3ed; stroke: #9db7ab; stroke-width: 1.25; }
+      .flow { fill: none; stroke: #5f6368; stroke-width: 2.3; marker-end: url(#arrow); }
+      .identity-flow { fill: none; stroke: #607d8b; stroke-width: 2; marker-end: url(#identity-arrow); }
+      .admin-flow { fill: none; stroke: #6b777e; stroke-width: 1.8; stroke-dasharray: 5 4; marker-end: url(#admin-arrow); }
+      .icon { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+      .role { fill: #355d4f; font-size: 14px; font-weight: 600; }
+    </style>
+    <marker id="arrow" markerWidth="9" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 9 4 0 8Z" fill="#5f6368"/>
+    </marker>
+    <marker id="identity-arrow" markerWidth="9" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 9 4 0 8Z" fill="#607d8b"/>
+    </marker>
+    <marker id="admin-arrow" markerWidth="8" markerHeight="7" refX="8" refY="3.5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 8 3.5 0 7Z" fill="#6b777e"/>
+    </marker>
+    <g id="identity-icon" class="icon">
+      <rect x="2" y="4" width="20" height="16" rx="3"/>
+      <circle cx="8" cy="10" r="2"/>
+      <path d="M5 16c0-2 1.3-3 3-3s3 1 3 3m3-7h4m-4 4h4"/>
+    </g>
+    <g id="caller-icon" class="icon">
+      <rect x="2" y="3.5" width="20" height="13" rx="2"/>
+      <path d="M8 21h8m-4-4.5V21m-2-13-2 2 2 2m4-4 2 2-2 2"/>
+    </g>
+    <g id="policy-icon" class="icon">
+      <path d="M5 3h10l4 4v14H5zM15 3v5h4m-10 4h6m-6 4h6"/>
+    </g>
+    <g id="authn-icon" class="icon">
+      <path d="M12 2.5 20 6v5.5c0 4.5-3.4 7.7-8 10-4.6-2.3-8-5.5-8-10V6z"/>
+      <path d="m8.3 12 2.5 2.5 5-5"/>
+    </g>
+    <g id="gateway-icon" class="icon">
+      <path d="M4 21V7l8-4 8 4v14M2 21h20m-13-9h6m-6 0 2-2m-2 2 2 2m4-2-2-2m2 2-2 2"/>
+    </g>
+    <g id="authz-icon" class="icon">
+      <rect x="4" y="4" width="16" height="16" rx="2"/>
+      <path d="M8 9h8m-8 6 2 2 5-5"/>
+    </g>
+    <g id="database-icon" class="icon">
+      <ellipse cx="12" cy="5.6" rx="8" ry="3.1"/>
+      <path d="M4 5.6v12.8c0 1.7 3.6 3.1 8 3.1s8-1.4 8-3.1V5.6M4 12c0 1.7 3.6 3.1 8 3.1s8-1.4 8-3.1"/>
+    </g>
+  </defs>
+
+  <rect x="0.75" y="0.75" width="1078.5" height="610.5" rx="19" fill="#ffffff" stroke="#d1d7db" stroke-width="1.5"/>
+  <text x="35" y="51" class="heading">AuthGuard request architecture</text>
+  <text x="36" y="80" class="subtitle">Identity federation, API authorization, and row-level data access</text>
+  <path d="M36 101H1044" stroke="#dde3e7"/>
+
+  <rect x="349" y="113" width="366" height="478" rx="14" fill="#f5faf8" stroke="#8ba69a" stroke-width="1.4" stroke-dasharray="6 5"/>
+  <text x="36" y="137" class="lane">IDENTITY &amp; POLICY</text>
+  <text x="369" y="137" class="lane runtime-lane">AUTHGUARD RUNTIME</text>
+  <text x="813" y="137" class="lane">APPLICATION</text>
+
+  <!-- Identity exchange, protected request, and management paths -->
+  <path d="M279 200H368" class="identity-flow"/>
+  <path d="M368 238H320V289H158V335" class="identity-flow"/>
+  <path d="M279 383H368" class="flow"/>
+  <path d="M697 383H813" class="flow"/>
+  <path d="M434 435V498" class="flow"/>
+  <path d="M631 498V435" class="flow"/>
+  <path d="M279 537H368" class="admin-flow"/>
+  <path d="M926 438V503" class="flow"/>
+
+  <text x="321" y="187" text-anchor="middle" class="edge-label">Proof</text>
+  <text x="240" y="277" text-anchor="middle" class="edge-label">Canonical JWT</text>
+  <text x="323" y="370" text-anchor="middle" class="edge-label">Bearer JWT</text>
+  <text x="755" y="370" text-anchor="middle" class="edge-label">Allow + scope</text>
+  <text x="447" y="474" class="edge-label">ext_authz</text>
+  <text x="619" y="474" text-anchor="end" class="edge-label">Decision</text>
+  <text x="322" y="525" text-anchor="middle" class="edge-label">Policy</text>
+  <text x="941" y="474" class="edge-label">Scoped SQL</text>
+
+  <!-- Identity and policy sources -->
+  <rect x="36" y="154" width="243" height="104" rx="12" class="peer-card"/>
+  <rect x="51" y="171" width="34" height="34" rx="8" fill="#f8fbfe"/>
+  <use href="#identity-icon" x="56" y="176" color="#4f6573"/>
+  <text x="96" y="194" class="card-title">Identity sources</text>
+  <text x="96" y="221" class="detail">Local credentials</text>
+  <text x="96" y="243" class="detail">Enterprise IdP</text>
+
+  <rect x="36" y="335" width="243" height="99" rx="12" class="peer-card"/>
+  <rect x="51" y="351" width="34" height="34" rx="8" fill="#f8fbfe"/>
+  <use href="#caller-icon" x="56" y="356" color="#4f6573"/>
+  <text x="96" y="375" class="card-title">Users &amp; workloads</text>
+  <text x="54" y="410" class="detail">Browser · Service account</text>
+
+  <rect x="36" y="498" width="243" height="77" rx="12" class="peer-card"/>
+  <rect x="51" y="514" width="34" height="34" rx="8" fill="#f8fbfe"/>
+  <use href="#policy-icon" x="56" y="519" color="#4f6573"/>
+  <text x="96" y="531" class="card-title">Policy admin</text>
+  <text x="96" y="555" class="detail">Policy · Binding</text>
+
+  <!-- Runtime boundary -->
+  <rect x="368" y="154" width="329" height="109" rx="12" class="runtime-card"/>
+  <rect x="386" y="171" width="38" height="38" rx="9" fill="#dceee5"/>
+  <use href="#authn-icon" x="393" y="178" color="#48685d"/>
+  <text x="437" y="197" class="node-title">AuthN</text>
+  <text x="437" y="226" class="detail">Canonical Principal</text>
+  <text x="437" y="248" class="detail">OIDC tokens · SAML assertions</text>
+
+  <rect x="368" y="321" width="329" height="114" rx="12" class="runtime-card"/>
+  <rect x="386" y="340" width="38" height="38" rx="9" fill="#dceee5"/>
+  <use href="#gateway-icon" x="393" y="347" color="#48685d"/>
+  <text x="437" y="367" class="node-title">Envoy Gateway</text>
+  <rect x="640" y="342" width="41" height="26" rx="6" fill="#dceee5"/>
+  <text x="660.5" y="360" text-anchor="middle" class="role">PEP</text>
+  <text x="437" y="405" class="detail">Verify JWT · Enforce decision</text>
+
+  <rect x="368" y="498" width="329" height="77" rx="12" class="runtime-card"/>
+  <rect x="386" y="514" width="38" height="38" rx="9" fill="#dceee5"/>
+  <use href="#authz-icon" x="393" y="521" color="#48685d"/>
+  <text x="437" y="530" class="node-title">AuthZ</text>
+  <rect x="640" y="510" width="41" height="26" rx="6" fill="#dceee5"/>
+  <text x="660.5" y="528" text-anchor="middle" class="role">PDP</text>
+  <text x="437" y="555" class="detail">Action · URN · Conditions</text>
+
+  <!-- Application enforcement and data storage -->
+  <rect x="813" y="307" width="231" height="131" rx="12" class="peer-card"/>
+  <text x="831" y="339" class="card-title">Business service</text>
+  <rect x="831" y="353" width="195" height="67" rx="8" fill="#e7f3ed" stroke="#9db7ab"/>
+  <text x="847" y="380" class="sdk-title">AuthGuard SDK</text>
+  <text x="847" y="402" class="sdk-detail">Verify &amp; apply scope</text>
+
+  <rect x="813" y="503" width="231" height="72" rx="12" fill="#fff2df" stroke="#bda57c" stroke-width="1.25"/>
+  <rect x="828" y="517" width="34" height="34" rx="8" fill="#f8e9cf"/>
+  <use href="#database-icon" x="833" y="522" color="#78654b"/>
+  <text x="873" y="532" class="card-title" style="font-size: 18px">Business database</text>
+  <text x="873" y="554" class="detail" style="font-size: 15px">Execute scoped SQL</text>
+</svg>

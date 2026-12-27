@@ -11,7 +11,7 @@ from verifier.authz.s30_principal_preauthorization import (
 )
 
 
-class E2ES16OidcLoginVerifier(AuthnProtocolVerifier):
+class E2ES16OidcFederationLoginVerifier(AuthnProtocolVerifier):
     scenario_id = "16"
     title = "AuthN: OIDC federation login"
 

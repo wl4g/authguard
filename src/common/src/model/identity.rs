@@ -65,7 +65,8 @@ pub enum IdentityError {
 }
 
 use crate::config::{
-    CANONICAL_TOKEN_HEADER, PRINCIPAL_GROUPS_CLAIM, PRINCIPAL_ID_CLAIM, PRINCIPAL_KIND_CLAIM,
+    CANONICAL_TOKEN_HEADER, DEFAULT_ACCESS_COOKIE, PRINCIPAL_GROUPS_CLAIM, PRINCIPAL_ID_CLAIM,
+    PRINCIPAL_KIND_CLAIM,
 };
 
 impl AuthenticatedPrincipalContext {
@@ -75,7 +76,19 @@ impl AuthenticatedPrincipalContext {
     ///
     /// Returns an error for missing or malformed canonical identity claims.
     pub fn from_gateway_headers(headers: &HeaderMap) -> Result<Self, IdentityError> {
-        let token = gateway_token(headers).ok_or(IdentityError::Missing)?;
+        Self::from_gateway_headers_with_cookie(headers, DEFAULT_ACCESS_COOKIE)
+    }
+
+    /// Extracts gateway-verified canonical identity with the configured access cookie.
+    ///
+    /// # Errors
+    /// Rejects missing tokens, malformed claims, and browser session tokens.
+    pub fn from_gateway_headers_with_cookie(
+        headers: &HeaderMap,
+        access_cookie: &str,
+    ) -> Result<Self, IdentityError> {
+        let token =
+            gateway_token_with_cookie(headers, access_cookie).ok_or(IdentityError::Missing)?;
         let mut context = Self::from_verified_jwt(token)?;
         if context
             .trusted_claims
@@ -164,20 +177,36 @@ impl AuthenticatedPrincipalContext {
 /// Reads the bearer header or Hosted Login cookie after Gateway verification.
 #[must_use]
 pub fn gateway_token(headers: &HeaderMap) -> Option<&str> {
+    gateway_token_with_cookie(headers, DEFAULT_ACCESS_COOKIE)
+}
+
+#[must_use]
+pub fn gateway_token_with_cookie<'a>(
+    headers: &'a HeaderMap,
+    access_cookie: &str,
+) -> Option<&'a str> {
     headers
         .get(CANONICAL_TOKEN_HEADER)
         .and_then(|value| value.to_str().ok())
         .and_then(bearer_value)
-        .or_else(|| cookie_value(headers, "authguard_token"))
+        .or_else(|| cookie_value(headers, access_cookie))
 }
 
 /// Reads the bearer credential or the canonical access cookie if no bearer header was sent.
 #[must_use]
 pub fn access_token(headers: &HeaderMap) -> Option<&str> {
+    access_token_with_cookie(headers, DEFAULT_ACCESS_COOKIE)
+}
+
+#[must_use]
+pub fn access_token_with_cookie<'a>(
+    headers: &'a HeaderMap,
+    access_cookie: &str,
+) -> Option<&'a str> {
     if let Some(value) = headers.get(CANONICAL_TOKEN_HEADER) {
         return value.to_str().ok().and_then(bearer_value);
     }
-    cookie_value(headers, "authguard_token")
+    cookie_value(headers, access_cookie)
 }
 
 fn parse_principal_kind(value: &str) -> Option<PrincipalKind> {
@@ -194,7 +223,8 @@ fn bearer_value(authorization: &str) -> Option<&str> {
     (scheme.eq_ignore_ascii_case("bearer") && !token.trim().is_empty()).then(|| token.trim())
 }
 
-fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+#[must_use]
+pub fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get("cookie").and_then(|value| value.to_str().ok()).and_then(|cookies| {
         cookies.split(';').find_map(|cookie| {
             let (key, value) = cookie.trim().split_once('=')?;

@@ -55,7 +55,15 @@ class E2EOtherDefinitions:
         ),
         "04": (
             "Native OIDC server, SQLite/PostgreSQL and four SDK clients over TLS",
-            "verifier.authn.standalone.s04_oidc_server",
+            "verifier.authn.standalone.s04_oidc_login",
+        ),
+        "08": (
+            "AuthN: dynamic tenant federation through native OIDC and SAML",
+            "verifier.authn.federation.s08_dynamic_federation_login",
+        ),
+        "07": (
+            "Native SAML 2.0 IdP and browser SSO with OneLogin python3-saml",
+            "verifier.authn.standalone.s07_saml2_login",
         ),
         "00": (
             "Infrastructure: deployment and middleware initialization",
@@ -75,39 +83,39 @@ class E2EOtherDefinitions:
         ),
         "10": (
             "AuthN: github OAuth2-like login and business access",
-            "verifier.authn.federation.s10_oauth2_github_login",
+            "verifier.authn.federation.s10_oauth2_github_federation_login",
         ),
         "11": (
             "AuthN: google OAuth2-like login and business access",
-            "verifier.authn.federation.s11_oauth2_google_login",
+            "verifier.authn.federation.s11_oauth2_google_federation_login",
         ),
         "12": (
             "AuthN: wechat OAuth2-like login and business access",
-            "verifier.authn.federation.s12_oauth2_wechat_login",
+            "verifier.authn.federation.s12_oauth2_wechat_federation_login",
         ),
         "13": (
             "AuthN: wecom OAuth2-like login and business access",
-            "verifier.authn.federation.s13_oauth2_wecom_login",
+            "verifier.authn.federation.s13_oauth2_wecom_federation_login",
         ),
         "14": (
             "AuthN: qq OAuth2-like login and business access",
-            "verifier.authn.federation.s14_oauth2_qq_login",
+            "verifier.authn.federation.s14_oauth2_qq_federation_login",
         ),
         "15": (
             "AuthN: tenant-pinned Entra v2 and Graph profile (local IdP)",
-            "verifier.authn.federation.s15_oauth2_entraid_login",
+            "verifier.authn.federation.s15_oauth2_entraid_federation_login",
         ),
         "16": (
             "AuthN: OIDC federation login and business access",
-            "verifier.authn.federation.s16_oidc_login",
+            "verifier.authn.federation.s16_oidc_federation_login",
         ),
         "17": (
             "AuthN: SAML federation login and business access",
-            "verifier.authn.federation.s17_saml2_login",
+            "verifier.authn.federation.s17_saml2_federation_login",
         ),
         "18": (
             "AuthN: LDAP password/TOTP login and business access",
-            "verifier.authn.federation.s18_ldap_login",
+            "verifier.authn.federation.s18_ldap_federation_login",
         ),
         "19": (
             "AuthN: password/TOTP login and business access",
@@ -178,6 +186,8 @@ class E2EOtherDefinitions:
         "03",
         "42",
         "04",
+        "07",
+        "08",
         "06",
         "00",
         "05",

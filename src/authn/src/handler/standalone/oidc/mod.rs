@@ -6,8 +6,16 @@ mod discovery;
 mod error;
 #[path = "oidc.rs"]
 mod implementation;
+pub(crate) mod interaction;
 mod issuer;
 mod token;
+
+pub(crate) const DISCOVERY_PATH: &str = "/.well-known/openid-configuration";
+pub(crate) const OAUTH_DISCOVERY_PATH: &str = "/.well-known/oauth-authorization-server";
+pub(crate) const AUTHORIZE_PATH: &str = "/auth/oidc/authorize";
+pub(crate) const TOKEN_PATH: &str = "/auth/oidc/token";
+pub(crate) const USERINFO_PATH: &str = "/auth/oidc/userinfo";
+pub(crate) const JWKS_PATH: &str = "/auth/oidc/jwks";
 
 pub(crate) use implementation::OidcStandaloneHandler;
 pub(crate) use issuer::{OidcIssuer, TokenError, TokenProfile, TokenRequest, TokenSession};

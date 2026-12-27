@@ -1412,7 +1412,7 @@ class E2ES00InfrastructureVerifier(BaseVerifier):
             (self.runtime_dir / "authguard-authz.v1.policy.yaml").write_bytes(
                 (
                     E2EOtherDefinitions.PROJECT_ROOT
-                    / "etc/authz/manifest/authguard-authz.v1.policy.yaml"
+                    / "etc/authz/manifests/authguard-authz.v1.policy.yaml"
                 ).read_bytes()
             )
             self._write_gateway_tls()

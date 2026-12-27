@@ -8,9 +8,10 @@ pub mod scim;
 use std::sync::Arc;
 
 use authguard_common::apm::metrics::AuthzMetrics;
+use authguard_common::config::DEFAULT_API_REALM;
 use axum::extract::{MatchedPath, Request, State};
-use axum::http::header::AUTHORIZATION;
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
+use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
@@ -32,6 +33,7 @@ pub struct ApiRoutes {
 #[derive(Clone)]
 pub struct ApiAuthenticator {
     token: Option<Arc<str>>,
+    realm: Arc<str>,
 }
 
 #[derive(Clone)]
@@ -54,7 +56,16 @@ impl ApiError {
 impl ApiAuthenticator {
     #[must_use]
     pub fn new(token: Option<String>) -> Self {
-        Self { token: token.filter(|token| !token.is_empty()).map(Arc::from) }
+        Self {
+            token: token.filter(|token| !token.is_empty()).map(Arc::from),
+            realm: Arc::from(DEFAULT_API_REALM),
+        }
+    }
+
+    #[must_use]
+    pub fn with_bearer_realm(mut self, realm: &str) -> Self {
+        self.realm = Arc::from(realm);
+        self
     }
 
     pub async fn authenticate(
@@ -79,16 +90,12 @@ impl ApiAuthenticator {
             Self::constant_time_eq(provided.as_bytes(), expected.as_bytes())
         }) {
             tracing::warn!("rejected API request with invalid credentials");
-            let mut response = (
+            return (
                 StatusCode::UNAUTHORIZED,
+                [(WWW_AUTHENTICATE, format!("Bearer realm=\"{}\"", authenticator.realm))],
                 Json(ApiError::new("invalid_api_token", "valid API bearer token required")),
             )
                 .into_response();
-            response.headers_mut().insert(
-                "www-authenticate",
-                HeaderValue::from_static("Bearer realm=\"authguard-api\""),
-            );
-            return response;
         }
         next.run(request).await
     }
@@ -116,6 +123,12 @@ impl ApiRoutes {
             invitations: None,
             employee_apis: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_bearer_realm(mut self, realm: &str) -> Self {
+        self.authenticator = self.authenticator.with_bearer_realm(realm);
+        self
     }
 
     #[must_use]

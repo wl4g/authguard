@@ -6,3 +6,6 @@ pub(crate) mod registration;
 pub(crate) mod totp;
 
 pub(crate) use implementation::PasswordStandaloneHandler;
+
+pub(crate) const TOTP_CHALLENGE_PATH: &str = "/auth/totp/enroll/challenge";
+pub(crate) const TOTP_VERIFY_PATH: &str = "/auth/totp/enroll/verify";

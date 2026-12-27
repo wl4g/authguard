@@ -16,16 +16,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::handler::federation::ProviderRegistration;
 use crate::handler::standalone::oidc::OidcIssuer;
+use crate::handler::standalone::password::{TOTP_CHALLENGE_PATH, TOTP_VERIFY_PATH};
+use crate::handler::standalone::{oidc as native_oidc, saml2 as native_saml2};
 use crate::handler::ApiError;
 use crate::router::appresolver::ApplicationResolver;
 
 pub(crate) const FEDERATION_DISCOVERY_ENDPOINT: &str = "/auth/federation/discover";
+pub(crate) const SESSION_ENDPOINT: &str = "/auth/session";
+pub(crate) const LOGOUT_ENDPOINT: &str = "/auth/logout";
+pub(crate) const BINDINGS_ENDPOINT: &str = "/auth/account/bindings";
 
 #[derive(Clone)]
 pub(crate) struct MetaState {
     pub(crate) oidc: Arc<OidcIssuer>,
     pub(crate) identities: Arc<dyn IdentityBindingRepository>,
     pub(crate) federation: Arc<dyn FederationRepository>,
+    pub(crate) dynamic_federation: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -40,9 +46,17 @@ pub(crate) struct AccountBindings {
 pub(crate) struct AuthnMetadata {
     version: &'static str,
     biz_app: Option<BizAppMetadata>,
+    session: SessionEndpoints,
     federation: FederationAuthnMetadata,
     standalone: StandaloneAuthnMetadata,
     account_linking: AccountLinkingMetadata,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionEndpoints {
+    endpoint: &'static str,
+    logout_endpoint: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -59,10 +73,20 @@ struct BizAppMetadata {
 #[serde(rename_all = "camelCase")]
 struct FederationAuthnMetadata {
     discover_endpoint: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dynamic_routes: Option<DynamicFederationRoutes>,
     ldap: Vec<LdapMetadata>,
     oauth2: Vec<StaticProviderMetadata>,
     oidc: Vec<StaticProviderMetadata>,
     saml2: Vec<StaticProviderMetadata>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DynamicFederationRoutes {
+    oauth2: FederationEndpoints,
+    oidc: FederationEndpoints,
+    saml2: FederationEndpoints,
 }
 
 #[derive(Deserialize)]
@@ -103,12 +127,14 @@ struct StandaloneAuthnMetadata {
     webauthn: WebauthnMetadata,
     wallet: WalletMetadata,
     oidc_server: OidcMetadata,
+    saml2_server: Saml2ServerMetadata,
     mobile: MobileLinkMetadata,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AccountLinkingMetadata {
+    bindings_endpoint: &'static str,
     providers: Vec<AccountLinkingProviderMetadata>,
 }
 
@@ -132,9 +158,33 @@ struct MobileLinkMetadata {
 #[serde(rename_all = "camelCase")]
 struct StaticProviderMetadata {
     id: String,
-    endpoint: String,
+    #[serde(flatten)]
+    endpoints: FederationEndpoints,
     #[serde(skip_serializing_if = "Option::is_none")]
     display_name: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FederationEndpoints {
+    endpoint: String,
+    callback_endpoint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metadata_endpoint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token_exchange_endpoint: Option<String>,
+}
+
+impl FederationEndpoints {
+    fn for_provider(protocol: &str, id: &str, token_exchange: bool) -> Self {
+        let base = format!("/auth/federation/{protocol}/{id}");
+        Self {
+            endpoint: format!("{base}/connect"),
+            callback_endpoint: format!("{base}/callback"),
+            metadata_endpoint: (protocol == "saml2").then(|| format!("{base}/metadata")),
+            token_exchange_endpoint: token_exchange.then(|| format!("{base}/token-exchange")),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Default)]
@@ -147,7 +197,22 @@ struct OidcMetadata {
     authorization_endpoint: String,
     token_endpoint: String,
     jwks_uri: String,
+    userinfo_endpoint: String,
+    openid_configuration_endpoint: String,
+    oauth_authorization_server_endpoint: String,
     scope: String,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Saml2ServerMetadata {
+    enabled: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    entity_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    metadata_endpoint: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    sso_endpoint: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -157,7 +222,7 @@ struct PasswordMetadata {
     login_endpoint: &'static str,
     registration_endpoint: &'static str,
     registration: RegistrationMetadata,
-    totp: FeatureMetadata,
+    totp: TotpMetadata,
 }
 
 #[derive(Debug, Serialize)]
@@ -188,6 +253,24 @@ struct FeatureMetadata {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct TotpMetadata {
+    enabled: bool,
+    enrollment_challenge_endpoint: &'static str,
+    enrollment_verify_endpoint: &'static str,
+}
+
+impl TotpMetadata {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            enrollment_challenge_endpoint: TOTP_CHALLENGE_PATH,
+            enrollment_verify_endpoint: TOTP_VERIFY_PATH,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct WebauthnMetadata {
     enabled: bool,
     registration_challenge_endpoint: &'static str,
@@ -212,7 +295,7 @@ struct WalletMetadata {
 struct LdapMetadata {
     id: String,
     login_endpoint: &'static str,
-    totp: FeatureMetadata,
+    totp: TotpMetadata,
 }
 
 #[derive(Debug, Serialize)]
@@ -226,7 +309,10 @@ pub(crate) struct MetaHandler;
 // Axum handlers must return futures even when their work is synchronous.
 #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
 impl MetaHandler {
-    pub(crate) async fn metadata(headers: HeaderMap) -> Result<Json<AuthnMetadata>, ApiError> {
+    pub(crate) async fn metadata(
+        State(state): State<MetaState>,
+        headers: HeaderMap,
+    ) -> Result<Json<AuthnMetadata>, ApiError> {
         let application_config = AppConfig::get();
         let config = application_config.get_authn();
         let application =
@@ -238,7 +324,7 @@ impl MetaHandler {
                     theme: application.theme,
                 }
             });
-        let mut metadata = Self::build_metadata(config, application);
+        let mut metadata = Self::build_metadata(config, application, state.dynamic_federation);
         if metadata.standalone.oidc_server.enabled {
             let server = &metadata.standalone.oidc_server;
             let issuer = reqwest::Url::parse(&server.issuer).ok();
@@ -254,7 +340,11 @@ impl MetaHandler {
                 .zip(issuer.as_ref())
                 .is_none_or(|(origin, issuer)| origin.origin() != issuer.origin())
             {
-                metadata.standalone.oidc_server = OidcMetadata::default();
+                let server = &mut metadata.standalone.oidc_server;
+                server.enabled = false;
+                server.client_id.clear();
+                server.redirect_uri.clear();
+                server.scope.clear();
             }
         }
         Ok(Json(metadata))
@@ -278,6 +368,7 @@ impl MetaHandler {
                                 json!({
                                     "protocol": provider.protocol,
                                     "provider": provider.id,
+                                    "displayName": provider.display_name,
                                     "endpoint": format!("/auth/federation/{}/{}/connect", provider.protocol, provider.id),
                                 }),
                             )
@@ -343,50 +434,68 @@ impl MetaHandler {
         Ok(response)
     }
 
-    pub(crate) async fn logout() -> Response {
+    pub(crate) async fn logout(State(state): State<MetaState>) -> Result<Response, ApiError> {
         let mut response = StatusCode::NO_CONTENT.into_response();
-        response.headers_mut().append(
-            header::SET_COOKIE,
-            HeaderValue::from_static(
-                "authguard_token=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax",
-            ),
-        );
-        response.headers_mut().append(
-            header::SET_COOKIE,
-            HeaderValue::from_static(
-                "authguard_sso=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax",
-            ),
-        );
+        let http = state.oidc.http_params();
+        for name in [&http.access_cookie, &http.sso_cookie] {
+            response
+                .headers_mut()
+                .append(header::SET_COOKIE, crate::handler::LoginResponse::cookie(name, "", 0)?);
+        }
         response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        response
+        Ok(response)
     }
 
-    fn server_metadata(
+    fn oidc_metadata(
         config: &AuthnProperties,
         application: Option<&BizAppMetadata>,
-    ) -> Option<OidcMetadata> {
-        if config.standalone.oidc_server.enabled {
-            application.as_ref().and_then(|application| {
-                let client = config.standalone.oidc_server.clients.get(&application.id)?;
-                if !client.browser_session
-                    || client.auth_method != authguard_common::config::OidcClientAuthMethod::None
-                {
-                    return None;
-                }
-                let issuer = config.canonical.token.issuer.trim_end_matches('/');
-                Some(OidcMetadata {
-                    enabled: true,
-                    issuer: config.canonical.token.issuer.clone(),
-                    client_id: application.id.clone(),
-                    redirect_uri: client.redirect_uris.iter().next()?.clone(),
-                    authorization_endpoint: format!("{issuer}/auth/oidc/authorize"),
-                    token_endpoint: format!("{issuer}/auth/oidc/token"),
-                    jwks_uri: format!("{issuer}/auth/oidc/jwks"),
-                    scope: client.scopes.iter().cloned().collect::<Vec<_>>().join(" "),
-                })
-            })
-        } else {
-            None
+    ) -> OidcMetadata {
+        let server = &config.standalone.oidc_server;
+        if !server.enabled {
+            return OidcMetadata::default();
+        }
+        let issuer = config.canonical.token.issuer.trim_end_matches('/');
+        let mut metadata = OidcMetadata {
+            issuer: config.canonical.token.issuer.clone(),
+            authorization_endpoint: format!("{issuer}{}", native_oidc::AUTHORIZE_PATH),
+            token_endpoint: format!("{issuer}{}", native_oidc::TOKEN_PATH),
+            jwks_uri: format!("{issuer}{}", native_oidc::JWKS_PATH),
+            userinfo_endpoint: format!("{issuer}{}", native_oidc::USERINFO_PATH),
+            openid_configuration_endpoint: format!("{issuer}{}", native_oidc::DISCOVERY_PATH),
+            oauth_authorization_server_endpoint: format!(
+                "{issuer}{}",
+                native_oidc::OAUTH_DISCOVERY_PATH
+            ),
+            ..OidcMetadata::default()
+        };
+        if let Some((id, client, redirect_uri)) = application.and_then(|application| {
+            let client = server.clients.get(&application.id)?;
+            if !client.browser_session
+                || client.auth_method != authguard_common::config::OidcClientAuthMethod::None
+            {
+                return None;
+            }
+            Some((&application.id, client, client.redirect_uris.iter().next()?))
+        }) {
+            metadata.enabled = true;
+            metadata.client_id = id.clone();
+            metadata.redirect_uri = redirect_uri.clone();
+            metadata.scope = client.scopes.iter().cloned().collect::<Vec<_>>().join(" ");
+        }
+        metadata
+    }
+
+    fn saml2_metadata(config: &AuthnProperties) -> Saml2ServerMetadata {
+        let server = &config.standalone.saml2_server;
+        if !server.enabled {
+            return Saml2ServerMetadata::default();
+        }
+        let issuer = config.canonical.token.issuer.trim_end_matches('/');
+        Saml2ServerMetadata {
+            enabled: true,
+            entity_id: server.entity_id.clone(),
+            metadata_endpoint: format!("{issuer}{}", native_saml2::METADATA_PATH),
+            sso_endpoint: format!("{issuer}{}", native_saml2::SSO_PATH),
         }
     }
 
@@ -420,8 +529,9 @@ impl MetaHandler {
     fn build_metadata(
         config: &AuthnProperties,
         application: Option<BizAppMetadata>,
+        dynamic_federation: bool,
     ) -> AuthnMetadata {
-        let server = Self::server_metadata(config, application.as_ref());
+        let oidc_server = Self::oidc_metadata(config, application.as_ref());
         let account_linking = Self::account_linking_metadata(config);
         let mut oauth2 = Vec::new();
         let mut oidc = Vec::new();
@@ -437,7 +547,7 @@ impl MetaHandler {
             };
             providers.push(StaticProviderMetadata {
                 id: id.clone(),
-                endpoint: format!("/auth/federation/{protocol}/{id}/connect"),
+                endpoints: FederationEndpoints::for_provider(protocol, id, protocol != "saml2"),
                 display_name: provider.display_name().map(ToString::to_string),
             });
         }
@@ -445,7 +555,7 @@ impl MetaHandler {
             vec![LdapMetadata {
                 id: "ldap".into(),
                 login_endpoint: "/auth/federation/ldap/verify",
-                totp: FeatureMetadata { enabled: config.standalone.password.totp.enabled },
+                totp: TotpMetadata::new(config.standalone.password.totp.enabled),
             }]
         } else {
             Vec::new()
@@ -453,25 +563,35 @@ impl MetaHandler {
         AuthnMetadata {
             version: "3",
             biz_app: application,
+            session: SessionEndpoints {
+                endpoint: SESSION_ENDPOINT,
+                logout_endpoint: LOGOUT_ENDPOINT,
+            },
             federation: FederationAuthnMetadata {
                 discover_endpoint: FEDERATION_DISCOVERY_ENDPOINT,
+                dynamic_routes: dynamic_federation.then(|| DynamicFederationRoutes {
+                    oauth2: FederationEndpoints::for_provider("oauth2", "{provider}", false),
+                    oidc: FederationEndpoints::for_provider("oidc", "{provider}", true),
+                    saml2: FederationEndpoints::for_provider("saml2", "{provider}", false),
+                }),
                 ldap,
                 oauth2,
                 oidc,
                 saml2: saml,
             },
-            standalone: Self::standalone_metadata(config, server),
+            standalone: Self::standalone_metadata(config, oidc_server),
             account_linking,
         }
     }
 
     fn standalone_metadata(
         config: &AuthnProperties,
-        server: Option<OidcMetadata>,
+        oidc_server: OidcMetadata,
     ) -> StandaloneAuthnMetadata {
         let registration = &config.standalone.password.registration;
         StandaloneAuthnMetadata {
-            oidc_server: server.unwrap_or_default(),
+            oidc_server,
+            saml2_server: Self::saml2_metadata(config),
             mobile: MobileLinkMetadata {
                 enabled: config.standalone.mobile.enabled,
                 link_challenge_endpoint: "/auth/mobile/link/challenge",
@@ -501,7 +621,7 @@ impl MetaHandler {
                     activation_verify_endpoint: "/auth/password/activation/verify",
                     link_endpoint: "/auth/password/link",
                 },
-                totp: FeatureMetadata { enabled: config.standalone.password.totp.enabled },
+                totp: TotpMetadata::new(config.standalone.password.totp.enabled),
             },
             webauthn: WebauthnMetadata {
                 enabled: config.standalone.password.enabled && config.standalone.webauthn.enabled,
@@ -540,7 +660,7 @@ impl MetaHandler {
                 })
             })
             .collect();
-        AccountLinkingMetadata { providers }
+        AccountLinkingMetadata { bindings_endpoint: BINDINGS_ENDPOINT, providers }
     }
 }
 

@@ -35,9 +35,11 @@ use crate::model::{
     SCOPE_TOKEN_HEADER,
 };
 use authguard_common::apm::metrics::AuthzMetrics;
+use authguard_common::config::HttpAuthenticationProperties;
+use authguard_common::model::identity::gateway_token_with_cookie;
 use authguard_common::utils::jwt as resign;
 use authguard_common::ResourceUrn;
-use authguard_common::{gateway_token, AuthenticatedPrincipalContext, IdentityError};
+use authguard_common::{AuthenticatedPrincipalContext, IdentityError};
 
 const RESOLVE_SCOPE_ROUTE: &str = "authguard.access.v1.AccessContextService/ResolveScope";
 const SCOPE_TOKEN_PREFIX: &str = "ags_";
@@ -67,6 +69,7 @@ pub struct DefaultAuthorizationHandler {
     metrics: AuthzMetrics,
     scope_delivery: ScopeDeliveryProperties,
     direct_context_signer: AccessContextSigner,
+    http_params: HttpAuthenticationProperties,
     /// Re-signs the JWT for the business microservice when enabled; `None`
     /// strips the original token header without replacement.
     resign: Option<ResignSigner>,
@@ -128,9 +131,16 @@ impl DefaultAuthorizationHandler {
             metrics,
             scope_delivery,
             direct_context_signer,
+            http_params: HttpAuthenticationProperties::default(),
             resign,
             services,
         }
+    }
+
+    #[must_use]
+    pub fn with_http_authentication(mut self, http_params: HttpAuthenticationProperties) -> Self {
+        self.http_params = http_params;
+        self
     }
 
     #[must_use]
@@ -488,7 +498,12 @@ impl DefaultAuthorizationHandler {
             .add_header("content-type", "application/json", None, false)
             .set_body(json!({ "code": code, "message": message }).to_string());
         if status == HttpStatusCode::Unauthorized {
-            denied.add_header("www-authenticate", "Bearer realm=\"authguard\"", None, false);
+            denied.add_header(
+                "www-authenticate",
+                format!("Bearer realm=\"{}\"", self.http_params.bearer_realm),
+                None,
+                false,
+            );
         }
         tracing::debug!(
             authguard.decision = "deny",
@@ -589,7 +604,7 @@ impl TryFrom<CheckRequest> for WorkloadRequest {
 }
 
 impl WorkloadRequest {
-    fn business_cookies(&self) -> Option<String> {
+    fn business_cookies(&self, http: &HttpAuthenticationProperties) -> Option<String> {
         self.headers.get("cookie").map(|header| {
             header
                 .to_str()
@@ -598,7 +613,7 @@ impl WorkloadRequest {
                 .map(str::trim)
                 .filter(|pair| {
                     pair.split_once('=')
-                        .is_some_and(|(name, _)| !name.trim().starts_with("authguard_"))
+                        .is_some_and(|(name, _)| !http.is_authentication_cookie(name.trim()))
                 })
                 .collect::<Vec<_>>()
                 .join("; ")
@@ -762,9 +777,13 @@ impl CheckFailure {
 
 impl DefaultAuthorizationHandler {
     fn request_identity(
+        &self,
         request: &WorkloadRequest,
     ) -> Result<AuthenticatedPrincipalContext, CheckFailure> {
-        let identity = match AuthenticatedPrincipalContext::from_gateway_headers(&request.headers) {
+        let identity = match AuthenticatedPrincipalContext::from_gateway_headers_with_cookie(
+            &request.headers,
+            &self.http_params.access_cookie,
+        ) {
             Ok(identity) => identity,
             Err(IdentityError::Missing) => {
                 return Err(CheckFailure {
@@ -804,8 +823,8 @@ impl DefaultAuthorizationHandler {
         let Some(signer) = &self.resign else {
             return Ok(None);
         };
-        let token =
-            gateway_token(&request.headers).ok_or_else(CheckFailure::invalid_identity_expiry)?;
+        let token = gateway_token_with_cookie(&request.headers, &self.http_params.access_cookie)
+            .ok_or_else(CheckFailure::invalid_identity_expiry)?;
         let claims = token
             .split('.')
             .nth(1)
@@ -890,7 +909,7 @@ impl DefaultAuthorizationHandler {
         &self,
         request: &WorkloadRequest,
     ) -> Result<RequestEvaluation, CheckFailure> {
-        let identity = Self::request_identity(request)?;
+        let identity = self.request_identity(request)?;
         let host = authguard_common::config::ApplicationProperties::request_host(&request.host)
             .ok_or_else(CheckFailure::policy_denied)?;
         let service = self.services.get(&host).ok_or_else(CheckFailure::policy_denied)?;
@@ -930,7 +949,7 @@ impl DefaultAuthorizationHandler {
             identity,
             source_expires_at_epoch_seconds,
             backend_audience,
-            forwarded_cookie: request.business_cookies(),
+            forwarded_cookie: request.business_cookies(&self.http_params),
         })
     }
 
