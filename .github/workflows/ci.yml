@@ -13,8 +13,58 @@ env:
   MAVEN_ARGS: --settings ${{ github.workspace }}/.github/maven-settings.xml
 
 jobs:
+  plan:
+    name: Plan PR checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      ci_mode: ${{ steps.plan.outputs.ci_mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify the PR
+        id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          plan=$(python3 .github/scripts/plan-pr.py "${BASE_SHA}" "${HEAD_SHA}")
+          printf '%s\n' "${plan}" | tee -a "${GITHUB_OUTPUT}"
+
+  verify-maintenance:
+    name: Verify CI and release contracts
+    needs: plan
+    if: needs.plan.outputs.ci_mode == 'checks'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.0
+      - name: Verify workflow and release lifecycle
+        run: |
+          make e2e-python
+          use-cases/customer-growth-analysis-platform/util/.venv/bin/python \
+            use-cases/customer-growth-analysis-platform/runner.py --scenario 03
+
   build-and-test:
     name: Build and test
+    needs: plan
+    if: needs.plan.outputs.ci_mode == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -189,6 +239,8 @@ jobs:
 
   build-arm64:
     name: Build arm64 images
+    needs: plan
+    if: needs.plan.outputs.ci_mode == 'full'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     permissions:
@@ -272,8 +324,8 @@ jobs:
 
   comment-build:
     name: Report build result
-    needs: [build-and-test, publish-dirty]
-    if: always()
+    needs: [plan, build-and-test, publish-dirty]
+    if: always() && needs.plan.outputs.ci_mode == 'full'
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -539,8 +591,8 @@ jobs:
 
   comment-final:
     name: Report PR CI result
-    needs: [build-and-test, build-arm64, publish-dirty, comment-build, e2e-kubernetes, e2e-docker]
-    if: always()
+    needs: [plan, build-and-test, build-arm64, publish-dirty, comment-build, e2e-kubernetes, e2e-docker]
+    if: always() && needs.plan.outputs.ci_mode == 'full'
     runs-on: ubuntu-latest
     permissions:
       issues: write

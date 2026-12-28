@@ -21,6 +21,7 @@ jobs:
       issues: write
       pull-requests: write
     outputs:
+      release_bump: ${{ steps.plan.outputs.release_bump }}
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
       published: ${{ steps.version.outputs.published }}
@@ -32,7 +33,19 @@ jobs:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0
 
+      - name: Classify the merged PR
+        id: plan
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch origin "refs/pull/${PR_NUMBER}/head"
+          test "$(git rev-parse FETCH_HEAD)" = "${HEAD_SHA}"
+          plan=$(python3 .github/scripts/plan-pr.py "$(git rev-parse 'HEAD^1')" "${HEAD_SHA}")
+          printf '%s\n' "${plan}" | tee -a "${GITHUB_OUTPUT}"
+
       - name: Update release comment
+        if: steps.plan.outputs.release_bump != 'none'
         env:
           GH_TOKEN: ${{ github.token }}
           AUTHGUARD_PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -45,18 +58,30 @@ jobs:
 
       - name: Verify the merged tree and successful PR CI
         id: source
+        if: steps.plan.outputs.release_bump != 'none'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          git fetch origin "refs/pull/${PR_NUMBER}/head"
-          test "$(git rev-parse FETCH_HEAD)" = "${HEAD_SHA}"
-          test "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse 'FETCH_HEAD^{tree}')"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse "${HEAD_SHA}^{tree}")"
           run_id=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
-            -f event=pull_request -f head_sha="${HEAD_SHA}" -f per_page=100 \
-            --jq '.workflow_runs | max_by(.run_number) | select(.status == "completed" and .conclusion == "success") | .id')
+            -f event=pull_request -f head_sha="${HEAD_SHA}" -f per_page=100 |
+            jq -er --argjson pr "${PR_NUMBER}" '
+              [.workflow_runs[] | select(any(.pull_requests[]?; .number == $pr))]
+              | max_by(.run_number)
+              | select(.status == "completed" and .conclusion == "success")
+              | .id')
           test -n "${run_id}"
+          tested=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.conclusion == "success") | .name] | contains([
+              "Build and test",
+              "Build arm64 images",
+              "Publish dirty artifacts",
+              "Full customer-growth Kubernetes E2E",
+              "Full customer-growth Docker Compose E2E"
+            ])')
+          test "${tested}" = true
           echo "Promoting artifacts tested in CI run ${run_id}."
           short_sha="${HEAD_SHA:0:8}"
           base_chart_version=$(awk '/^version:/ { print $2; exit }' deploy/helm/authguard/Chart.yaml)
@@ -65,33 +90,15 @@ jobs:
 
       - name: Determine release version
         id: version
+        if: steps.plan.outputs.release_bump != 'none'
         env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          head_tag=$(git tag --points-at HEAD -l 'v[0-9]*' --sort=-v:refname | head -1)
-          if [[ -n "${head_tag}" ]]; then
-            echo "version=${head_tag#v}" >> "$GITHUB_OUTPUT"
-            echo "tag=${head_tag}" >> "$GITHUB_OUTPUT"
-            echo "published=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          latest=$(git tag -l 'v[0-9]*' --sort=-v:refname | head -1)
-          latest=${latest:-v0.0.0}
-          IFS=. read -r major minor patch <<< "${latest#v}"
-          if grep -qiE '^refactor(\([^)]+\))?:' <<< "${PR_TITLE}"; then
-            major=$((major + 1)); minor=0; patch=0
-          elif grep -qiE '^feat(\([^)]+\))?:' <<< "${PR_TITLE}"; then
-            minor=$((minor + 1)); patch=0
-          else
-            patch=$((patch + 1))
-          fi
-          echo "version=${major}.${minor}.${patch}" >> "$GITHUB_OUTPUT"
-          echo "tag=v${major}.${minor}.${patch}" >> "$GITHUB_OUTPUT"
-          echo "published=false" >> "$GITHUB_OUTPUT"
+          RELEASE_BUMP: ${{ steps.plan.outputs.release_bump }}
+        run: python3 .github/scripts/release-version.py "${RELEASE_BUMP}" >> "${GITHUB_OUTPUT}"
 
   publish:
     name: Promote tested artifacts
     needs: prepare
+    if: needs.prepare.outputs.release_bump != 'none'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -188,7 +195,10 @@ jobs:
 
   cleanup-dirty-images:
     name: Clean merged PR dirty artifacts
-    needs: publish
+    needs: [prepare, publish]
+    if: >-
+      always() && needs.prepare.result == 'success' &&
+      (needs.publish.result == 'success' || needs.prepare.outputs.release_bump == 'none')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -211,7 +221,7 @@ jobs:
   comment-final:
     name: Report release result
     needs: [prepare, publish, cleanup-dirty-images]
-    if: always() && github.event.pull_request.merged == true
+    if: always() && github.event.pull_request.merged == true && needs.prepare.outputs.release_bump != 'none'
     runs-on: ubuntu-latest
     permissions:
       issues: write

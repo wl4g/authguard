@@ -109,7 +109,9 @@ HTTPS_PROXY=http://127.0.0.1:8800 make e2e-docker
 | Web UI 镜像 | `ghcr.io/wl4g/authguard-web:<version>` | 静态 React Dashboard 与 Hosted Login |
 | Helm Chart | `oci://ghcr.io/wl4g/authguard-charts:<version>` | 部署 Envoy Gateway、AuthGuard、Redis Cluster、PostgreSQL、Jaeger，以及路由和策略 |
 
-每个 PR 提交都会向这些仓库发布带 `dirty-pr<PR>-<sha8>` 标签的多架构镜像，以及版本为 `<chart-version>-dirty.pr<PR>.g<sha8>` 的 Chart。CI 使用这些镜像运行完整的 Kubernetes 与 Docker Compose 测试矩阵。PR 合并后，Release 将通过验证的镜像内容与 Chart 提升到同一正式版本，并清理该 PR 的全部临时版本，包括强制推送前的版本。发布复用已验证的产物。`make release` 可手动构建、发布并校验拉取。
+CI 根据整个 PR 的改动选择检查。纯文档改动只走轻量规划，CI 和工程维护改动运行发布契约验证。产品或 E2E 套件改动使用带 `dirty-pr<PR>-<sha8>` 标签的镜像和版本为 `<chart-version>-dirty.pr<PR>.g<sha8>` 的 Chart，运行完整的 Kubernetes 与 Docker Compose 测试矩阵。
+
+产品改动合并后，Release 将通过验证的镜像和 Chart 提升到同一 `MAJOR.MINOR.PATCH` 正式版本。多个影响本次产品改动的提交取最高升级级别，`fix` 及其他产品维护升 PATCH，`feat` 升 MINOR，`refactor` 或显式破坏性变更升 MAJOR。合并后的清理只处理该 PR 的临时产物，包括强制推送前的版本。`make release` 可手动构建、发布并校验拉取。
 
 ### 使用 Helm 安装
 
