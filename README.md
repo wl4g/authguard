@@ -7,7 +7,7 @@ applications. For each protected request, Envoy Gateway calls AuthZ to evaluate
 policy conditions and enforces its decision as the policy enforcement point
 (PEP). The business SDK applies the authorized scope to SQL reads and writes.
 
-[See row-level authorization](#same-api-different-rows) · [Try locally](#quick-start) · [Protect your API](#protect-a-business-service) · [Compare IAM platforms](docs/advantages/IAM-Comparison.md) · [简体中文](README_ZH.md)
+[See row-level authorization](use-cases/customer-growth-analysis-platform/README.md#same-api-different-rows) · [Try locally](#quick-start) · [Protect your API](#protect-a-business-service) · [Compare IAM platforms](docs/advantages/IAM-Comparison.md) · [简体中文](README_ZH.md)
 
 [![Build & Test](https://github.com/wl4g/authguard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/wl4g/authguard/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-1.99.1-000000?logo=rust)](https://www.rust-lang.org/)
@@ -18,19 +18,7 @@ policy conditions and enforces its decision as the policy enforcement point
 [![CAIP](https://img.shields.io/badge/wallet-CAIP%20%2F%20SIWX-6C5CE7)](https://standards.chainagnostic.org/CAIPs/caip-122)
 [![Helm](https://img.shields.io/badge/deploy-Helm-0F1689?logo=helm)](https://helm.sh/)
 
-## Same API, different rows
-
-In the Customer Growth reference application, readers and editors share the same
-job API and PostgreSQL table. Scenario 31 asserts these results in Go, Rust, Python,
-Spring JDBC, and Spring JPA.
-
-| Request to the Retention Analytics project | Expected result |
-| --- | --- |
-| List jobs as a reader with project-wide read access | HTTP 200, job IDs `1, 2, 6` |
-| List the same jobs as an editor with selected read grants and an explicit deny on the VIP audit job | HTTP 200, job IDs `1, 6` |
-| Update job `1` as the reader | HTTP 403, the job remains `READY` |
-
-[Business case and reproducible checks](use-cases/customer-growth-analysis-platform/README.md#same-api-different-rows) · [Scenario 31 assertions](use-cases/customer-growth-analysis-platform/verifier/authz/s31_gateway_authorization.py)
+[Real E2E Case · customer-growth-analysis-platform](use-cases/customer-growth-analysis-platform/README.md#same-api-different-rows)
 
 ## Architecture
 
