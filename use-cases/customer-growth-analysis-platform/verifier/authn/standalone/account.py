@@ -113,7 +113,8 @@ class AccountEnrollment:
         secret = totp_secret if challenge["existingTotp"] else challenge["secret"]
         assert secret, "an existing authenticator must be proved, never reset"
         if after is None:
-            counter = max(0, AuthenticatorAppTotpOracle.counter() - 1)
+            # The current proof remains valid if verification crosses one time step.
+            counter = AuthenticatorAppTotpOracle.counter()
             code = AuthenticatorAppTotpOracle.code(secret, counter)
         else:
             counter, code = AuthenticatorAppTotpOracle.next_code(secret, after)
