@@ -3,7 +3,7 @@
 > - AuthGuard 是一个通用的身份与访问管理（IAM）平台，提供统一的认证与行级的资源鉴权（基于 RFC-8141 URN）。
 > - AuthN 服务将本地认证、联邦认证和 Workload 机器认证得到的身份归一为 Canonical Principal，并向客户端应用提供 OIDC 与 SAML 2.0 认证。Envoy Gateway 作为策略执行点（PEP），对每个受保护请求调用 AuthZ 服务，并执行 AuthZ 根据策略条件返回的授权判定。业务 SDK 将获准范围应用到 SQL 查询与写入。
 
-[体验行级鉴权](#同一-api不同数据行) · [快速开始](#快速开始) · [保护业务 API](#保护业务-api) · [开源 IAM 对比](docs/advantages/IAM-Comparison_ZH.md) · [English](README.md)
+[体验行级鉴权](use-cases/customer-growth-analysis-platform/README.md#same-api-different-rows) · [快速开始](#快速开始) · [保护业务 API](#保护业务-api) · [开源 IAM 对比](docs/advantages/IAM-Comparison_ZH.md) · [English](README.md)
 
 [![Build & Test](https://github.com/wl4g/authguard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/wl4g/authguard/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-1.99.1-000000?logo=rust)](https://www.rust-lang.org/)
@@ -14,17 +14,7 @@
 [![CAIP](https://img.shields.io/badge/wallet-CAIP%20%2F%20SIWX-6C5CE7)](https://standards.chainagnostic.org/CAIPs/caip-122)
 [![Helm](https://img.shields.io/badge/deploy-Helm-0F1689?logo=helm)](https://helm.sh/)
 
-## 同一 API，不同数据行
-
-在客户增长分析平台中，读者和编辑者共用同一个任务 API 和 PostgreSQL 表。场景 31 在 Go、Rust、Python、Spring JDBC 和 Spring JPA 五种实现中验证以下预期结果。
-
-| 留存分析项目的请求 | 预期结果 |
-| --- | --- |
-| 有项目级读取权限的读者查询任务 | HTTP 200，返回任务 `1、2、6` |
-| 编辑者查询同一列表，仅获准读取部分任务，VIP 审计任务被显式拒绝 | HTTP 200，返回任务 `1、6` |
-| 读者尝试更新任务 `1` | HTTP 403，任务状态仍为 `READY` |
-
-[客户增长案例](use-cases/customer-growth-analysis-platform/README.md#same-api-different-rows) · [场景 31 断言](use-cases/customer-growth-analysis-platform/verifier/authz/s31_gateway_authorization.py)
+[Real E2E Case · customer-growth-analysis-platform](use-cases/customer-growth-analysis-platform/README.md#same-api-different-rows)
 
 ## 架构
 
@@ -119,7 +109,9 @@ HTTPS_PROXY=http://127.0.0.1:8800 make e2e-docker
 | Web UI 镜像 | `ghcr.io/wl4g/authguard-web:<version>` | 静态 React Dashboard 与 Hosted Login |
 | Helm Chart | `oci://ghcr.io/wl4g/authguard-charts:<version>` | 部署 Envoy Gateway、AuthGuard、Redis Cluster、PostgreSQL、Jaeger，以及路由和策略 |
 
-每个 PR 提交都会向这些仓库发布带 `dirty-pr<PR>-<sha8>` 标签的多架构镜像，以及版本为 `<chart-version>-dirty.pr<PR>.g<sha8>` 的 Chart。CI 使用这些镜像运行完整的 Kubernetes 与 Docker Compose 测试矩阵。PR 合并后，Release 将通过验证的镜像内容与 Chart 提升到同一正式版本，并清理该 PR 的全部临时版本，包括强制推送前的版本。发布复用已验证的产物。`make release` 可手动构建、发布并校验拉取。
+CI 根据整个 PR 的改动选择检查。纯文档改动只走轻量规划，CI 和工程维护改动运行发布契约验证。产品或 E2E 套件改动使用带 `dirty-pr<PR>-<sha8>` 标签的镜像和版本为 `<chart-version>-dirty.pr<PR>.g<sha8>` 的 Chart，运行完整的 Kubernetes 与 Docker Compose 测试矩阵。
+
+产品改动合并后，Release 将通过验证的镜像和 Chart 提升到同一 `MAJOR.MINOR.PATCH` 正式版本。多个影响本次产品改动的提交取最高升级级别，`fix` 及其他产品维护升 PATCH，`feat` 升 MINOR，`refactor` 或显式破坏性变更升 MAJOR。合并后的清理只处理该 PR 的临时产物，包括强制推送前的版本。`make release` 可手动构建、发布并校验拉取。
 
 ### 使用 Helm 安装
 

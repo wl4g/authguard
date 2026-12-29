@@ -39,7 +39,7 @@ hex = "0.4"
 ipnet = { version = "2.11", features = ["serde"] }
 regex = "1"
 ldap3 = { version = "0.12.1", default-features = false, features = ["tls-rustls-ring"] }
-lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls", "pool"] }
+lettre = { version = "0.11.19", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls", "pool"] }
 opentelemetry = "0.32"
 opentelemetry-http = "0.32"
 opentelemetry-otlp = { version = "0.32", default-features = false, features = ["grpc-tonic", "trace", "tls-provider-agnostic", "tls-roots"] }

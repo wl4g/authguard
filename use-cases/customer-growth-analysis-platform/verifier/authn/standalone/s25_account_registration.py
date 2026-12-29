@@ -140,7 +140,7 @@ class E2ES25AccountRegistrationVerifier(AuthnProtocolVerifier):
             assert status == 401 and "Set-Cookie" not in headers
             status, result, _ = client.request("/auth/password/activation/verify", {"challengeId": challenge["challengeId"], "totp": "000000000"})
             assert status == 400
-            counter = AuthenticatorAppTotpOracle.counter() - 1
+            counter = AuthenticatorAppTotpOracle.counter()
             status, result, headers = client.request("/auth/password/activation/verify", {"challengeId": challenge["challengeId"], "totp": AuthenticatorAppTotpOracle.code(challenge["secret"], counter)})
             assert status == 200 and result["principal"]["amr"] == ["pwd", "otp"], (status, result)
             assert "accessToken" not in result and "access_token" not in result

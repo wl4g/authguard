@@ -288,13 +288,12 @@ class E2ES07Saml2LoginVerifier(OidcTopology, SamlSpTopology, BaseVerifier):
                 with page.expect_response(
                     lambda response: response.url == connect
                 ) as redirect:
-                    page.goto(connect)
+                    self.open_hosted_login(page, connect)
                 original = redirect.value.headers["location"]
                 changed_relay = original.replace(
                     "&RelayState=", "&RelayState=changed-", 1
                 )
                 assert page.request.get(changed_relay, max_redirects=0).status == 400
-                expect(page.get_by_test_id("login-password-submit")).to_be_visible()
                 login_cookies = [
                     cookie["name"] for cookie in desktop.cookies(self.origin)
                 ]
@@ -338,8 +337,7 @@ class E2ES07Saml2LoginVerifier(OidcTopology, SamlSpTopology, BaseVerifier):
 
                 # ForceAuthn sends an already authenticated browser through Hosted Login again.
                 page.set_viewport_size({"width": 390, "height": 844})
-                page.goto(connect + "?force=true")
-                expect(page.get_by_test_id("login-password-submit")).to_be_visible()
+                self.open_hosted_login(page, connect + "?force=true")
                 image = self.evidence_path(
                     self._active_case_id, "saml_hosted_login_390", "png"
                 )
@@ -366,6 +364,20 @@ class E2ES07Saml2LoginVerifier(OidcTopology, SamlSpTopology, BaseVerifier):
                     for cookie in desktop.cookies(self.origin)
                     if cookie["name"] == self.http_names["sso_cookie"]
                 ]
+
+    def open_hosted_login(self, page, connect):
+        with page.expect_response(
+            self.origin + "/.well-known/authn.json", timeout=20_000
+        ) as discovery:
+            response = page.goto(connect, wait_until="domcontentloaded")
+            assert response is not None, "Hosted Login navigation returned no response"
+            assert response.ok, f"Hosted Login navigation returned HTTP {response.status}"
+            path = parse.urlsplit(response.url).path
+            assert path == "/auth/login", f"Expected Hosted Login, got {path}"
+        metadata = discovery.value
+        assert metadata.ok, f"Hosted Login metadata returned HTTP {metadata.status}"
+        assert metadata.json()["standalone"]["password"]["enabled"]
+        expect(page.get_by_test_id("login-password-submit")).to_be_visible(timeout=15_000)
 
     def tamper_assertion(self, route):
         form = dict(parse.parse_qsl(route.request.post_data))

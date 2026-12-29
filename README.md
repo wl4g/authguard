@@ -7,7 +7,7 @@ applications. For each protected request, Envoy Gateway calls AuthZ to evaluate
 policy conditions and enforces its decision as the policy enforcement point
 (PEP). The business SDK applies the authorized scope to SQL reads and writes.
 
-[See row-level authorization](#same-api-different-rows) · [Try locally](#quick-start) · [Protect your API](#protect-a-business-service) · [Compare IAM platforms](docs/advantages/IAM-Comparison.md) · [简体中文](README_ZH.md)
+[See row-level authorization](use-cases/customer-growth-analysis-platform/README.md#same-api-different-rows) · [Try locally](#quick-start) · [Protect your API](#protect-a-business-service) · [Compare IAM platforms](docs/advantages/IAM-Comparison.md) · [简体中文](README_ZH.md)
 
 [![Build & Test](https://github.com/wl4g/authguard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/wl4g/authguard/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-1.99.1-000000?logo=rust)](https://www.rust-lang.org/)
@@ -18,19 +18,7 @@ policy conditions and enforces its decision as the policy enforcement point
 [![CAIP](https://img.shields.io/badge/wallet-CAIP%20%2F%20SIWX-6C5CE7)](https://standards.chainagnostic.org/CAIPs/caip-122)
 [![Helm](https://img.shields.io/badge/deploy-Helm-0F1689?logo=helm)](https://helm.sh/)
 
-## Same API, different rows
-
-In the Customer Growth reference application, readers and editors share the same
-job API and PostgreSQL table. Scenario 31 asserts these results in Go, Rust, Python,
-Spring JDBC, and Spring JPA.
-
-| Request to the Retention Analytics project | Expected result |
-| --- | --- |
-| List jobs as a reader with project-wide read access | HTTP 200, job IDs `1, 2, 6` |
-| List the same jobs as an editor with selected read grants and an explicit deny on the VIP audit job | HTTP 200, job IDs `1, 6` |
-| Update job `1` as the reader | HTTP 403, the job remains `READY` |
-
-[Business case and reproducible checks](use-cases/customer-growth-analysis-platform/README.md#same-api-different-rows) · [Scenario 31 assertions](use-cases/customer-growth-analysis-platform/verifier/authz/s31_gateway_authorization.py)
+[Real E2E Case · customer-growth-analysis-platform](use-cases/customer-growth-analysis-platform/README.md#same-api-different-rows)
 
 ## Architecture
 
@@ -131,13 +119,19 @@ The reproducible application and verifier suite lives in
 | Web UI | `ghcr.io/wl4g/authguard-web:<version>` | Static React Dashboard and Hosted Login UI |
 | Helm chart | `oci://ghcr.io/wl4g/authguard-charts:<version>` | Envoy Gateway, AuthGuard, Redis Cluster, PostgreSQL, Jaeger, routes, and policies |
 
-Each PR commit publishes `dirty-pr<PR>-<sha8>` multi-architecture images and a
-`<chart-version>-dirty.pr<PR>.g<sha8>` chart to these same three repositories. CI runs
-the full Kubernetes and Docker Compose matrices against those images. After
-merge, Release promotes that tested image content and chart to one aligned
-version, then deletes all dirty versions from that PR, including force-pushed
-commits. It does not rebuild product code. `make release` remains the manual
-build, publish, and pull-verification entry point.
+CI selects checks from the whole PR diff. Docs-only changes use a lightweight
+planning check. CI and maintenance changes run the release-contract fixture.
+Product changes and changes to the E2E suite run the full Kubernetes and Docker
+Compose matrices using `dirty-pr<PR>-<sha8>` images and the
+`<chart-version>-dirty.pr<PR>.g<sha8>` chart.
+
+Release promotes the tested images and chart for product changes to one
+`MAJOR.MINOR.PATCH` version. Across commits that affect changed product files,
+the highest increment wins. `fix` and other product maintenance increment PATCH,
+`feat` increments MINOR, and `refactor` or an explicit breaking change increments
+MAJOR. Merged PR cleanup removes that PR's dirty versions, including artifacts
+from force-pushed commits. `make release` remains the manual build, publish,
+and pull-verification entry point.
 
 ### Install with Helm
 

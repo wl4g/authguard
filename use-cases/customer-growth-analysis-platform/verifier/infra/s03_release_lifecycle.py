@@ -1,4 +1,4 @@
-"""Exercise release provenance, real Helm packaging and PR-scoped GHCR API fixtures."""
+"""Exercise PR routing, release provenance, Helm promotion and GHCR API fixtures."""
 from __future__ import annotations
 
 import json
@@ -59,11 +59,15 @@ class E2ES03ReleaseLifecycleVerifier(BaseVerifier):
             }
             self._write_api_fixture()
             self.step(
+                "Documentation, maintenance, verification and product PRs select the appropriate checks",
+                self._change_plans,
+            )
+            self.step(
                 "Only the successful latest PR head with an identical merged tree can release",
                 self._provenance,
             )
             self.step(
-                "All merged PRs get one aligned version; release reruns reuse it",
+                "Only stable tags seed patch/minor/major versions; release reruns reuse their version",
                 self._versions,
             )
             self.step(
@@ -108,6 +112,8 @@ class E2ES03ReleaseLifecycleVerifier(BaseVerifier):
 
     def _workflow(self) -> None:
         for job in ("build-and-test", "build-arm64"):
+            assert self.ci[job]["needs"] == "plan"
+            assert self.ci[job]["if"] == "needs.plan.outputs.ci_mode == 'full'"
             builds = [
                 step["with"]
                 for step in self.ci[job]["steps"]
@@ -119,6 +125,13 @@ class E2ES03ReleaseLifecycleVerifier(BaseVerifier):
             }
             assert all("push-by-digest=true" in build["outputs"] for build in builds)
         assert self.ci["publish-dirty"]["needs"] == ["build-and-test", "build-arm64"]
+        maintenance = self.ci["verify-maintenance"]
+        assert maintenance["needs"] == "plan"
+        assert maintenance["if"] == "needs.plan.outputs.ci_mode == 'checks'"
+        assert any(
+            "runner.py --scenario 03" in step.get("run", "")
+            for step in maintenance["steps"]
+        )
         for backend in ("docker", "kubernetes"):
             assert self.ci[f"e2e-{backend}"]["needs"] == "publish-dirty"
             commands = "\n".join(
@@ -128,7 +141,11 @@ class E2ES03ReleaseLifecycleVerifier(BaseVerifier):
                 f"make e2e-{'k8s' if backend == 'kubernetes' else backend}" in commands
             )
         assert self.release["publish"]["needs"] == "prepare"
-        assert self.release["cleanup-dirty-images"]["needs"] == "publish"
+        assert (
+            self.release["publish"]["if"] == "needs.prepare.outputs.release_bump != 'none'"
+        )
+        assert self.release["cleanup-dirty-images"]["needs"] == ["prepare", "publish"]
+        assert "release_bump == 'none'" in self.release["cleanup-dirty-images"]["if"]
         assert not self.release["cleanup-dirty-images"].get("continue-on-error", False)
         for job in self.release.values():
             assert not any(
@@ -185,24 +202,100 @@ print(json.dumps([value] if "--slurp" in args else value))
             if step.get("id") == step_id
         )
 
-    def _provenance(self) -> None:
-        self.repository = self.directory / "repository"
-        self.repository.mkdir()
+    def _init_git(self, name: str) -> tuple[Path, str]:
+        repository = self.directory / name
+        repository.mkdir()
         for arguments in (
             ["init", "-q"],
             ["config", "user.name", "Release test"],
             ["config", "user.email", "test@localhost"],
         ):
-            self._run(["git", *arguments], cwd=self.repository)
-        (self.repository / "content").write_text("base")
-        self._run(["git", "add", "."], cwd=self.repository)
-        self._run(["git", "commit", "-qm", "base"], cwd=self.repository)
-        self._run(["git", "tag", "v2.3.3"], cwd=self.repository)
-        chart = self.repository / "deploy/helm/authguard"
+            self._run(["git", *arguments], cwd=repository)
+        scripts = repository / ".github/scripts"
+        scripts.mkdir(parents=True)
+        for script in ("plan-pr.py", "release-version.py"):
+            (scripts / script).write_bytes(
+                (self.root / ".github/scripts" / script).read_bytes()
+            )
+        chart = repository / "deploy/helm/authguard"
         chart.mkdir(parents=True)
         (chart / "Chart.yaml").write_text("version: 0.1.0\n")
-        self._run(["git", "add", "."], cwd=self.repository)
-        self._run(["git", "commit", "-qm", "tested"], cwd=self.repository)
+        (repository / "content").write_text("base\n")
+        self._run(["git", "add", "."], cwd=repository)
+        self._run(
+            ["git", "commit", "-qm", "chore: initialize test repository"], cwd=repository
+        )
+        base = self._run(["git", "rev-parse", "HEAD"], cwd=repository).strip()
+        return repository, base
+
+    def _change_plans(self) -> None:
+        repository, base = self._init_git("plan")
+        output = Path(self.environment["GITHUB_OUTPUT"])
+        plan_ci = next(
+            step["run"] for step in self.ci["plan"]["steps"] if step.get("id") == "plan"
+        )
+        cases = (
+            ([("docs: guide", "README.md")], "docs", "none"),
+            ([("chore: update handbook", "docs/assets/diagram.svg")], "docs", "none"),
+            ([("ci: verify workflow documentation", "README.md")], "checks", "none"),
+            ([("ci: tune checks", ".github/workflows/fixture.yml")], "checks", "none"),
+            ([("chore: tune ignore rules", ".gitignore")], "checks", "none"),
+            ([("fix: verifier fixture", "use-cases/fixture/verifier.py")], "full", "none"),
+            ([("fix: authorization", "src/authz/src/auth.rs")], "full", "patch"),
+            ([("feat(ui): improve login", "web/src/login.tsx")], "full", "minor"),
+            ([("refactor: split services", "src/cmd/src/main.rs")], "full", "major"),
+            ([("fix(api)!: replace request", "src/authz/src/api.rs")], "full", "major"),
+            (
+                [("fix: request\n\nBREAKING CHANGE: use new field", "src/authz/src/api.rs")],
+                "full",
+                "major",
+            ),
+            ([("docs: mislabeled runtime change", "src/authz/src/auth.rs")], "full", "patch"),
+            ([("chore: update dependencies", "Cargo.lock")], "full", "patch"),
+            (
+                [
+                    ("feat: add provider", "src/authn/src/provider.rs"),
+                    ("fix: tune provider", "src/authn/src/provider.rs"),
+                    ("docs: describe provider", "README.md"),
+                ],
+                "full",
+                "minor",
+            ),
+        )
+        self._run(["git", "remote", "add", "origin", str(repository)], cwd=repository)
+        for commits, mode, bump in cases:
+            self._run(["git", "checkout", "--detach", "-q", base], cwd=repository)
+            for title, name in commits:
+                path = repository / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(title)
+                self._run(["git", "add", "--", name], cwd=repository)
+                self._run(["git", "commit", "-qm", title], cwd=repository)
+            head = self._run(["git", "rev-parse", "HEAD"], cwd=repository).strip()
+            self._run(["git", "update-ref", "refs/pull/17/head", head], cwd=repository)
+            self._run(["git", "checkout", "--detach", "-q", base], cwd=repository)
+            self._run(
+                ["git", "merge", "--no-ff", "-qm", "chore: merge test PR", head],
+                cwd=repository,
+            )
+            expected = {"ci_mode": mode, "release_bump": bump}
+            for step in (plan_ci, self._prepare_step("plan")):
+                output.write_text("")
+                self._run(
+                    ["bash", "-eo", "pipefail", "-c", step],
+                    cwd=repository,
+                    env={"BASE_SHA": base, "HEAD_SHA": head},
+                )
+                actual = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                assert actual == expected, (commits, actual)
+
+    def _provenance(self) -> None:
+        self.repository, _ = self._init_git("repository")
+        self._run(["git", "tag", "v2.3.3"], cwd=self.repository)
+        (self.repository / "content").write_text("tested\n")
+        self._run(
+            ["git", "commit", "-qam", "fix: update tested payload"], cwd=self.repository
+        )
         self.head = self._run(["git", "rev-parse", "HEAD"], cwd=self.repository).strip()
         self._run(
             ["git", "update-ref", "refs/pull/17/head", self.head], cwd=self.repository
@@ -218,11 +311,29 @@ print(json.dumps([value] if "--slurp" in args else value))
                     "id": 101,
                     "status": "completed",
                     "conclusion": "success",
+                    "pull_requests": [{"number": 17}],
                 }
             ]
         }
         endpoint = "/repos/wl4g/authguard/actions/workflows/ci.yml/runs"
-        self.fixture.write_text(json.dumps({endpoint: runs}))
+        jobs_endpoint = "/repos/wl4g/authguard/actions/runs/101/jobs"
+        jobs = [
+            {"name": self.ci[job]["name"], "conclusion": "success"}
+            for job in (
+                "build-and-test",
+                "build-arm64",
+                "publish-dirty",
+                "e2e-kubernetes",
+                "e2e-docker",
+            )
+        ]
+
+        def write_runs() -> None:
+            self.fixture.write_text(
+                json.dumps({endpoint: runs, jobs_endpoint: {"jobs": jobs}})
+            )
+
+        write_runs()
         self.environment["HEAD_SHA"] = self.head
         self._run(
             ["bash", "-eo", "pipefail", "-c", self._prepare_step("source")],
@@ -262,6 +373,7 @@ print(json.dumps([value] if "--slurp" in args else value))
                     "id": 102,
                     "status": "completed" if conclusion else "in_progress",
                     "conclusion": conclusion,
+                    "pull_requests": [{"number": 17}],
                 }
             )
             self.fixture.write_text(json.dumps({endpoint: runs}))
@@ -271,10 +383,26 @@ print(json.dumps([value] if "--slurp" in args else value))
                 success=False,
             )
             runs["workflow_runs"].pop()
-        self.fixture.write_text(json.dumps({endpoint: runs}))
+        runs["workflow_runs"][0]["pull_requests"] = [{"number": 170}]
+        write_runs()
+        self._run(
+            ["bash", "-eo", "pipefail", "-c", self._prepare_step("source")],
+            cwd=self.repository,
+            success=False,
+        )
+        runs["workflow_runs"][0]["pull_requests"] = [{"number": 17}]
+        jobs[-1]["conclusion"] = "skipped"
+        write_runs()
+        self._run(
+            ["bash", "-eo", "pipefail", "-c", self._prepare_step("source")],
+            cwd=self.repository,
+            success=False,
+        )
+        jobs[-1]["conclusion"] = "success"
+        write_runs()
         (self.repository / "content").write_text("changed after testing")
         self._run(
-            ["git", "commit", "-qam", "different merged tree"], cwd=self.repository
+            ["git", "commit", "-qam", "fix: change merged tree"], cwd=self.repository
         )
         self._run(
             ["bash", "-eo", "pipefail", "-c", self._prepare_step("source")],
@@ -283,22 +411,22 @@ print(json.dumps([value] if "--slurp" in args else value))
         )
         self._run(["git", "reset", "--hard", self.head], cwd=self.repository)
         self.details.append(
-            "Executed workflow preparation against real Git commits; failed/cancelled/pending latest CI and merge-tree drift were rejected."
+            "Rejected merge-tree drift, another PR's run, and incomplete or skipped latest CI against real Git commits."
         )
 
     def _versions(self) -> None:
         output = Path(self.environment["GITHUB_OUTPUT"])
-        for title, version in (
-            ("fix: lifecycle", "2.3.4"),
-            ("docs: architecture", "2.3.4"),
-            ("feat(ui): menus", "2.4.0"),
-            ("refactor: tidy", "3.0.0"),
+        self._run(["git", "tag", "v10.0.0-rc.1"], cwd=self.repository)
+        for bump, version in (
+            ("patch", "2.3.4"),
+            ("minor", "2.4.0"),
+            ("major", "3.0.0"),
         ):
             output.write_text("")
             self._run(
                 ["bash", "-eo", "pipefail", "-c", self._prepare_step("version")],
                 cwd=self.repository,
-                env={"PR_TITLE": title},
+                env={"RELEASE_BUMP": bump},
             )
             assert f"version={version}\n" in output.read_text()
             assert "published=false" in output.read_text()
@@ -307,14 +435,14 @@ print(json.dumps([value] if "--slurp" in args else value))
         self._run(
             ["bash", "-eo", "pipefail", "-c", self._prepare_step("version")],
             cwd=self.repository,
-            env={"PR_TITLE": "fix: rerun"},
+            env={"RELEASE_BUMP": "major"},
         )
         assert (
             "version=2.3.4\n" in output.read_text()
             and "published=true" in output.read_text()
         )
         self.details.append(
-            "Patch/minor/major versions and idempotent release reruns retain one version for all artifacts, including documentation PRs."
+            "Patch/minor/major versions ignore prerelease tags and reruns retain one stable version for all artifacts."
         )
 
     def _chart(self) -> None:
