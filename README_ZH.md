@@ -113,6 +113,8 @@ CI 根据整个 PR 的改动选择检查。纯文档改动只走轻量规划，C
 
 产品改动合并后，Release 将通过验证的镜像和 Chart 提升到同一 `MAJOR.MINOR.PATCH` 正式版本。多个影响本次产品改动的提交取最高升级级别，`fix` 及其他产品维护升 PATCH，`feat` 升 MINOR，`refactor` 或显式破坏性变更升 MAJOR。合并后的清理只处理该 PR 的临时产物，包括强制推送前的版本。`make release` 可手动构建、发布并校验拉取。
 
+已合并的 PR 如尚未发布，可从 `main` 手动运行 [Release workflow](.github/workflows/release.yml) 并传入 `pr_number`。恢复发布要求对应的 CI Chart 产物仍保留。若已有更新的正式版本包含该 PR，流程会停止。
+
 ### 使用 Helm 安装
 
 安装前分别准备 AuthN 和 AuthZ 的凭据文件。凭据示例及提供方选项见 Helm Chart 指南。[准备角色凭据](deploy/helm/authguard/README.md#2-initialise-credential-sources)
