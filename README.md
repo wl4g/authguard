@@ -1,6 +1,6 @@
 # AuthGuard
 
-> - AuthGuard is a general-purpose IAM platform for unified Authentication and Row-Level resource Authorization (Based RFC-8141 URN).
+> - AuthGuard is a universal IAM platform for unified Authentication and Row-Level resources Authorization (Based [RFC-8141](https://www.rfc-editor.org/info/rfc8141/) URNs).
 > - AuthN maps identities from local, federated, and workload authentication to a
 canonical Principal and provides OIDC and SAML 2.0 authentication to client
 applications. For each protected request, Envoy Gateway calls AuthZ to evaluate
@@ -18,13 +18,11 @@ policy conditions and enforces its decision as the policy enforcement point
 [![CAIP](https://img.shields.io/badge/wallet-CAIP%20%2F%20SIWX-6C5CE7)](https://standards.chainagnostic.org/CAIPs/caip-122)
 [![Helm](https://img.shields.io/badge/deploy-Helm-0F1689?logo=helm)](https://helm.sh/)
 
-[Real E2E Case · customer-growth-analysis-platform](use-cases/customer-growth-analysis-platform/README.md#same-api-different-rows)
-
 ## Architecture
 
 [![AuthGuard request architecture from identity federation through API authorization to scoped SQL](docs/architecture/assets/authguard-authn-authz-overview.svg)](docs/architecture/assets/authguard-authn-authz-overview.svg)
 
-AuthZ maps a protected request to a named action and a hierarchical resource
+- AuthZ maps a protected request to a named action and a hierarchical resource
 such as `urn:iam:default:crm:customer:stores/nyc/customers/123`.
 Policies and bindings govern which Principals can act on it, with conditions such as
 source IP, time window, or verified identity claims. The SDK verifies the
@@ -32,14 +30,18 @@ request-bound scope and compiles its allowed and denied resources using
 application-owned column mappings and bound SQL parameters.
 [URN syntax (RFC 8141)](https://www.rfc-editor.org/rfc/rfc8141.html#section-2) · [Resource policy](docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#resource-policy) · [Scope delivery and enforcement](docs/architecture/Authguard-AuthN-AuthZ-Whitepaper.md#scope-enforcement)
 
-[Architecture overview](docs/index.md#architecture) · [中文](docs/index_ZH.md#architecture) · [Logical diagram](docs/architecture/assets/authguard-authn-authz-logical.jpg) · [Physical call diagram](docs/architecture/assets/authguard-authn-authz-architecture.jpg)
+- [Architecture overview](docs/index.md#architecture)
+    - [Logical idea diagram](docs/architecture/assets/authguard-authn-authz-logical.jpg)
+    - [Physical call diagram](docs/architecture/assets/authguard-authn-authz-architecture.jpg)
+
+- [Real E2E Case · customer-growth-analysis-platform](use-cases/customer-growth-analysis-platform/README.md#same-api-different-rows)
 
 ## Features
 
 | Integration role | Supported capabilities |
 | --- | --- |
-| **Downstream OAuth 2.0 / OpenID Connect server** | Discovery, Authorization Code with S256 PKCE for users, and `client_credentials` with `private_key_jwt` for registered workloads |
-| **Downstream SAML 2.0 identity provider (IdP)** | SP-initiated browser SSO with IdP metadata and signed assertions. Enable `authn.standalone.saml2_server` and register each SP. |
+| **Downstream OAuth 2.0 / OpenID Connect server** | Discovery, Authorization Code with S256 PKCE for users, and `client_credentials` with `private_key_jwt` for registered workloads. [`authn.standalone.oidc_server`](etc/authguard.yaml#L206) |
+| **Downstream SAML 2.0 identity provider (IdP)** | SP-initiated browser SSO with IdP metadata and signed assertions. Enable [`authn.standalone.saml2_server`](etc/authguard.yaml#L250) and register each SP. |
 | **Upstream identity federation** | AuthGuard connects as an OIDC/OAuth 2.0 client or SAML 2.0 service provider and supports LDAP user bind. Keep your enterprise IdP and map verified identities to stable Principals. |
 | **Local sign-in** | Password with optional TOTP, WebAuthn/passkeys, and optional CAIP/SIWX wallet sign-in for EVM, Solana, and Bitcoin with the `web3` build feature |
 

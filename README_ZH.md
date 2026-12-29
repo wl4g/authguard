@@ -1,6 +1,6 @@
 # AuthGuard
 
-> - AuthGuard 是一个通用的身份与访问管理（IAM）平台，提供统一的认证与行级的资源鉴权（基于 RFC-8141 URN）。
+> - AuthGuard 是一个通用的身份认证与访问管理（IAM）平台，提供统一的认证与行级资源鉴权（基于 [RFC-8141](https://www.rfc-editor.org/info/rfc8141/) URNs）。
 > - AuthN 服务将本地认证、联邦认证和 Workload 机器认证得到的身份归一为 Canonical Principal，并向客户端应用提供 OIDC 与 SAML 2.0 认证。Envoy Gateway 作为策略执行点（PEP），对每个受保护请求调用 AuthZ 服务，并执行 AuthZ 根据策略条件返回的授权判定。业务 SDK 将获准范围应用到 SQL 查询与写入。
 
 [体验行级鉴权](use-cases/customer-growth-analysis-platform/README.md#same-api-different-rows) · [快速开始](#快速开始) · [保护业务 API](#保护业务-api) · [开源 IAM 对比](docs/advantages/IAM-Comparison_ZH.md) · [English](README.md)
@@ -14,24 +14,26 @@
 [![CAIP](https://img.shields.io/badge/wallet-CAIP%20%2F%20SIWX-6C5CE7)](https://standards.chainagnostic.org/CAIPs/caip-122)
 [![Helm](https://img.shields.io/badge/deploy-Helm-0F1689?logo=helm)](https://helm.sh/)
 
-[Real E2E Case · customer-growth-analysis-platform](use-cases/customer-growth-analysis-platform/README.md#same-api-different-rows)
-
 ## 架构
 
 [![AuthGuard 请求架构，涵盖身份联邦、API 授权和 SQL 行级访问控制](docs/architecture/assets/authguard-authn-authz-overview.svg)](docs/architecture/assets/authguard-authn-authz-overview.svg)
 
-AuthZ 将可信主机、HTTP 方法和路径映射到操作与层级资源，例如 `urn:iam:default:crm:customer:stores/nyc/customers/123`。Policy 与 Binding 可以叠加来源 IP、时间窗口和已验证的身份声明等条件。业务 SDK 验证请求绑定的授权范围，并通过应用定义的列映射将允许与拒绝的范围编译为参数化 SQL 谓词。
+- AuthZ 将可信主机、HTTP 方法和路径映射到操作与层级资源，例如 `urn:iam:default:crm:customer:stores/nyc/customers/123`；Policy 与 Binding 可以叠加来源 IP、时间窗口和已验证的身份声明等条件；业务 SDK 验证请求绑定的授权范围，并通过应用定义的列映射将允许与拒绝的范围编译为参数化 SQL 谓词。
 
 [URN 语法（RFC 8141）](https://www.rfc-editor.org/rfc/rfc8141.html#section-2) · [资源策略](docs/architecture/Authguard-AuthN-AuthZ-Whitepaper_ZH.md#resource-policy) · [Scope 交付与执行](docs/architecture/Authguard-AuthN-AuthZ-Whitepaper_ZH.md#scope-enforcement)
 
-[架构与验证](docs/index_ZH.md#architecture) · [English](docs/index.md#architecture) · [逻辑图](docs/architecture/assets/authguard-authn-authz-logical.jpg) · [物理调用图](docs/architecture/assets/authguard-authn-authz-architecture.jpg)
+- [架构与验证](docs/index_ZH.md#architecture)
+    - [逻辑图](docs/architecture/assets/authguard-authn-authz-logical.jpg)
+    - [物理调用图](docs/architecture/assets/authguard-authn-authz-architecture.jpg)
+
+- [Real E2E Case · customer-growth-analysis-platform](use-cases/customer-growth-analysis-platform/README.md#same-api-different-rows)
 
 ## 核心能力
 
 | 接入方式 | 支持范围 |
 | --- | --- |
-| **下游 OAuth 2.0/OIDC 服务端** | Discovery、用户 Authorization Code 与 S256 PKCE、已注册工作负载的 `client_credentials` 与 `private_key_jwt` |
-| **下游 SAML 2.0 IdP** | SP 发起的浏览器单点登录、IdP 元数据与签名断言。需启用 `authn.standalone.saml2_server` 并注册各 SP。 |
+| **下游 OAuth 2.0/OIDC 服务端** | Discovery、用户 Authorization Code 与 S256 PKCE、已注册工作负载的 `client_credentials` 与 `private_key_jwt`. [`authn.standalone.oidc_server`](etc/authguard.yaml#L206) |
+| **下游 SAML 2.0 IdP** | SP 发起的浏览器单点登录、IdP 元数据与签名断言。需启用 [`authn.standalone.saml2_server`](etc/authguard.yaml#L250) 并注册各 SP。 |
 | **上游身份联邦** | 作为 OIDC/OAuth 2.0 客户端或 SAML 2.0 SP 接入企业 IdP，也可通过 LDAP 用户 bind 验证身份。已验证的身份映射到稳定的 Principal。 |
 | **本地认证** | 密码、可选 TOTP、WebAuthn/Passkey，以及通过 `web3` 构建选项启用的 EVM、Solana、Bitcoin CAIP/SIWX 钱包登录 |
 
