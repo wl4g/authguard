@@ -2,7 +2,7 @@
 
 [Project README](../README.md) · [中文](index_ZH.md)
 
-**AuthGuard is a general-purpose IAM platform for unified authentication and row-level resource authorization (RFC 8141 URN syntax).**
+**AuthGuard is a universal IAM platform for unified Authentication and Row-Level resources Authorization (Based [RFC-8141](https://www.rfc-editor.org/info/rfc8141/) URNs).**
 
 AuthN maps identities from local, federated, and workload authentication to a canonical Principal and provides OIDC and SAML 2.0 authentication to client applications. For each protected request, Envoy Gateway calls AuthZ to evaluate policy conditions and enforces its decision as the policy enforcement point (PEP). The business SDK applies the authorized scope to SQL reads and writes.
 
