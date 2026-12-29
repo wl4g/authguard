@@ -133,6 +133,10 @@ MAJOR. Merged PR cleanup removes that PR's dirty versions, including artifacts
 from force-pushed commits. `make release` remains the manual build, publish,
 and pull-verification entry point.
 
+To retry an unpublished release for a merged PR, run the [Release workflow](.github/workflows/release.yml)
+from `main` with its `pr_number`. Recovery requires the retained CI chart artifact
+and stops if a later stable release already includes the PR.
+
 ### Install with Helm
 
 Prepare separate AuthN and AuthZ credential files before installing. The

@@ -153,6 +153,10 @@ class E2ES03ReleaseLifecycleVerifier(BaseVerifier):
                 for step in job["steps"]
             )
         source = (self.root / ".github/workflows/release.yml").read_text()
+        workflow = yaml.safe_load(source)
+        triggers = workflow.get("on", workflow.get(True, {}))
+        assert triggers["workflow_dispatch"]["inputs"]["pr_number"]["required"]
+        assert "github.ref == 'refs/heads/main'" in self.release["prepare"]["if"]
         assert "authguard authguard-web authguard-charts" in source
         assert "index:org.opencontainers.image.version=" in source
         assert "sort_by(.digest)" in source
@@ -309,6 +313,7 @@ print(json.dumps([value] if "--slurp" in args else value))
                 {
                     "run_number": 1,
                     "id": 101,
+                    "head_sha": self.head,
                     "status": "completed",
                     "conclusion": "success",
                     "pull_requests": [{"number": 17}],
@@ -317,6 +322,17 @@ print(json.dumps([value] if "--slurp" in args else value))
         }
         endpoint = "/repos/wl4g/authguard/actions/workflows/ci.yml/runs"
         jobs_endpoint = "/repos/wl4g/authguard/actions/runs/101/jobs"
+        artifacts_endpoint = "/repos/wl4g/authguard/actions/runs/101/artifacts"
+        pull_endpoint = "/repos/wl4g/authguard/pulls/17"
+        artifact = f"authguard-chart-dirty-pr17-{self.head[:8]}"
+        artifacts = {"artifacts": [{"name": artifact, "expired": False}]}
+        pull = {
+            "number": 17,
+            "merged": True,
+            "base": {"ref": "main", "repo": {"full_name": "wl4g/authguard"}},
+            "head": {"sha": self.head},
+            "merge_commit_sha": self.head,
+        }
         jobs = [
             {"name": self.ci[job]["name"], "conclusion": "success"}
             for job in (
@@ -330,11 +346,34 @@ print(json.dumps([value] if "--slurp" in args else value))
 
         def write_runs() -> None:
             self.fixture.write_text(
-                json.dumps({endpoint: runs, jobs_endpoint: {"jobs": jobs}})
+                json.dumps(
+                    {
+                        endpoint: runs,
+                        jobs_endpoint: {"jobs": jobs},
+                        artifacts_endpoint: artifacts,
+                        pull_endpoint: pull,
+                    }
+                )
             )
 
         write_runs()
         self.environment["HEAD_SHA"] = self.head
+        output = Path(self.environment["GITHUB_OUTPUT"])
+        output.write_text("")
+        resolve = ["bash", "-eo", "pipefail", "-c", self._prepare_step("pr")]
+        self._run(resolve, cwd=self.repository)
+        assert output.read_text().splitlines() == [
+            "number=17",
+            f"head_sha={self.head}",
+            f"merge_sha={self.head}",
+        ]
+        for merged, base_branch in ((False, "main"), (True, "dev")):
+            pull["merged"] = merged
+            pull["base"]["ref"] = base_branch
+            write_runs()
+            self._run(resolve, cwd=self.repository, success=False)
+        pull["base"]["ref"] = "main"
+        write_runs()
         self._run(
             ["bash", "-eo", "pipefail", "-c", self._prepare_step("source")],
             cwd=self.repository,
@@ -371,9 +410,10 @@ print(json.dumps([value] if "--slurp" in args else value))
                 {
                     "run_number": 2,
                     "id": 102,
+                    "head_sha": self.head,
                     "status": "completed" if conclusion else "in_progress",
                     "conclusion": conclusion,
-                    "pull_requests": [{"number": 17}],
+                    "pull_requests": [],
                 }
             )
             self.fixture.write_text(json.dumps({endpoint: runs}))
@@ -390,6 +430,27 @@ print(json.dumps([value] if "--slurp" in args else value))
             cwd=self.repository,
             success=False,
         )
+        # Deleting the merged branch can clear the CI run's PR association.
+        runs["workflow_runs"][0]["pull_requests"] = []
+        write_runs()
+        output.write_text("")
+        self._run(
+            ["bash", "-eo", "pipefail", "-c", self._prepare_step("source")],
+            cwd=self.repository,
+        )
+        assert f"dirty_tag=dirty-pr17-{self.head[:8]}" in output.read_text().splitlines()
+        for name, expired in (
+            (f"authguard-chart-dirty-pr170-{self.head[:8]}", False),
+            (artifact, True),
+        ):
+            artifacts["artifacts"] = [{"name": name, "expired": expired}]
+            write_runs()
+            self._run(
+                ["bash", "-eo", "pipefail", "-c", self._prepare_step("source")],
+                cwd=self.repository,
+                success=False,
+            )
+        artifacts["artifacts"] = [{"name": artifact, "expired": False}]
         runs["workflow_runs"][0]["pull_requests"] = [{"number": 17}]
         jobs[-1]["conclusion"] = "skipped"
         write_runs()
@@ -411,7 +472,8 @@ print(json.dumps([value] if "--slurp" in args else value))
         )
         self._run(["git", "reset", "--hard", self.head], cwd=self.repository)
         self.details.append(
-            "Rejected merge-tree drift, another PR's run, and incomplete or skipped latest CI against real Git commits."
+            "Recovered the PR association from its tested chart artifact and rejected "
+            "merge-tree drift, wrong or expired artifacts, and incomplete or skipped CI."
         )
 
     def _versions(self) -> None:
@@ -430,19 +492,45 @@ print(json.dumps([value] if "--slurp" in args else value))
             )
             assert f"version={version}\n" in output.read_text()
             assert "published=false" in output.read_text()
+        self._run(
+            ["git", "update-ref", "refs/remotes/origin/main", self.head],
+            cwd=self.repository,
+        )
+        recover = {"RECOVERY": "true", "RELEASE_BUMP": "patch"}
+        version_step = ["bash", "-eo", "pipefail", "-c", self._prepare_step("version")]
+        output.write_text("")
+        self._run(version_step, cwd=self.repository, env=recover)
+        assert "version=2.3.4\n" in output.read_text()
+        self._run(
+            ["git", "update-ref", "refs/remotes/origin/main", "HEAD^1"],
+            cwd=self.repository,
+        )
+        self._run(version_step, cwd=self.repository, env=recover, success=False)
+        self._run(
+            ["git", "commit", "--allow-empty", "-qm", "chore: test a newer release"],
+            cwd=self.repository,
+        )
+        self._run(["git", "tag", "v2.3.5"], cwd=self.repository)
+        self._run(
+            ["git", "update-ref", "refs/remotes/origin/main", "HEAD"],
+            cwd=self.repository,
+        )
+        self._run(["git", "checkout", "--detach", "-q", self.head], cwd=self.repository)
+        self._run(version_step, cwd=self.repository, env=recover, success=False)
         self._run(["git", "tag", "v2.3.4"], cwd=self.repository)
         output.write_text("")
         self._run(
             ["bash", "-eo", "pipefail", "-c", self._prepare_step("version")],
             cwd=self.repository,
-            env={"RELEASE_BUMP": "major"},
+            env={**recover, "RELEASE_BUMP": "major"},
         )
         assert (
             "version=2.3.4\n" in output.read_text()
             and "published=true" in output.read_text()
         )
         self.details.append(
-            "Patch/minor/major versions ignore prerelease tags and reruns retain one stable version for all artifacts."
+            "Versions ignore prerelease tags. Recovery checks main ancestry, "
+            "rejects superseded releases, and reuses an existing stable tag."
         )
 
     def _chart(self) -> None:

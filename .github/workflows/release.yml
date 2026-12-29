@@ -4,6 +4,12 @@ on:
   pull_request:
     branches: [main]
     types: [closed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Merged pull request number to recover
+        required: true
+        type: string
 
 concurrency:
   group: authguard-release
@@ -13,7 +19,9 @@ concurrency:
 jobs:
   prepare:
     name: Prepare release
-    if: github.event.pull_request.merged == true
+    if: >-
+      github.event.pull_request.merged == true ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -21,6 +29,8 @@ jobs:
       issues: write
       pull-requests: write
     outputs:
+      pr_number: ${{ steps.pr.outputs.number }}
+      merge_sha: ${{ steps.pr.outputs.merge_sha }}
       release_bump: ${{ steps.plan.outputs.release_bump }}
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
@@ -28,16 +38,32 @@ jobs:
       dirty_tag: ${{ steps.source.outputs.dirty_tag }}
       dirty_chart_version: ${{ steps.source.outputs.dirty_chart_version }}
     steps:
+      - name: Resolve merged PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+        run: |
+          [[ "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]
+          pull=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")
+          jq -er --arg repository "${GITHUB_REPOSITORY}" --argjson number "${PR_NUMBER}" '
+            select(.number == $number and .merged == true and
+                   .base.ref == "main" and .base.repo.full_name == $repository)
+            | select((.head.sha | test("^[0-9a-f]{40}$")) and
+                     (.merge_commit_sha | test("^[0-9a-f]{40}$")))
+            | "number=\(.number)\nhead_sha=\(.head.sha)\nmerge_sha=\(.merge_commit_sha)"
+          ' <<< "${pull}" >> "${GITHUB_OUTPUT}"
+
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ steps.pr.outputs.merge_sha }}
           fetch-depth: 0
 
       - name: Classify the merged PR
         id: plan
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         run: |
           git fetch origin "refs/pull/${PR_NUMBER}/head"
           test "$(git rev-parse FETCH_HEAD)" = "${HEAD_SHA}"
@@ -48,7 +74,7 @@ jobs:
         if: steps.plan.outputs.release_bump != 'none'
         env:
           GH_TOKEN: ${{ github.token }}
-          AUTHGUARD_PR_NUMBER: ${{ github.event.pull_request.number }}
+          AUTHGUARD_PR_NUMBER: ${{ steps.pr.outputs.number }}
           AUTHGUARD_COMMENT_KIND: release
           AUTHGUARD_COMMENT_PHASE: started
           AUTHGUARD_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -61,18 +87,24 @@ jobs:
         if: steps.plan.outputs.release_bump != 'none'
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         run: |
           test "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse "${HEAD_SHA}^{tree}")"
-          run_id=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
-            -f event=pull_request -f head_sha="${HEAD_SHA}" -f per_page=100 |
-            jq -er --argjson pr "${PR_NUMBER}" '
-              [.workflow_runs[] | select(any(.pull_requests[]?; .number == $pr))]
+          short_sha="${HEAD_SHA:0:8}"
+          dirty_tag="dirty-pr${PR_NUMBER}-${short_sha}"
+          runs=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
+            -f event=pull_request -f head_sha="${HEAD_SHA}" -f per_page=100)
+          # GitHub can clear the PR association after the head branch is deleted.
+          run_id=$(jq -er --argjson pr "${PR_NUMBER}" --arg head "${HEAD_SHA}" '
+              [.workflow_runs[] | select(.head_sha == $head and
+                ((.pull_requests | length) == 0 or any(.pull_requests[]?; .number == $pr)))]
               | max_by(.run_number)
               | select(.status == "completed" and .conclusion == "success")
-              | .id')
-          test -n "${run_id}"
+              | .id' <<< "${runs}") || {
+            echo "::error::The latest matching CI for PR #${PR_NUMBER} at ${HEAD_SHA} did not succeed."
+            exit 1
+          }
           tested=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" \
             --jq '[.jobs[] | select(.conclusion == "success") | .name] | contains([
               "Build and test",
@@ -82,10 +114,16 @@ jobs:
               "Full customer-growth Docker Compose E2E"
             ])')
           test "${tested}" = true
+          artifact="authguard-chart-${dirty_tag}"
+          artifacts=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts" -f name="${artifact}")
+          jq -e --arg name "${artifact}" 'any(.artifacts[]; .name == $name and .expired == false)' \
+            <<< "${artifacts}" >/dev/null || {
+              echo "::error::CI run ${run_id} has no retained chart artifact ${artifact}."
+              exit 1
+            }
           echo "Promoting artifacts tested in CI run ${run_id}."
-          short_sha="${HEAD_SHA:0:8}"
           base_chart_version=$(awk '/^version:/ { print $2; exit }' deploy/helm/authguard/Chart.yaml)
-          echo "dirty_tag=dirty-pr${PR_NUMBER}-${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "dirty_tag=${dirty_tag}" >> "$GITHUB_OUTPUT"
           echo "dirty_chart_version=${base_chart_version}-dirty.pr${PR_NUMBER}.g${short_sha}" >> "$GITHUB_OUTPUT"
 
       - name: Determine release version
@@ -93,7 +131,22 @@ jobs:
         if: steps.plan.outputs.release_bump != 'none'
         env:
           RELEASE_BUMP: ${{ steps.plan.outputs.release_bump }}
-        run: python3 .github/scripts/release-version.py "${RELEASE_BUMP}" >> "${GITHUB_OUTPUT}"
+          RECOVERY: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          if [[ "${RECOVERY}" == true ]]; then
+            git merge-base --is-ancestor HEAD origin/main || {
+              echo "::error::The merged commit is outside the current main history."
+              exit 1
+            }
+            stable='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+            current=$(git tag --points-at HEAD)
+            containing=$(git tag --contains HEAD)
+            if ! grep -Eq "${stable}" <<< "${current}" && grep -Eq "${stable}" <<< "${containing}"; then
+              echo "::error::A later stable release already contains this PR."
+              exit 1
+            fi
+          fi
+          python3 .github/scripts/release-version.py "${RELEASE_BUMP}" >> "${GITHUB_OUTPUT}"
 
   publish:
     name: Promote tested artifacts
@@ -107,7 +160,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ needs.prepare.outputs.merge_sha }}
           fetch-depth: 0
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -121,7 +174,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           DIRTY_TAG: ${{ needs.prepare.outputs.dirty_tag }}
           PUBLISHED: ${{ needs.prepare.outputs.published }}
-          RELEASE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          RELEASE_SHA: ${{ needs.prepare.outputs.merge_sha }}
         run: |
           for image in authguard authguard-web; do
             repository="ghcr.io/wl4g/${image}"
@@ -175,7 +228,7 @@ jobs:
       - name: Tag release commit
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
-          RELEASE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          RELEASE_SHA: ${{ needs.prepare.outputs.merge_sha }}
         run: |
           if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
             test "$(git rev-parse "${TAG}^{commit}")" = "${RELEASE_SHA}"
@@ -208,11 +261,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ needs.prepare.outputs.merge_sha }}
       - name: Delete this PR's dirty images and charts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
         run: |
           .github/scripts/cleanup-ghcr-dirty-images.sh \
             "${GITHUB_REPOSITORY}" "${PR_NUMBER}" "${GITHUB_REPOSITORY_OWNER}" \
@@ -221,7 +274,7 @@ jobs:
   comment-final:
     name: Report release result
     needs: [prepare, publish, cleanup-dirty-images]
-    if: always() && github.event.pull_request.merged == true && needs.prepare.outputs.release_bump != 'none'
+    if: always() && needs.prepare.outputs.pr_number != '' && needs.prepare.outputs.release_bump != 'none'
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -233,7 +286,7 @@ jobs:
       - name: Update release comment
         env:
           GH_TOKEN: ${{ github.token }}
-          AUTHGUARD_PR_NUMBER: ${{ github.event.pull_request.number }}
+          AUTHGUARD_PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
           AUTHGUARD_COMMENT_KIND: release
           AUTHGUARD_COMMENT_PHASE: final
           AUTHGUARD_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
